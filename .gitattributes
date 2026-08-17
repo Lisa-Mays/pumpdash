@@ -1,0 +1,48 @@
+# Normalize line endings
+* text=auto
+
+# Explicit text files
+*.kt text
+*.kts text
+*.swift text
+*.java text
+*.py text
+*.json text
+*.toml text
+*.md text
+*.yml text
+*.yaml text
+*.xml text
+*.pro text
+*.properties text
+*.jsonl text
+
+# Scripts: the Gradle wrapper is checked out on both Windows and macOS, so its
+# line endings are pinned rather than left to core.autocrlf. A CRLF gradlew
+# will not execute on macOS.
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Xcode project files. Letting git normalize these corrupts them.
+*.pbxproj -text
+*.xcworkspacedata -text
+*.xcscheme -text
+*.xcsettings -text
+
+# Binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.jar binary
+*.keystore binary
+*.jks binary
+*.exe binary
+*.dmg binary
+*.msi binary
+*.woff2 binary
+
+# Generated files
+gradle/wrapper/gradle-wrapper.jar binary linguist-generated=true
