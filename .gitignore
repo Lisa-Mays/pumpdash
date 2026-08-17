@@ -1,0 +1,85 @@
+# Credentials (never commit)
+tandem_creds.json
+dexcom_creds.json
+credentials.json
+
+# Health data (never commit)
+parsed_events.json
+decoded_events.json
+temp_*_events.json
+app_state.json
+fixtures/real_*.json
+
+# Gradle / Kotlin
+build/
+.gradle/
+.kotlin/
+local.properties
+*.hprof
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+Pods/
+
+# Android
+.cxx/
+captures/
+output-metadata.json
+
+# Mobile signing material (never commit)
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+*.cer
+key.properties
+
+# IDE
+.vscode
+.idea
+.DS_Store
+**/.DS_Store
+*.sw?
+
+# Logs
+*.log
+
+# Personal use files (never commit)
+# Local helper scripts -- setup.bat, build.bat, commit.bat and anything like them.
+*.bat
+*.cmd
+*.ps1
+*.sh
+
+# ...but the Gradle wrapper is not a personal helper: it is how Windows, macOS
+# and CI all agree on one Gradle version. It must be committed.
+!gradlew
+!gradlew.bat
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Personal notes, scratch work, drafts
+notes*
+note-*
+TODO*
+todo*
+scratch*
+draft*
+personal/
+private/
+scratch/
+tmp/
+*.local
+*.local.*
+*.bak
+*.orig
+*.rej
+*~
+
+# Environment / secrets
+.env
+.env.*
+*.env
