@@ -2,33 +2,38 @@ import Foundation
 import Combine
 import PumpDashCore
 
-/// One per process. Owns the shared Kotlin stack and publishes what the UI shows.
+/// One per process. Owns the shared Kotlin stack and publishes the
+/// DisplayModel the views draw. All formatting happens in Kotlin; this
+/// class only decides when to refresh and what to show meanwhile.
 @MainActor
 final class AppModel: ObservableObject {
-    enum Phase: Equatable {
-        case loading
-        case signedOut
-        case signedIn
-        case needsSignIn(reason: String)
-    }
+    static let shared = AppModel()
 
-    @Published private(set) var phase: Phase = .loading
-    @Published private(set) var summary: PumpSummary?
-    @Published private(set) var identity: TandemIdentity?
-    @Published private(set) var lastError: String?
+    @Published private(set) var display: DisplayModel?
     @Published private(set) var refreshing = false
-    @Published var showSignIn = false
+    @Published private(set) var problems: [String] = []
+    @Published private(set) var tandemSignedIn = false
+    @Published private(set) var tandemNeedsSignIn = false
+    @Published private(set) var tandemEmail: String?
+    @Published private(set) var dexcomConfigured = false
+    @Published private(set) var dexcomNeedsSignIn = false
+    @Published private(set) var dexcomUsername: String?
+    @Published var showTandemSignIn = false
+    @Published var showDexcomSignIn = false
+    @Published var showSettings = false
+    @Published var chartHours = 3
 
-    let stack: TandemStack
+    let stack: PumpDashStack
 
-    private var refreshTask: Task<Void, Never>?
+    private var minuteTimer: Timer?
+    private var inFlight = false
 
     init() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-        stack = TandemStack(
-            regionId: UserDefaults.standard.string(forKey: "tandem.region") ?? "US",
-            keychainGroup: nil,
-            userAgent: "PumpDash/\(version) (iOS)",
+        stack = PumpDashStack(
+            regionId: PumpDashConfig.tandemRegion,
+            keychainGroup: PumpDashConfig.keychainGroup,
+            appGroup: PumpDashConfig.appGroup,
+            userAgent: PumpDashConfig.userAgent,
             pumpZoneId: nil
         )
         Task { await bootstrap() }
@@ -37,82 +42,142 @@ final class AppModel: ObservableObject {
     // MARK: lifecycle
 
     private func bootstrap() async {
-        do {
-            if try await stack.isSignedIn().boolValue {
-                identity = try await stack.identity()
-                phase = .signedIn
-                summary = stack.cached()
-                await refresh(force: true)
-            } else {
-                phase = .signedOut
-            }
-        } catch {
-            phase = .signedOut
-        }
+        display = try? await stack.loadCached()
+        await refreshAccountState()
+        startBackground()
+        startMinuteTimer()
+        await refreshOnOpen()
     }
 
     func becameActive() {
         stack.resume()
-        Task { await refresh(force: false) }
+        Task {
+            await refreshAccountState()
+            await refreshOnOpen()
+        }
     }
 
-    // MARK: sign in / out
+    /// Opening the app polls everything unless it was polled seconds ago.
+    func refreshOnOpen() async {
+        guard !inFlight else { return }
+        inFlight = true
+        refreshing = true
+        defer { inFlight = false; refreshing = false }
+        do {
+            let model = try await stack.refreshOnOpen()
+            apply(model)
+        } catch {
+            problems = [error.localizedDescription]
+        }
+    }
 
-    func signInCompleted() {
-        showSignIn = false
+    private func startBackground() {
+        stack.startBackground { [weak self] model in
+            Task { @MainActor in self?.apply(model) }
+        }
+    }
+
+    /// Re-renders "x minutes ago" every minute without touching the network.
+    private func startMinuteTimer() {
+        minuteTimer?.invalidate()
+        minuteTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.display = self.stack.display()
+            }
+        }
+    }
+
+    // MARK: refresh
+
+    func refresh(force: Bool) async {
+        guard !inFlight else { return }
+        inFlight = true
+        refreshing = true
+        defer { inFlight = false; refreshing = false }
+        do {
+            let model = try await stack.refresh(force: force)
+            apply(model)
+        } catch {
+            problems = [error.localizedDescription]
+        }
+    }
+
+    func changeWindow(hours: Int) {
+        chartHours = hours
         Task {
-            identity = try? await stack.identity()
-            phase = .signedIn
-            lastError = nil
+            if let model = try? await stack.displayWindow(hours: Int32(hours)) {
+                display = model
+            }
+        }
+    }
+
+    private func apply(_ model: DisplayModel) {
+        display = model
+        problems = stack.problems
+        tandemNeedsSignIn = stack.tandemNeedsSignIn
+        dexcomNeedsSignIn = stack.dexcomNeedsSignIn
+    }
+
+    private func refreshAccountState() async {
+        tandemSignedIn = (try? await stack.tandem.isSignedIn().boolValue) ?? false
+        tandemEmail = try? await stack.tandem.identity()?.email
+        dexcomConfigured = (try? await stack.hasDexcom().boolValue) ?? false
+        dexcomUsername = try? await stack.dexcomUsername()
+    }
+
+    func nextPollDate() -> Date {
+        let next = stack.nextPollEpochSeconds()
+        if next == 0 { return Date().addingTimeInterval(15 * 60) }
+        return Date(timeIntervalSince1970: TimeInterval(next))
+    }
+
+    // MARK: accounts
+
+    func tandemSignInCompleted() {
+        showTandemSignIn = false
+        Task {
+            await refreshAccountState()
             await refresh(force: true)
         }
     }
 
-    func signInFailed(_ message: String) {
-        showSignIn = false
-        lastError = message
+    func tandemSignInFailed(_ message: String) {
+        showTandemSignIn = false
+        problems = [message]
     }
 
-    func signOut() {
+    func signOutTandem() {
         Task {
-            try? await stack.signOut()
-            identity = nil
-            summary = nil
-            phase = .signedOut
+            try? await stack.tandem.signOut()
+            await refreshAccountState()
+            await refresh(force: true)
         }
     }
 
-    // MARK: data
-
-    /// Respects the polling policy unless `force`, which is only used for
-    /// user-initiated actions (pull to refresh, first launch after sign-in).
-    func refresh(force: Bool) async {
-        guard phase == .signedIn else { return }
-        guard force || stack.mayRefreshNow() else { return }
-        guard refreshTask == nil else { return }
-        refreshing = true
-        defer { refreshing = false; refreshTask = nil }
-        let task = Task { () -> Void in
-            do {
-                let s = try await stack.refresh()
-                summary = s
-                lastError = nil
-            } catch let e as NSError {
-                if e.kotlinException is AuthRequiredException {
-                    phase = .needsSignIn(reason: "Your Tandem sign-in has expired.")
-                } else {
-                    lastError = e.localizedDescription
-                }
-            }
+    /// Returns nil on success, otherwise the message to show in the form.
+    func saveDexcom(username: String, password: String, region: String) async -> String? {
+        do {
+            try await stack.setDexcomCredentials(username: username, password: password, regionId: region)
+            await refreshAccountState()
+            showDexcomSignIn = false
+            await refresh(force: true)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
-        refreshTask = task
-        await task.value
     }
-}
 
-private extension NSError {
-    /// Kotlin exceptions surface as NSError with the Kotlin object attached.
-    var kotlinException: KotlinThrowable? {
-        userInfo["KotlinException"] as? KotlinThrowable
+    func removeDexcom() {
+        Task {
+            try? await stack.clearDexcom()
+            await refreshAccountState()
+            await refresh(force: true)
+        }
+    }
+
+    func setTandemRegion(_ region: String) {
+        PumpDashConfig.setTandemRegion(region)
+        // The stack is built for one region; a restart applies it.
     }
 }

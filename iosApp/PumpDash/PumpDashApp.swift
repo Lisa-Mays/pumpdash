@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct PumpDashApp: App {
-    @StateObject private var model = AppModel()
+    @StateObject private var model = AppModel.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -11,9 +11,7 @@ struct PumpDashApp: App {
                 .environmentObject(model)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.becameActive()
-            }
+            if phase == .active { model.becameActive() }
         }
     }
 }

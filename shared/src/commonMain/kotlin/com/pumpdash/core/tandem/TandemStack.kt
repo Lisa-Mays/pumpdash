@@ -1,6 +1,7 @@
 package com.pumpdash.core.tandem
 
 import com.pumpdash.core.auth.TokenStore
+import kotlin.time.Instant
 import com.pumpdash.core.auth.platformTokenStore
 import com.pumpdash.core.net.PollingPolicy
 import io.ktor.client.HttpClient
@@ -17,28 +18,39 @@ import kotlin.time.Clock
  * function types, no Instant. Strings and numbers only.
  *
  * Both platforms construct exactly one of these and keep it for the life of
- * the process (the widget extension constructs its own; they share the
- * Keychain item, so tokens stay consistent).
+ * the process.
  */
-class TandemStack(
-    regionId: String,
-    /** iOS Keychain access group / App Group id, or null. */
-    keychainGroup: String?,
+class TandemStack internal constructor(
+    val region: TandemRegion,
+    store: TokenStore,
+    private val http: HttpClient,
     userAgent: String,
-    /** IANA zone the pump clock is set to, or null for the device zone. */
-    pumpZoneId: String?,
+    zone: TimeZone,
+    private val clock: () -> Instant,
 ) {
-    val region: TandemRegion = TandemRegion.byId(regionId)
+    /**
+     * @param regionId "US" or "EU".
+     * @param keychainGroup iOS Keychain access group, or null.
+     * @param pumpZoneId IANA zone the pump clock is set to, or null for the device zone.
+     */
+    constructor(regionId: String, keychainGroup: String?, userAgent: String, pumpZoneId: String?) : this(
+        region = TandemRegion.byId(regionId),
+        store = platformTokenStore("tandem-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup),
+        http = HttpClient(),
+        userAgent = userAgent,
+        zone = pumpZoneId?.let { runCatching { TimeZone.of(it) }.getOrNull() } ?: TimeZone.currentSystemDefault(),
+        clock = { Clock.System.now() },
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val http: HttpClient = HttpClient()
-    private val store: TokenStore = platformTokenStore("tandem-${region.id.lowercase()}", keychainGroup)
-    val auth: TandemAuth = TandemAuth(region, store, http, userAgent)
+    val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock)
     val client: TandemSourceClient = TandemSourceClient(auth, http, userAgent)
     val policy: PollingPolicy = PollingPolicy()
     val provider: TandemSourceProvider = TandemSourceProvider(
         client = client,
         policy = policy,
-        zone = pumpZoneId?.let { runCatching { TimeZone.of(it) }.getOrNull() } ?: TimeZone.currentSystemDefault(),
+        zone = zone,
+        clock = clock,
         scope = scope,
     )
 
@@ -75,7 +87,7 @@ class TandemStack(
     fun cached(): PumpSummary? = provider.cachedState()?.let { summarize(it) }
 
     /** Whether [refresh] would be allowed right now under the polling rules. */
-    fun mayRefreshNow(): Boolean = policy.mayPoll(Clock.System.now())
+    fun mayRefreshNow(): Boolean = policy.mayPoll(clock())
 
     /** App came to the foreground. */
     fun resume() = provider.resume()

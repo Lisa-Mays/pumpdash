@@ -1,5 +1,6 @@
 package com.pumpdash.core.model
 
+import kotlinx.serialization.Serializable
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -10,6 +11,7 @@ import kotlin.math.roundToInt
  * every source runs through [com.pumpdash.core.math.TrendTracker] instead, so the
  * arrow, the word beside it and the summary sentence can never disagree.
  */
+@Serializable
 enum class TrendDirection {
     DoubleUp,
     SingleUp,
@@ -33,6 +35,7 @@ enum class TrendDirection {
  *    being a field, and a widget rendering an hour after the fetch needs to
  *    evaluate staleness at render time, not at parse time.
  */
+@Serializable
 data class GlucoseReading(
     /** mg/dL */
     val value: Int,
@@ -54,6 +57,7 @@ data class GlucoseReading(
  * Glucose thresholds. Defaults are the standard clinical values; the pump
  * overrides high/low from its own profile when it reports them.
  */
+@Serializable
 data class GlucoseRange(
     val urgentLow: Int = 55,
     val low: Int = 70,
@@ -65,20 +69,35 @@ data class GlucoseRange(
     }
 }
 
+@Serializable
 enum class GlucoseZone { UrgentLow, Low, InRange, High, UrgentHigh }
 
+@Serializable
 enum class ConnectionStatus { Connected, Connecting, Error, Disconnected }
 
 /** Where the current reading came from. Pump CGM is the backup when the CGM feed is absent or stale. */
+@Serializable
 enum class GlucoseSource { Cgm, Pump }
 
 /** Urgency tier for device/status values; drives calm -> amber -> red styling in each UI. */
+@Serializable
 enum class StatusLevel { Ok, Warn, Danger }
 
+@Serializable
 enum class DexcomRegion { US, OUS, JP }
 
+@Serializable
 data class DexcomCredentials(
     val username: String,
     val password: String,
     val region: DexcomRegion,
-)
+) {
+    /** Never log or display the password. */
+    override fun toString(): String = "DexcomCredentials(username=$username, region=$region)"
+
+    companion object {
+        private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        fun encode(c: DexcomCredentials): String = json.encodeToString(serializer(), c)
+        fun decode(text: String): DexcomCredentials? = runCatching { json.decodeFromString(serializer(), text) }.getOrNull()
+    }
+}

@@ -20,9 +20,7 @@ Kotlin Multiplatform for everything that is not a pixel; native UI on each platf
 | Time | kotlinx-datetime |
 | Async | Coroutines + Flow |
 | iOS UI | SwiftUI + Swift Charts |
-| iOS widget / lock screen | WidgetKit + ActivityKit |
 | Android UI | Jetpack Compose |
-| Android widget | Glance |
 
 The earlier Tauri + React implementation is preserved at the `tauri-archive` tag. Any file
 from it can be read back without checking it out:
@@ -34,12 +32,9 @@ git show tauri-archive:src/components/GlucoseChart.tsx
 ## Why the data layer is not in the UI
 
 The desktop app runs its data layer as a Python FastAPI sidecar. That cannot ship on
-mobile, and neither can a webview: **a widget and a background refresh task both run in a
-process with no UI attached.** Anything the widget needs has to live somewhere both the app
-and an extension can reach.
-
-So the providers, the auth, the event decoding and the glucose math all live in `shared/`,
-and each platform contributes only its UI and its widget surface.
+mobile, and a webview would mean two copies of every rule. So the providers, the auth, the
+event decoding, the glucose math and the display formatting all live in `shared/`, and each
+platform contributes only its screens.
 
 ## Layout
 
@@ -50,28 +45,34 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
     provider/                 CgmProvider + PumpProvider contracts
     math/                     glucose zones, trend, summary, time formatting
     net/                      PollingPolicy: when a provider may talk to a server
-    auth/                     PKCE, TokenSet, TokenStore (expect/actual)
-    tandem/                   TandemAuth, TandemSourceClient, TandemSourceProvider, TandemStack
-  src/commonTest/             runs on the JVM, so it runs on Windows
-  src/jvmMain/                SecureRandom + file token store (tests, desktop tooling)
-  src/iosMain/                Keychain actuals (compiles on macOS only)
-  src/androidMain/            Keystore + DataStore actuals (not yet)
+    auth/                     PKCE, TokenSet, SecretStore/TokenStore (expect/actual)
+    tandem/                   TandemAuth, TandemSourceClient, event decoders, TandemInterpreter,
+                              TandemSourceProvider, TandemStack
+    dexcom/                   DexcomShareProvider
+    dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
+  src/commonTest/             146 tests; run on the JVM, so on Windows
+  src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
+  src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
+  src/iosMain/                Keychain, snapshot file (compiles on macOS only)
 iosApp/                       SwiftUI app; project generated from project.yml (macOS)
-androidApp/                   Gradle module (Windows, not yet)
+androidApp/                   Compose app (builds on Windows)
 ```
 
-`shared/` is deliberately UI-free. The iOS app, the Android app, both widget extensions and
-the test suite all consume exactly this module, and that is the only thing keeping one copy
-of the Tandem auth logic instead of three.
+`shared/` is deliberately UI-free. The iOS app, the Android app and the test suite all
+consume exactly this module, and that is the only thing keeping one copy of the Tandem auth
+logic instead of three.
 
 ## Development
 
 Most of the work happens on Windows. Only the iOS UI needs a Mac.
 
 ```bash
-./gradlew :shared:jvmTest        # full shared test suite, no device, no Mac
-./gradlew :shared:build
+./gradlew :shared:jvmTest            # full shared test suite, no device, no Mac
+./gradlew :androidApp:assembleDebug  # Android APK (needs the Android SDK)
 ```
+
+`build.bat` wraps both with a menu. See `iosApp/README.md` and `androidApp/README.md`
+for the per-platform steps.
 
 Requires JDK 17 or newer. The Gradle wrapper pins everything else.
 
@@ -79,12 +80,14 @@ iOS targets are declared on every host so `iosMain` stays editable on Windows, b
 only compile on macOS. Keep the `expect`/`actual` surface small for that reason — the
 fewer platform actuals there are, the less there is that Windows cannot typecheck.
 
-### Adding the Android target
+### How the pieces fit
 
-Not wired up yet. When it is, `shared/build.gradle.kts` gains `androidTarget()`, and
-`settings.gradle.kts` needs Google's Maven repo in both `pluginManagement` and
-`dependencyResolutionManagement` — AGP is not published to Maven Central. Both places have
-a commented `google()` marking the spot.
+`PumpDashStack` is the one object each app holds. It owns a `TandemStack` (auth + Source
+provider), a `DexcomShareProvider` once credentials exist, the `DashboardEngine` that
+merges them into a `DashboardSnapshot`, and the snapshot file widgets read. `refresh()`
+polls whatever the polling rules allow, never throws, and returns a `DisplayModel`: every
+number already formatted, every colour tier already decided, so iOS and Android cannot
+disagree about what "8 u" or "Warn" means.
 
 ## Talking to Tandem
 
@@ -105,16 +108,25 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
   after repeated failures, and a permanent slowdown after any 429 until sign-in;
 - a fixed `User-Agent: PumpDash/<version>` so Tandem can tell the app apart.
 
-## Roadmap
+## Status
 
-1. `shared/` models, math, provider contracts — **done**
-2. `shared/` Tandem auth, polling policy, `TandemSourceProvider` — **done**
-3. iOS app: sign-in, dashboard shell — **written, needs first build on a Mac**
-4. `shared/` pump event decoding (IOB, basal, boluses, CGM from pump)
-5. `DexcomShareProvider`
-6. iOS widget, then Live Activity
-7. Android app
-8. Push server for near-live iOS updates
+| Piece | State |
+|---|---|
+| Shared models, math, provider contracts | done, tested |
+| Tandem sign-in (OIDC + PKCE on Tandem's page), token refresh, polling policy | done, tested |
+| Pump event decoding: boluses, basal, suspend, site, battery, Control-IQ, pump CGM, IOB, insulin remaining | done, tested |
+| Dexcom Share provider, one request per reading | done, tested |
+| Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
+| Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
+| iOS app: dashboard, chart, sign-ins, settings | written; needs first Xcode build |
+
+Deliberately not built: widgets, Live Activities, background refresh jobs and any push
+server. Without a server holding credentials they cannot stay current, and credentials
+stay on the phone. The app refreshes every time it is opened, which is the design.
+
+Things only a real account can confirm: whether Tandem grants `offline_access` (refresh
+tokens), and how long its tokens live. The app handles both outcomes; it just cannot
+know which until someone signs in.
 
 ## Safety & Disclaimer
 

@@ -37,6 +37,14 @@ data class PollingConfig(
     /** Multiplier applied to the base interval after each 429. Capped at [rateLimitMaxMultiplier]. */
     val rateLimitMultiplier: Double = 2.0,
     val rateLimitMaxMultiplier: Double = 8.0,
+    /**
+     * When an expected upload is late, retry this often for [overdueRetryLimit]
+     * polls before dropping back to the base interval. Null disables it. Meant
+     * for sources with a tight, regular cadence (a CGM every five minutes),
+     * not for the pump, whose uploads are loose.
+     */
+    val overdueRetryInterval: Duration? = null,
+    val overdueRetryLimit: Int = 3,
 )
 
 enum class FailureKind {
@@ -93,6 +101,7 @@ class PollingPolicy(
     private var lastPollAt: Instant? = null
     private var nextAllowedAt: Instant? = null
     private var lastUploadAt: Instant? = null
+    private var overdueRetriesUsed: Int = 0
     private val uploadGaps = ArrayDeque<Duration>()
 
     /** Median gap between the observed uploads, or null before two uploads have been seen. */
@@ -108,9 +117,21 @@ class PollingPolicy(
     val effectiveBaseInterval: Duration
         get() = (config.baseInterval * rateLimitFactor).coerceAtMost(config.maxInterval)
 
+    /** When the last poll started, or null before the first. */
+    val lastPolledAt: Instant? get() = lastPollAt
+
     /** Call before each poll so the floor between polls is enforced. */
     fun markPolled(now: Instant) {
         lastPollAt = now
+    }
+
+    /**
+     * Feed upload timestamps the poll revealed, oldest first, so cadence is
+     * learned from every upload rather than only the newest per poll. Then
+     * call [onSuccess] with the newest (or null).
+     */
+    fun noteUploads(uploads: Iterable<Instant>) {
+        uploads.sorted().forEach { recordUpload(it) }
     }
 
     /**
@@ -215,6 +236,7 @@ class PollingPolicy(
     private fun recordUpload(at: Instant) {
         val prev = lastUploadAt
         if (prev != null && at <= prev) return
+        overdueRetriesUsed = 0
         if (prev != null) {
             val gap = at - prev
             // Gaps under the floor are the same upload seen twice with a skewed
@@ -238,9 +260,17 @@ class PollingPolicy(
         if (cadence == null || last == null) return base
         val expected = last + cadence + config.uploadGrace
         val untilExpected = expected - now
-        // Expected upload is already overdue: fall back to the base interval so
-        // a late upload is caught without polling every minute for it.
-        if (untilExpected <= config.minInterval) return minOf(base, cadence).coerceIn(config.minInterval, config.maxInterval)
+        if (untilExpected <= config.minInterval) {
+            // Expected upload is overdue. A few quick retries if configured,
+            // then the base interval so a late upload is caught without
+            // polling every minute for it.
+            val retry = config.overdueRetryInterval
+            if (retry != null && overdueRetriesUsed < config.overdueRetryLimit) {
+                overdueRetriesUsed += 1
+                return retry.coerceIn(config.minInterval, config.maxInterval)
+            }
+            return minOf(base, cadence).coerceIn(config.minInterval, config.maxInterval)
+        }
         return untilExpected.coerceIn(config.minInterval, config.maxInterval)
     }
 

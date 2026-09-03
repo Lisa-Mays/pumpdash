@@ -53,20 +53,20 @@ actual fun secureRandomBytes(count: Int): ByteArray {
 
 /**
  * Keychain-backed store. One generic-password item per [service], readable
- * after first unlock so a background refresh can run while the phone is
- * locked, and placed in [group] so the widget extension sees the same item.
+ * after first unlock. [group] is an optional access group; null keeps the
+ * item private to the app.
  *
  * Writes are delete-then-add rather than update so a torn write from another
  * process can never leave a half-old item.
  */
 @OptIn(ExperimentalForeignApi::class)
-class KeychainTokenStore(
+class KeychainSecretStore(
     private val service: String,
     private val group: String?,
-    private val account: String = "tokens",
-) : TokenStore {
+    private val account: String = "secret",
+) : SecretStore {
 
-    override suspend fun load(): TokenSet? = memScoped {
+    override suspend fun load(): String? = memScoped {
         val query = baseQuery()
         CFDictionaryAddValue(query, kSecReturnData, kCFBooleanTrue)
         CFDictionaryAddValue(query, kSecMatchLimit, kSecMatchLimitOne)
@@ -76,14 +76,12 @@ class KeychainTokenStore(
         if (status == errSecItemNotFound) return null
         if (status != errSecSuccess) return null
         val data = CFBridgingRelease(result.value) as? NSData ?: return null
-        val text = NSString.create(data = data, encoding = NSUTF8StringEncoding) as? String ?: return null
-        TokenSet.decode(text)
+        NSString.create(data = data, encoding = NSUTF8StringEncoding) as? String
     }
 
-    override suspend fun save(set: TokenSet) {
+    override suspend fun save(value: String) {
         clear()
-        val text = TokenSet.encode(set)
-        val data = (text as NSString).dataUsingEncoding(NSUTF8StringEncoding) ?: error("utf8")
+        val data = (value as NSString).dataUsingEncoding(NSUTF8StringEncoding) ?: error("utf8")
         val query = baseQuery()
         val dataRef = CFBridgingRetain(data)
         CFDictionaryAddValue(query, kSecValueData, dataRef)
@@ -112,5 +110,5 @@ class KeychainTokenStore(
     private fun cfString(s: String): CFStringRef? = CFBridgingRetain(s as NSString) as CFStringRef?
 }
 
-actual fun platformTokenStore(service: String, group: String?): TokenStore =
-    KeychainTokenStore(service, group)
+actual fun platformSecretStore(service: String, group: String?): SecretStore =
+    KeychainSecretStore(service, group)

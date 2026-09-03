@@ -38,20 +38,6 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
-/**
- * Turns decoded history-log events into display state. The provider owns
- * fetching and caching; this owns meaning. Kept separate so the event
- * decoders can grow without the network code changing.
- */
-fun interface PumpEventInterpreter {
-    fun interpret(events: List<RawEvent>, zone: TimeZone, base: PumpStatus): PumpStatus
-}
-
-/** Interpreter that adds nothing beyond what the provider derives itself. */
-object HeaderOnlyInterpreter : PumpEventInterpreter {
-    override fun interpret(events: List<RawEvent>, zone: TimeZone, base: PumpStatus): PumpStatus = base
-}
-
 /** Optional persistence for the raw state between launches. */
 interface StateCache {
     suspend fun load(): JsonObject?
@@ -76,7 +62,7 @@ class TandemSourceProvider(
     /** Zone the pump's clock is set to. Event timestamps carry none. */
     var zone: TimeZone = TimeZone.currentSystemDefault(),
     private val cache: StateCache? = null,
-    private val interpreter: PumpEventInterpreter = HeaderOnlyInterpreter,
+    private val interpreter: PumpEventInterpreter = TandemInterpreter(),
     private val clock: () -> Instant = { Clock.System.now() },
     /** Days fetched on first connect. */
     private val initialDays: Int = 3,
@@ -159,13 +145,16 @@ class TandemSourceProvider(
         }
     }
 
-    override fun estimate(state: JsonObject): PumpStatus {
+    override fun estimate(state: JsonObject): PumpStatus = interpretation(state).status
+
+    /** Full reading of [state]: status plus IOB, last bolus, carbs and the pump's own CGM trace. */
+    fun interpretation(state: JsonObject): PumpInterpretation {
         val lastUpload = state.str("lastUploadTime")?.let { runCatching { Instant.parse(it) }.getOrNull() }
         val base = PumpStatus(lastUploadTime = lastUpload)
         val evs = state["events"]?.jsonArray?.mapNotNull { e ->
             runCatching { RawEvent.fromHex(e.jsonObject["hex"]!!.jsonPrimitive.content) }.getOrNull()
         } ?: events
-        return interpreter.interpret(evs, zone, base)
+        return interpreter.interpret(evs, zone, base, clock())
     }
 
     override suspend fun sync(days: Int): SyncResult = lock.withLock {
