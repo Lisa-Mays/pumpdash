@@ -1,0 +1,190 @@
+package com.pumpdash.app
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.pumpdash.core.dashboard.DisplayModel
+import com.pumpdash.core.dashboard.PumpDashStack
+import com.pumpdash.core.tandem.SignInFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings }
+
+data class UiState(
+    val display: DisplayModel? = null,
+    val refreshing: Boolean = false,
+    val problems: List<String> = emptyList(),
+    val tandemSignedIn: Boolean = false,
+    val tandemNeedsSignIn: Boolean = false,
+    val tandemEmail: String? = null,
+    val dexcomConfigured: Boolean = false,
+    val dexcomNeedsSignIn: Boolean = false,
+    val dexcomUsername: String? = null,
+    val screen: Screen = Screen.Dashboard,
+    val chartHours: Int = 3,
+    val showMmol: Boolean = false,
+)
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    val stack: PumpDashStack = StackHolder.get(app)
+    private val prefs = Prefs(app)
+
+    private val _state = MutableStateFlow(UiState(showMmol = prefs.showMmol))
+    val state: StateFlow<UiState> = _state
+
+    private var minuteJob: Job? = null
+    private var refreshJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val cached = stack.loadCached()
+            _state.update { it.copy(display = cached) }
+            refreshAccounts()
+            stack.startBackground { model -> viewModelScope.launch { apply(model) } }
+            refreshOnOpen()
+        }
+        minuteJob = viewModelScope.launch {
+            while (isActive) {
+                delay(60_000)
+                _state.update { it.copy(display = stack.display()) }
+            }
+        }
+    }
+
+    fun becameActive() {
+        stack.resume()
+        viewModelScope.launch {
+            refreshAccounts()
+            refreshOnOpen()
+        }
+    }
+
+    /** Opening the app polls everything unless it was polled seconds ago. */
+    fun refreshOnOpen() {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            _state.update { it.copy(refreshing = true) }
+            try {
+                apply(stack.refreshOnOpen())
+            } finally {
+                _state.update { it.copy(refreshing = false) }
+            }
+        }
+    }
+
+    fun refresh(force: Boolean) {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            _state.update { it.copy(refreshing = true) }
+            try {
+                apply(stack.refresh(force))
+            } finally {
+                _state.update { it.copy(refreshing = false) }
+            }
+        }
+    }
+
+    fun changeWindow(hours: Int) {
+        _state.update { it.copy(chartHours = hours) }
+        viewModelScope.launch {
+            val model = runCatching { stack.displayWindow(hours) }.getOrNull() ?: return@launch
+            _state.update { it.copy(display = model) }
+        }
+    }
+
+    private fun apply(model: DisplayModel) {
+        _state.update {
+            it.copy(
+                display = model,
+                problems = stack.problems,
+                tandemNeedsSignIn = stack.tandemNeedsSignIn,
+                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
+            )
+        }
+    }
+
+    private suspend fun refreshAccounts() {
+        val signedIn = stack.tandem.isSignedIn()
+        val email = if (signedIn) stack.tandem.identity()?.email else null
+        val hasDex = stack.hasDexcom()
+        _state.update {
+            it.copy(
+                tandemSignedIn = signedIn,
+                tandemEmail = email,
+                dexcomConfigured = hasDex,
+                dexcomUsername = if (hasDex) stack.dexcomUsername() else null,
+            )
+        }
+    }
+
+    // --- navigation ----------------------------------------------------------
+
+    fun show(screen: Screen) = _state.update { it.copy(screen = screen) }
+
+    // --- accounts ------------------------------------------------------------
+
+    fun startTandemSignIn(offlineAccess: Boolean): SignInFlow = stack.tandem.startSignIn(offlineAccess)
+
+    fun completeTandemSignIn(flow: SignInFlow, code: String, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                stack.tandem.completeSignIn(flow, code)
+                show(Screen.Dashboard)
+                refreshAccounts()
+                refresh(force = true)
+            } catch (e: Exception) {
+                onError("Tandem did not accept the sign-in: ${e.message}")
+            }
+        }
+    }
+
+    fun signOutTandem() {
+        viewModelScope.launch {
+            stack.tandem.signOut()
+            refreshAccounts()
+            refresh(force = true)
+        }
+    }
+
+    /** Calls [onDone] with null on success, or a message to show. */
+    fun saveDexcom(username: String, password: String, region: String, onDone: (String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                stack.setDexcomCredentials(username, password, region)
+                refreshAccounts()
+                show(Screen.Dashboard)
+                refresh(force = true)
+                onDone(null)
+            } catch (e: Exception) {
+                onDone(e.message ?: "Dexcom refused the sign-in")
+            }
+        }
+    }
+
+    fun removeDexcom() {
+        viewModelScope.launch {
+            stack.clearDexcom()
+            refreshAccounts()
+            refresh(force = true)
+        }
+    }
+
+    fun setShowMmol(on: Boolean) {
+        prefs.showMmol = on
+        _state.update { it.copy(showMmol = on) }
+    }
+
+    fun setTandemRegion(region: String) {
+        prefs.tandemRegion = region
+    }
+
+    fun tandemRegion(): String = prefs.tandemRegion
+
+    fun nextPollEpochSeconds(): Long = stack.nextPollEpochSeconds()
+}

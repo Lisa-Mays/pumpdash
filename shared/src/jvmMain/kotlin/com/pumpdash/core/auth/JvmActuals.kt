@@ -20,20 +20,20 @@ actual fun secureRandomBytes(count: Int): ByteArray = ByteArray(count).also { rn
  * harness and desktop tooling; Android replaces it with a Keystore-backed
  * store when the Android target is added.
  */
-class FileTokenStore(private val file: File) : TokenStore {
+class FileSecretStore(private val file: File) : SecretStore {
     private val mutex = Mutex()
 
-    override suspend fun load(): TokenSet? = mutex.withLock {
+    override suspend fun load(): String? = mutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!file.exists()) null else TokenSet.decode(file.readText())
+            if (!file.exists()) null else file.readText()
         }
     }
 
-    override suspend fun save(set: TokenSet) = mutex.withLock {
+    override suspend fun save(value: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(TokenSet.encode(set))
+            tmp.writeText(value)
             runCatching {
                 Files.setPosixFilePermissions(tmp.toPath(), PosixFilePermissions.fromString("rw-------"))
             }
@@ -47,7 +47,7 @@ class FileTokenStore(private val file: File) : TokenStore {
     }
 }
 
-actual fun platformTokenStore(service: String, group: String?): TokenStore {
+actual fun platformSecretStore(service: String, group: String?): SecretStore {
     val home = System.getProperty("user.home") ?: "."
-    return FileTokenStore(File(File(home, ".pumpdash"), "$service.tokens.json"))
+    return FileSecretStore(File(File(home, ".pumpdash"), "$service.secret"))
 }

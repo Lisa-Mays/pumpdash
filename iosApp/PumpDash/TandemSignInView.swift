@@ -41,7 +41,7 @@ struct TandemSignInView: View {
             }
         }
         .onAppear {
-            if flow == nil { flow = model.stack.startSignIn(offlineAccess: true) }
+            if flow == nil { flow = model.stack.tandem.startSignIn(offlineAccess: true) }
         }
     }
 
@@ -52,10 +52,10 @@ struct TandemSignInView: View {
             busy = true
             Task {
                 do {
-                    try await model.stack.completeSignIn(flow: flow, code: done.code)
-                    model.signInCompleted()
+                    try await model.stack.tandem.completeSignIn(flow: flow, code: done.code)
+                    model.tandemSignInCompleted()
                 } catch {
-                    model.signInFailed("Tandem did not accept the sign-in: \(error.localizedDescription)")
+                    model.tandemSignInFailed("Tandem did not accept the sign-in: \(error.localizedDescription)")
                 }
                 busy = false
             }
@@ -64,9 +64,9 @@ struct TandemSignInView: View {
                 // Tandem does not grant refresh tokens; try again with the
                 // narrower scope. The user is already signed in on Tandem's
                 // side so this completes without another password prompt.
-                self.flow = model.stack.startSignIn(offlineAccess: false)
+                self.flow = model.stack.tandem.startSignIn(offlineAccess: false)
             } else {
-                model.signInFailed(failed.description_ ?? failed.error)
+                model.tandemSignInFailed(failed.description_ ?? failed.error)
             }
         default:
             break

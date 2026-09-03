@@ -45,9 +45,8 @@ data class TokenSet(
 }
 
 /**
- * Where tokens live between launches. The iOS actual is a Keychain item in
- * the App Group so the widget extension and the background task read the
- * same one; the Android actual will be Keystore-wrapped DataStore.
+ * Where tokens live between launches: a Keychain item on iOS, a
+ * Keystore-encrypted file on Android, a file under `~/.pumpdash` on the JVM.
  *
  * Every implementation must be safe to call from several processes: the
  * refresh path replaces the whole set atomically and re-reads before use.
@@ -70,8 +69,33 @@ class InMemoryTokenStore(initial: TokenSet? = null) : TokenStore {
     override suspend fun clear() = mutex.withLock { current = null }
 }
 
+/** One secret string per service, in the platform's secure store. */
+interface SecretStore {
+    suspend fun load(): String?
+    suspend fun save(value: String)
+    suspend fun clear()
+}
+
+class InMemorySecretStore(initial: String? = null) : SecretStore {
+    private var value: String? = initial
+    override suspend fun load(): String? = value
+    override suspend fun save(value: String) { this.value = value }
+    override suspend fun clear() { value = null }
+}
+
+/** [TokenStore] over any [SecretStore]; this is what every platform actually uses. */
+class SecretBackedTokenStore(private val secrets: SecretStore) : TokenStore {
+    private val mutex = Mutex()
+    override suspend fun load(): TokenSet? = mutex.withLock { secrets.load()?.let { TokenSet.decode(it) } }
+    override suspend fun save(set: TokenSet) = mutex.withLock { secrets.save(TokenSet.encode(set)) }
+    override suspend fun clear() = mutex.withLock { secrets.clear() }
+}
+
 /**
- * The platform's secure store for [service]. [group] is the iOS App Group
- * identifier (ignored elsewhere) so widgets share the item with the app.
+ * The platform's secure store for [service]. [group] is an optional iOS
+ * Keychain access group; null keeps the item private to the app.
  */
-expect fun platformTokenStore(service: String, group: String? = null): TokenStore
+expect fun platformSecretStore(service: String, group: String? = null): SecretStore
+
+fun platformTokenStore(service: String, group: String? = null): TokenStore =
+    SecretBackedTokenStore(platformSecretStore(service, group))

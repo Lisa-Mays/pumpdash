@@ -1,9 +1,12 @@
 package com.pumpdash.core.model
 
+import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
+@Serializable
 enum class BolusType { Standard, Automatic, Override }
 
+@Serializable
 data class BolusEvent(
     val type: BolusType,
     val units: Double,
@@ -11,15 +14,18 @@ data class BolusEvent(
     val timestamp: Instant,
 )
 
+@Serializable
 data class ActiveExtendedBolus(
     val bolusId: Long,
     val units: Double,
     val timestamp: Instant,
 )
 
+@Serializable
 enum class ChartEventType { Food, Correction, AutoCorrection, Suspend, SiteChange }
 
 /** A marker drawn in the chart's event lane. */
+@Serializable
 data class ChartEventMarker(
     val t: Instant,
     val type: ChartEventType,
@@ -28,14 +34,17 @@ data class ChartEventMarker(
 )
 
 /** A commanded basal rate point, u/h. */
+@Serializable
 data class BasalPoint(
     val t: Instant,
     val rate: Double,
 )
 
 /** Control-IQ activity mode. Null means the pump did not report one. */
+@Serializable
 enum class UserMode { Standard, Sleep, Exercise }
 
+@Serializable
 enum class ControlIqState { On, Off, Suspended }
 
 /**
@@ -45,6 +54,7 @@ enum class ControlIqState { On, Off, Suspended }
  * these may be unknown between uploads. Null means "not reported", which is a
  * different thing from zero, and the UI renders it as "---".
  */
+@Serializable
 data class PumpStatus(
     val batteryPercent: Int? = null,
     val insulinRemaining: Double? = null,
@@ -80,6 +90,7 @@ data class PumpStatus(
  * serialisable value is what lets a widget render without touching the
  * network or the provider stack.
  */
+@Serializable
 data class DashboardSnapshot(
     val current: GlucoseReading? = null,
     val history: List<GlucoseReading> = emptyList(),

@@ -6,105 +6,167 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                switch model.phase {
-                case .loading:
-                    ProgressView("Starting")
-                case .signedOut:
-                    signInSection(title: "Connect your Tandem account",
-                                  detail: "You sign in on Tandem's own page. PumpDash never sees your password.")
-                case .needsSignIn(let reason):
-                    signInSection(title: "Sign in again", detail: reason)
-                    pumpSection
-                case .signedIn:
-                    pumpSection
-                    accountSection
-                }
-                if let err = model.lastError {
-                    Section {
-                        Label(err, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let d = model.display {
+                        banners
+                        GlucoseHeroView(display: d)
+                        GlucoseChartView(display: d, hours: model.chartHours) { model.changeWindow(hours: $0) }
+                        StatsRow(display: d)
+                        if d.pumpConfigured || model.tandemSignedIn {
+                            PumpCardsView(display: d)
+                        } else {
+                            connectCard(
+                                title: "Connect your Tandem pump",
+                                detail: "Sign in on Tandem's own page. PumpDash never sees your password.",
+                                button: "Sign in with Tandem"
+                            ) { model.showTandemSignIn = true }
+                        }
+                        if !model.dexcomConfigured {
+                            connectCard(
+                                title: "Connect Dexcom Share",
+                                detail: "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
+                                button: "Add Dexcom"
+                            ) { model.showDexcomSignIn = true }
+                        }
+                        Text(d.disclaimer)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Text(d.updatedText)
+                            .font(.caption2)
+                            .foregroundStyle(d.snapshotIsStale ? .orange : .secondary)
+                    } else {
+                        ProgressView("Starting").padding(.top, 80)
                     }
                 }
+                .padding()
             }
-            .navigationTitle("PumpDash")
             .refreshable { await model.refresh(force: true) }
-            .sheet(isPresented: $model.showSignIn) {
-                TandemSignInView().environmentObject(model)
+            .navigationTitle("PumpDash")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    if model.refreshing { ProgressView() }
+                }
             }
+            .sheet(isPresented: $model.showTandemSignIn) { TandemSignInView().environmentObject(model) }
+            .sheet(isPresented: $model.showDexcomSignIn) { DexcomSignInView().environmentObject(model) }
+            .sheet(isPresented: $model.showSettings) { SettingsView().environmentObject(model) }
         }
     }
-
-    // MARK: sections
 
     @ViewBuilder
-    private func signInSection(title: String, detail: String) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                Button("Sign in with Tandem") { model.showSignIn = true }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, 4)
-            }
-            .padding(.vertical, 4)
+    private var banners: some View {
+        if model.tandemNeedsSignIn {
+            banner("Your Tandem sign-in has expired.", action: "Sign in") { model.showTandemSignIn = true }
+        }
+        if model.dexcomNeedsSignIn {
+            banner("Dexcom rejected the saved password.", action: "Update") { model.showDexcomSignIn = true }
+        }
+        ForEach(model.problems, id: \.self) { p in
+            Label(p, systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var pumpSection: some View {
-        Section("Pump") {
-            if let s = model.summary {
-                row("Model", s.modelNumber ?? "---")
-                row("Serial", s.serialNumber ?? "---")
-                row("Last upload", relative(epochSeconds: s.lastUploadEpochSeconds))
-                row("Events held", "\(s.eventCount)")
-                row("Polling", polling(s))
-            } else if model.refreshing {
-                HStack { ProgressView(); Text("Fetching from Tandem Source").padding(.leading, 8) }
-            } else {
-                Text("No data yet").foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var accountSection: some View {
-        Section("Account") {
-            if let id = model.identity {
-                row("Signed in as", id.email ?? id.name ?? id.pumperId)
-            }
-            Button("Sign out", role: .destructive) { model.signOut() }
-        }
-    }
-
-    // MARK: helpers
-
-    private func row(_ label: String, _ value: String) -> some View {
+    private func banner(_ text: String, action: String, onTap: @escaping () -> Void) -> some View {
         HStack {
-            Text(label)
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+            Text(text).font(.footnote)
             Spacer()
-            Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            Button(action, action: onTap).buttonStyle(.borderedProminent).controlSize(.small)
         }
+        .padding(12)
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func relative(epochSeconds: Int64) -> String {
-        guard epochSeconds > 0 else { return "---" }
-        let date = Date(timeIntervalSince1970: TimeInterval(epochSeconds))
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .short
-        return f.localizedString(for: date, relativeTo: Date())
+    private func connectCard(title: String, detail: String, button: String, onTap: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            Button(button, action: onTap).buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
+}
 
-    private func polling(_ s: PumpSummary) -> String {
-        switch s.policyState {
-        case "Active":
-            if let next = s.nextPollIso, let d = ISO8601DateFormatter().date(from: next) {
-                return "next " + RelativeDateTimeFormatter().localizedString(for: d, relativeTo: Date())
+/// Big number, arrow, age, one-line summary.
+struct GlucoseHeroView: View {
+    let display: DisplayModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(PumpDashConfig.showMmol ? display.glucoseMmolText : display.glucoseText)
+                    .font(.system(size: 72, weight: .bold, design: .rounded))
+                    .foregroundStyle(display.readingIsStale ? Color.secondary : Theme.zoneColor(display.zone))
+                    .contentTransition(.numericText())
+                Text(display.trendArrow)
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(display.readingIsStale ? Color.secondary : Theme.zoneColor(display.zone))
             }
-            return "active"
-        case "BackingOff": return "backing off"
-        case "Open": return "paused after errors"
-        case "NeedsSignIn": return "sign in required"
-        default: return s.policyState
+            Text(PumpDashConfig.showMmol ? "mmol/L" : "mg/dL")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                if display.readingIsStale && display.glucoseText != "---" {
+                    Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                }
+                Text(display.readingAgeText.isEmpty ? "No reading" : display.readingAgeText)
+                if !display.readingClockText.isEmpty {
+                    Text("·").foregroundStyle(.secondary)
+                    Text(display.readingClockText)
+                }
+                if display.glucoseSource == "Pump" {
+                    Text("via pump").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.secondary.opacity(0.15), in: Capsule())
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            if !display.trendText.isEmpty {
+                Text(display.trendText).font(.subheadline)
+            }
+            if !display.summaryText.isEmpty {
+                Text(display.summaryText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+}
+
+struct StatsRow: View {
+    let display: DisplayModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            stat("Average", display.averageText, unit: "mg/dL")
+            stat("In range", display.timeInRangeText, unit: "%")
+            stat("IOB", display.iobText, unit: "")
+            stat("Carbs today", display.carbsText, unit: "")
+        }
+    }
+
+    private func stat(_ label: String, _ value: String, unit: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.headline.monospacedDigit())
+            Text(unit.isEmpty ? label : "\(label) \(unit)").font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 }

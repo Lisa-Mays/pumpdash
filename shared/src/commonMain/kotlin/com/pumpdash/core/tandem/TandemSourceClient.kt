@@ -30,14 +30,15 @@ class TandemSourceClient(
     val region: TandemRegion get() = auth.region
 
     /**
-     * The event ids the Source web app itself requests. Asking for exactly
-     * this set keeps the response the same size as one browser page view.
+     * The event ids the Source web app itself requests, plus the three the
+     * dashboard needs for battery, carbs and charging. The response stays
+     * about the size of one browser page view.
      */
     val defaultEventIds: List<Int> = listOf(
         229, 5, 28, 4, 26, 99, 279, 3, 16, 59, 21, 55, 20, 280, 64, 65, 66, 61, 33, 371, 171, 369,
         460, 172, 370, 461, 372, 399, 256, 213, 406, 394, 212, 404, 214, 405, 447, 313, 60, 14, 6,
         90, 230, 140, 12, 11, 53, 13, 63, 203, 307, 191,
-    )
+    ) + PumpEvent.EXTRA_EVENT_IDS
 
     /** Account and pump summary. */
     suspend fun pumperInfo(pumperId: String): JsonElement =
