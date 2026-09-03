@@ -49,11 +49,15 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
     model/                    GlucoseReading, PumpStatus, DashboardSnapshot
     provider/                 CgmProvider + PumpProvider contracts
     math/                     glucose zones, trend, summary, time formatting
+    net/                      PollingPolicy: when a provider may talk to a server
+    auth/                     PKCE, TokenSet, TokenStore (expect/actual)
+    tandem/                   TandemAuth, TandemSourceClient, TandemSourceProvider, TandemStack
   src/commonTest/             runs on the JVM, so it runs on Windows
-  src/iosMain/                Keychain + App Group actuals (compiles on macOS only)
-  src/androidMain/            Keystore + DataStore actuals
-iosApp/                       Xcode project (macOS)
-androidApp/                   Gradle module (Windows)
+  src/jvmMain/                SecureRandom + file token store (tests, desktop tooling)
+  src/iosMain/                Keychain actuals (compiles on macOS only)
+  src/androidMain/            Keystore + DataStore actuals (not yet)
+iosApp/                       SwiftUI app; project generated from project.yml (macOS)
+androidApp/                   Gradle module (Windows, not yet)
 ```
 
 `shared/` is deliberately UI-free. The iOS app, the Android app, both widget extensions and
@@ -82,15 +86,35 @@ Not wired up yet. When it is, `shared/build.gradle.kts` gains `androidTarget()`,
 `dependencyResolutionManagement` — AGP is not published to Maven Central. Both places have
 a commented `google()` marking the spot.
 
+## Talking to Tandem
+
+Sign-in is Tandem's own page in a web view. The app builds a standard OIDC
+authorization-code request with PKCE against the same IdP the Source web app uses,
+lets the user sign in there, intercepts the redirect that carries the code, and
+exchanges it for tokens. The password is never typed into PumpDash. See
+`iosApp/README.md` for the mechanics and `shared/.../tandem/TandemAuth.kt` for the code.
+
+Traffic is kept to roughly what one open browser tab of Tandem Source generates, and
+the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
+
+- never faster than every 5 minutes; 15 minutes when nothing better is known;
+- once the pump's upload cadence is learned, poll just after the next expected upload;
+- each poll is one small metadata request; the event log is only fetched when
+  `lastUpload` has moved, and then only from the newest day already held;
+- exponential backoff with jitter on errors, `Retry-After` honoured, a circuit breaker
+  after repeated failures, and a permanent slowdown after any 429 until sign-in;
+- a fixed `User-Agent: PumpDash/<version>` so Tandem can tell the app apart.
+
 ## Roadmap
 
 1. `shared/` models, math, provider contracts — **done**
-2. `DemoProvider`, then `DexcomShareProvider`, then `TandemSourceProvider`
-3. Android harness to prove the shared stack end to end on Windows
-4. iOS app: SwiftUI dashboard, portrait-first
-5. iOS widget, then Live Activity
-6. Push server for near-live iOS updates
-7. Android app proper
+2. `shared/` Tandem auth, polling policy, `TandemSourceProvider` — **done**
+3. iOS app: sign-in, dashboard shell — **written, needs first build on a Mac**
+4. `shared/` pump event decoding (IOB, basal, boluses, CGM from pump)
+5. `DexcomShareProvider`
+6. iOS widget, then Live Activity
+7. Android app
+8. Push server for near-live iOS updates
 
 ## Safety & Disclaimer
 

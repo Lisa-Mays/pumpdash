@@ -17,7 +17,9 @@ build/
 local.properties
 *.hprof
 
-# Xcode
+# Xcode (the project is generated from iosApp/project.yml)
+iosApp/PumpDash.xcodeproj/
+iosApp/PumpDash/Info.plist
 xcuserdata/
 DerivedData/
 *.xcuserstate
