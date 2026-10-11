@@ -1,5 +1,6 @@
 package com.pumpdash.core.auth
 
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -7,10 +8,11 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
-import kotlinx.cinterop.CFTypeRefVar
+import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.CFDictionaryAddValue
 import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFMutableDictionaryRef
 import platform.CoreFoundation.CFStringRef
 import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
@@ -59,7 +61,7 @@ actual fun secureRandomBytes(count: Int): ByteArray {
  * Writes are delete-then-add rather than update so a torn write from another
  * process can never leave a half-old item.
  */
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class KeychainSecretStore(
     private val service: String,
     private val group: String?,
@@ -76,11 +78,14 @@ class KeychainSecretStore(
         if (status == errSecItemNotFound) return null
         if (status != errSecSuccess) return null
         val data = CFBridgingRelease(result.value) as? NSData ?: return null
+        // NSString to String is a supported bridging cast; the compiler cannot see that.
+        @Suppress("CAST_NEVER_SUCCEEDS")
         NSString.create(data = data, encoding = NSUTF8StringEncoding) as? String
     }
 
     override suspend fun save(value: String) {
         clear()
+        @Suppress("CAST_NEVER_SUCCEEDS")
         val data = (value as NSString).dataUsingEncoding(NSUTF8StringEncoding) ?: error("utf8")
         val query = baseQuery()
         val dataRef = CFBridgingRetain(data)
@@ -98,16 +103,22 @@ class KeychainSecretStore(
         CFRelease(query)
     }
 
-    private fun baseQuery() = CFDictionaryCreateMutable(
+    private fun baseQuery(): CFMutableDictionaryRef = CFDictionaryCreateMutable(
         null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr,
     )!!.also { q ->
         CFDictionaryAddValue(q, kSecClass, kSecClassGenericPassword)
-        CFDictionaryAddValue(q, kSecAttrService, cfString(service))
-        CFDictionaryAddValue(q, kSecAttrAccount, cfString(account))
-        if (group != null) CFDictionaryAddValue(q, kSecAttrAccessGroup, cfString(group))
+        addString(q, kSecAttrService, service)
+        addString(q, kSecAttrAccount, account)
+        if (group != null) addString(q, kSecAttrAccessGroup, group)
     }
 
-    private fun cfString(s: String): CFStringRef? = CFBridgingRetain(s as NSString) as CFStringRef?
+    /** The dictionary retains what it is given, so our own reference is released right away. */
+    @Suppress("CAST_NEVER_SUCCEEDS")
+    private fun addString(q: CFMutableDictionaryRef, key: CFStringRef?, value: String) {
+        val ref = CFBridgingRetain(value as NSString)
+        CFDictionaryAddValue(q, key, ref)
+        CFRelease(ref)
+    }
 }
 
 actual fun platformSecretStore(service: String, group: String?): SecretStore =

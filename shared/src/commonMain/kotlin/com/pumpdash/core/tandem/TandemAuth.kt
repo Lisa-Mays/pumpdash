@@ -59,6 +59,25 @@ sealed class NavigationDecision {
 
     /** Cancel it; Tandem refused. [retryWithoutOfflineAccess] means try again with the narrower scope. */
     data class Failed(val error: String, val description: String?, val retryWithoutOfflineAccess: Boolean) : NavigationDecision()
+
+    // Swift reads the decision through these instead of casting to the nested
+    // classes: Objective-C export renames nested types and clashing members
+    // (Failed.description becomes description_), and these names stay put.
+
+    /** True for [Allow]. */
+    val isAllow: Boolean get() = this is Allow
+
+    /** The URL to load instead, for [Redirect]; otherwise null. */
+    val redirectUrl: String? get() = (this as? Redirect)?.url
+
+    /** The captured authorization code, for [Complete]; otherwise null. */
+    val completionCode: String? get() = (this as? Complete)?.code
+
+    /** What to tell the user, for [Failed]; otherwise null. */
+    val failureMessage: String? get() = (this as? Failed)?.let { it.description ?: it.error }
+
+    /** For [Failed]: try again without `offline_access` rather than giving up. */
+    val retriesWithoutOfflineAccess: Boolean get() = (this as? Failed)?.retryWithoutOfflineAccess == true
 }
 
 /**
