@@ -520,4 +520,22 @@ class TandemAuthTest {
             }
         }
     }
+
+    @Test
+    fun tandemErrorPageIsReadAsAFailure() {
+        // Live Tandem answers a refused scope with these two hops, not with our callback.
+        val hop = "https://tdcservices.tandemdiabetes.com/accounts/api/authorize/error?errorId=CfDJ8abc"
+        val page = "https://sso.tandemdiabetes.com/authorize/error?error=invalid_scope&error_description=Invalid%20scope"
+
+        val wide = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") })).startSignIn(offlineAccess = true)
+        assertIs<NavigationDecision.Allow>(wide.onNavigation(hop))
+        assertEquals(NavigationDecision.Failed("invalid_scope", "Invalid scope", retryWithoutOfflineAccess = true), wide.onNavigation(page))
+
+        val narrow = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") })).startSignIn(offlineAccess = false)
+        assertEquals(NavigationDecision.Failed("invalid_scope", "Invalid scope", retryWithoutOfflineAccess = false), narrow.onNavigation(page))
+
+        // Other pages on the sign-in host are still just pages.
+        assertIs<NavigationDecision.Allow>(narrow.onNavigation("https://sso.tandemdiabetes.com/authorize/callback"))
+        assertIs<NavigationDecision.Allow>(narrow.onNavigation("https://sso.tandemdiabetes.com/error/general"))
+    }
 }

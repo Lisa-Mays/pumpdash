@@ -120,6 +120,14 @@ class SignInFlow internal constructor(
         val isCallback = parsed.host.equals(target.host, ignoreCase = true) &&
             parsed.encodedPath.trimEnd('/') == target.encodedPath.trimEnd('/')
         if (!isCallback) {
+            // Tandem's IdP sends request errors (such as a refused scope) to its
+            // own "Link not working" page, not to our callback. Read the error
+            // there, so a refused offline_access retries instead of stranding
+            // the user on that page.
+            if (isTandemErrorPage(parsed)) {
+                val error = parsed.parameters["error"] ?: return NavigationDecision.Allow
+                return failure(error, parsed.parameters["error_description"])
+            }
             // Tandem's pages sent the user on into the Source app: they are
             // signed in now, but our authorize request was dropped. Ask again.
             val sourceHost = Url(region.sourceBase).host
@@ -128,13 +136,20 @@ class SignInFlow internal constructor(
 
         val q = parsed.parameters
         val error = q["error"]
-        if (error != null) {
-            val invalidScope = error == "invalid_scope" && offlineAccessRequested
-            return NavigationDecision.Failed(error, q["error_description"], invalidScope)
-        }
+        if (error != null) return failure(error, q["error_description"])
         val code = q["code"] ?: return NavigationDecision.Allow
         val theirState = q["state"]
         return if (theirState == state) NavigationDecision.Complete(code) else restart()
+    }
+
+    private fun failure(error: String, description: String?): NavigationDecision =
+        NavigationDecision.Failed(error, description, error == "invalid_scope" && offlineAccessRequested)
+
+    /** Tandem's authorize error page, on the sign-in host or the IdP host (`.../authorize/error`). */
+    private fun isTandemErrorPage(url: Url): Boolean {
+        val hosts = listOf(Url(region.loginPage).host, Url(region.authorizeEndpoint).host)
+        return hosts.any { url.host.equals(it, ignoreCase = true) } &&
+            url.encodedPath.trimEnd('/').endsWith("/authorize/error")
     }
 
     /** Reload [authorizeUrl], up to [MAX_RESTARTS] times; after that, let the page be. */

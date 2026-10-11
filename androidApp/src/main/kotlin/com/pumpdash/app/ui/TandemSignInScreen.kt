@@ -41,7 +41,9 @@ import com.pumpdash.core.tandem.SignInFlow
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TandemSignInScreen(vm: AppViewModel) {
-    var flow by remember { mutableStateOf(vm.startTandemSignIn(offlineAccess = true)) }
+    // No offline_access: Tandem refuses it for this client and shows its
+    // "Link not working" page. Renewal uses the sign-in session instead.
+    var flow by remember { mutableStateOf(vm.startTandemSignIn(offlineAccess = false)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
