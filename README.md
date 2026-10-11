@@ -57,8 +57,8 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
 iosApp/                       SwiftUI app; project generated from project.yml by XcodeGen
 androidApp/                   Compose app (builds on Windows)
-package.json, app.json,       EAS cloud build config for the iPhone app (no React Native,
-eas.json                      no npm dependencies)
+package.json, app.json,       EAS cloud build config for the iPhone app (no React Native;
+eas.json                      one npm package, see below)
 .eas/build/ios.yml            the steps Expo's Mac runs for an iPhone build
 ```
 
@@ -90,11 +90,14 @@ compiles the Kotlin framework, then lets EAS sign with the certificate it holds 
 Apple account, stamp the build number and archive with fastlane.
 
 `package.json` and `app.json` exist only because EAS reads the app name, bundle id and
-version from them; there are no npm dependencies and nothing is installed. The EAS tool
-itself runs through `npx`.
+version from them. The one npm package, `expo-modules-autolinking` (pinned, dev only), is
+what EAS uses on the PC to read the app's iOS entitlements from `app.json` before it sends
+the build; without it `eas build` stops with "Cannot find 'expo-modules-autolinking'". It
+is not part of the app and is never installed on the build Mac. The EAS tool itself runs
+through `npx`.
 
-One-time: `setup.bat` (needs Node.js) signs in to Expo and links the folder to an EAS
-project. After that, `build.bat` option 5 builds and sends the app to TestFlight; the
+One-time: `setup.bat` (needs Node.js) installs that package, signs in to Expo and links
+the folder to an EAS project. After that, `build.bat` option 5 builds and sends the app to TestFlight; the
 first run asks for the Apple Developer sign-in and lets EAS create the certificate,
 profile and App Store Connect app. Options 6-8 re-submit the latest build, register an
 iPhone, and build a direct-install link for registered phones.

@@ -29,8 +29,9 @@ This is the normal path. Expo's build service (EAS) compiles, signs and uploads 
 its Macs, driven from `build.bat` on Windows, exactly like GigLedger.
 
 1. Once: double-click `setup.bat`. It needs Node.js (`winget install OpenJS.NodeJS.LTS`),
-   signs in to Expo and links the folder to an EAS project (writes the project id into
-   `app.json`; commit that).
+   installs the one npm package EAS needs (`expo-modules-autolinking`, see the main
+   README), signs in to Expo and links the folder to an EAS project (writes the project
+   id into `app.json`; commit that).
 2. `build.bat`, option 5 (TestFlight). Uncommitted changes go through `commit.bat` first.
    The first run asks for the Apple Developer sign-in; let EAS create the distribution
    certificate, the provisioning profile and the App Store Connect app. The build takes
@@ -41,7 +42,8 @@ its Macs, driven from `build.bat` on Windows, exactly like GigLedger.
 
 What the build Mac runs is in `../.eas/build/ios.yml`: install a JDK 17 and XcodeGen,
 generate `PumpDash.xcodeproj`, link `iosApp/` as `ios/` (where EAS's signing and fastlane
-steps look), compile the Kotlin framework, sign, set the version, archive, upload.
+steps look), compile the Kotlin framework, sign, set the version from `app.json` and the
+build number from EAS, archive, upload.
 
 If a build fails, open its page on expo.dev and read the failed step. "Build the shared
 Kotlin framework" is the Kotlin/Native compile; "Run fastlane" is the Swift compile and

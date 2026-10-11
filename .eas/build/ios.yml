@@ -74,12 +74,24 @@ build:
     - eas/configure_ios_credentials:
         id: configure_ios_credentials
 
+    - run:
+        name: Read the app version
+        id: app_version
+        outputs: [value]
+        command: |
+          # expo.version in app.json is the version shown in the App Store and
+          # TestFlight. EAS sends only the build number with the job.
+          VERSION="$(node -p "require('./app.json').expo.version")"
+          echo "App version: $VERSION"
+          set-output value "$VERSION"
+
     # Writes the build number EAS assigns (it counts up on every TestFlight build)
     # and the version from app.json into the generated Info.plist. Same wiring
     # as EAS's own default iOS build.
     - eas/configure_ios_version:
         inputs:
           target_names: ${{ steps.configure_ios_credentials.outputs.target_names }}
+          app_version: ${{ steps.app_version.outputs.value }}
 
     - eas/generate_gymfile_from_template:
         inputs:
