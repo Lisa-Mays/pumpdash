@@ -42,7 +42,9 @@ struct TandemSignInView: View {
             }
         }
         .onAppear {
-            if flow == nil { flow = model.stack.tandem.startSignIn(offlineAccess: true) }
+            // No offline_access: Tandem refuses it for this client and shows its
+            // "Link not working" page. Renewal uses the sign-in session instead.
+            if flow == nil { flow = model.stack.tandem.startSignIn(offlineAccess: false) }
         }
     }
 
