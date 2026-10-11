@@ -127,7 +127,7 @@ struct GlucoseHeroView: View {
                 }
                 if display.glucoseSource == "Pump" {
                     Text("via pump").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.secondary.opacity(0.15), in: Capsule())
+                        .background(Color.secondary.opacity(0.15), in: Capsule())
                 }
             }
             .font(.subheadline)

@@ -35,6 +35,8 @@ class AppGroupSnapshotStore(private val group: String?) : SnapshotStore {
 
     override suspend fun save(snapshot: DashboardSnapshot) {
         val text = DashboardEngine.encode(snapshot)
+        // String to NSString is a supported bridging cast; the compiler cannot see that.
+        @Suppress("CAST_NEVER_SUCCEEDS")
         (text as NSString).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     }
 

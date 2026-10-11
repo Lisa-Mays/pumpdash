@@ -448,4 +448,25 @@ class TandemAuthTest {
         assertEquals("Pat", id.name)
         assertNull(TandemAuth.decodeIdentity("garbage"))
     }
+
+    @Test
+    fun navigationDecisionAccessorsForSwift() {
+        val allow: NavigationDecision = NavigationDecision.Allow
+        assertTrue(allow.isAllow)
+        assertNull(allow.redirectUrl)
+        assertNull(allow.completionCode)
+        assertNull(allow.failureMessage)
+        assertFalse(allow.retriesWithoutOfflineAccess)
+
+        assertEquals("https://x/y", NavigationDecision.Redirect("https://x/y").redirectUrl)
+        assertEquals("abc", NavigationDecision.Complete("abc").completionCode)
+        assertFalse(NavigationDecision.Complete("abc").isAllow)
+
+        val withText = NavigationDecision.Failed("invalid_scope", "offline_access refused", true)
+        assertEquals("offline_access refused", withText.failureMessage)
+        assertTrue(withText.retriesWithoutOfflineAccess)
+        val bare = NavigationDecision.Failed("access_denied", null, false)
+        assertEquals("access_denied", bare.failureMessage)
+        assertFalse(bare.retriesWithoutOfflineAccess)
+    }
 }

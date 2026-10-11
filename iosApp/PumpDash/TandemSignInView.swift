@@ -46,33 +46,33 @@ struct TandemSignInView: View {
         }
     }
 
+    // NavigationDecision is read through its Swift-facing accessors
+    // (completionCode, failureMessage, ...) rather than by casting to the
+    // nested Kotlin classes, whose exported names are not stable.
     private func handle(_ decision: NavigationDecision, sessionCookies: [String: String]) {
         guard let flow else { return }
-        switch decision {
-        case let done as NavigationDecisionComplete:
+        if let code = decision.completionCode {
             busy = true
             Task {
                 do {
                     // The session cookie goes to the Keychain so the 30-minute token
                     // renews in the background instead of asking to sign in again.
-                    try await model.stack.tandem.completeSignIn(flow: flow, code: done.code, sessionCookies: sessionCookies)
+                    try await model.stack.tandem.completeSignIn(flow: flow, code: code, sessionCookies: sessionCookies)
                     model.tandemSignInCompleted()
                 } catch {
                     model.tandemSignInFailed("Tandem did not accept the sign-in: \(error.localizedDescription)")
                 }
                 busy = false
             }
-        case let failed as NavigationDecisionFailed:
-            if failed.retryWithoutOfflineAccess {
+        } else if let message = decision.failureMessage {
+            if decision.retriesWithoutOfflineAccess {
                 // Tandem does not grant refresh tokens; try again with the
                 // narrower scope. The user is already signed in on Tandem's
                 // side so this completes without another password prompt.
                 self.flow = model.stack.tandem.startSignIn(offlineAccess: false)
             } else {
-                model.tandemSignInFailed(failed.description_ ?? failed.error)
+                model.tandemSignInFailed(message)
             }
-        default:
-            break
         }
     }
 }
@@ -141,20 +141,19 @@ private struct SignInWebView: UIViewRepresentable {
                 decisionHandler(.allow); return
             }
             let decision = flow.onNavigation(url: url)
-            switch decision {
-            case is NavigationDecisionAllow:
+            if decision.isAllow {
                 decisionHandler(.allow)
-            case let redirect as NavigationDecisionRedirect:
+            } else if let target = decision.redirectUrl, let targetUrl = URL(string: target) {
                 decisionHandler(.cancel)
-                webView.load(URLRequest(url: URL(string: redirect.url)!))
-            case is NavigationDecisionComplete:
+                webView.load(URLRequest(url: targetUrl))
+            } else if decision.completionCode != nil {
                 decisionHandler(.cancel)
                 // Read the session before the sheet (and its cookie store) goes away.
                 let urls = cookieUrls
                 webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                     self?.onDecision(decision, Coordinator.cookieHeaders(cookies, for: urls))
                 }
-            default:
+            } else {
                 decisionHandler(.cancel)
                 onDecision(decision, [:])
             }
