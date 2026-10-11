@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalObjCName::class)
+
 package com.pumpdash.core.dashboard
 
 import com.pumpdash.core.math.ChartData
@@ -15,7 +17,9 @@ import com.pumpdash.core.model.GlucoseZone
 import com.pumpdash.core.model.StatusLevel
 import com.pumpdash.core.model.UserMode
 import kotlinx.datetime.TimeZone
+import kotlin.experimental.ExperimentalObjCName
 import kotlin.math.roundToInt
+import kotlin.native.ObjCName
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -37,7 +41,11 @@ data class DisplayModel(
     /** "7.9" or "---". */
     val glucoseMmolText: String,
     val glucoseValue: Int,
-    /** Name of [GlucoseZone], or "Unknown". */
+    /**
+     * Name of [GlucoseZone], or "Unknown". Swift sees it as `zoneName`: a
+     * property called `zone` collides with NSObject's `zone` method.
+     */
+    @ObjCName("zoneName")
     val zone: String,
     /** "URGENT LOW" / "LOW" / "HIGH" / "URGENT HIGH", or "" when in range, stale or not live. */
     val zoneLabel: String,
@@ -134,7 +142,8 @@ data class DisplayModel(
     val disclaimer: String,
 )
 
-data class ChartPoint(val epochSeconds: Long, val value: Double, val zone: String, val segment: Int = 0)
+/** Swift sees [zone] as `zoneName`, as on [DisplayModel]. */
+data class ChartPoint(val epochSeconds: Long, val value: Double, @ObjCName("zoneName") val zone: String, val segment: Int = 0)
 
 /** [fan] is the marker's place in its slot, centred on 0: -0.5 and 0.5 for a pair. Multiply by a glyph width. */
 data class ChartMarker(val epochSeconds: Long, val type: String, val label: String, val fan: Double = 0.0)

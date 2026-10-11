@@ -102,16 +102,21 @@ struct ContentView: View {
 struct GlucoseHeroView: View {
     let display: DisplayModel
 
+    /// Zone colour, or grey once the reading is old.
+    private var heroColor: Color {
+        display.readingIsStale ? Color.secondary : Theme.zoneColor(display.zoneName)
+    }
+
     var body: some View {
         VStack(spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(PumpDashConfig.showMmol ? display.glucoseMmolText : display.glucoseText)
                     .font(.system(size: 72, weight: .bold, design: .rounded))
-                    .foregroundStyle(display.readingIsStale ? Color.secondary : Theme.zoneColor(display.zone))
+                    .foregroundStyle(heroColor)
                     .contentTransition(.numericText())
                 Text(display.trendArrow)
                     .font(.system(size: 44, weight: .semibold))
-                    .foregroundStyle(display.readingIsStale ? Color.secondary : Theme.zoneColor(display.zone))
+                    .foregroundStyle(heroColor)
             }
             Text(PumpDashConfig.showMmol ? "mmol/L" : "mg/dL")
                 .font(.caption)
@@ -136,7 +141,7 @@ struct GlucoseHeroView: View {
             if !display.zoneLabel.isEmpty {
                 Text(display.zoneLabel)
                     .font(.headline)
-                    .foregroundStyle(Theme.zoneColor(display.zone))
+                    .foregroundStyle(Theme.zoneColor(display.zoneName))
             }
             if !display.trendText.isEmpty {
                 Text(display.deltaText.isEmpty ? display.trendText : "\(display.trendText) · \(display.deltaText)")
