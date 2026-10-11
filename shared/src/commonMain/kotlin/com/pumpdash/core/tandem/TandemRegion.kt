@@ -23,6 +23,27 @@ data class TandemRegion(
     /** The `Origin` the web app sends; some endpoints check it. */
     val origin: String,
 ) {
+    // Tandem's sign-in page will not continue a sign-in it did not start
+    // ("this Login page link is not active") until it knows the user's
+    // country, which it reads from the td_origin_country cookie set by its
+    // country picker on any *.tandemdiabetes.com page. A fresh, private web
+    // view has no such cookie, so the app sets one before loading the page.
+    // Only the data centre matters for signing in: US and Canada are the US
+    // data centre; the EU data centre takes any of its countries.
+
+    /** Name of Tandem's country cookie. */
+    val countryCookieName: String get() = "td_origin_country"
+
+    /** Country to sign in under: one in this region's data centre. */
+    val countryCookieValue: String get() = if (id.equals("EU", ignoreCase = true)) "GB" else "US"
+
+    /** The cookie's domain: every Tandem host shares it. */
+    val countryCookieDomain: String get() = "tandemdiabetes.com"
+
+    /** The cookie in Set-Cookie form, for web views that take a string (Android). */
+    val countryCookieHeader: String
+        get() = "$countryCookieName=$countryCookieValue; Domain=$countryCookieDomain; Path=/; Max-Age=31536000; Secure"
+
     companion object {
         val US = TandemRegion(
             id = "US",

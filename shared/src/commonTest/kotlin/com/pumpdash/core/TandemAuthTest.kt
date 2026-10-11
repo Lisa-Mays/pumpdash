@@ -5,6 +5,7 @@ import com.pumpdash.core.auth.InMemoryTokenStore
 import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.tandem.AuthRequiredException
 import com.pumpdash.core.tandem.NavigationDecision
+import com.pumpdash.core.tandem.SignInFlow
 import com.pumpdash.core.tandem.TandemApiException
 import com.pumpdash.core.tandem.TandemAuth
 import com.pumpdash.core.tandem.TandemRegion
@@ -468,5 +469,55 @@ class TandemAuthTest {
         val bare = NavigationDecision.Failed("access_denied", null, false)
         assertEquals("access_denied", bare.failureMessage)
         assertFalse(bare.retriesWithoutOfflineAccess)
+    }
+
+    @Test
+    fun landingInTheSourceAppRestartsOurAuthorize() {
+        val flow = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") })).startSignIn()
+        // Tandem's own sign-in finished and sent the user to Source: ask for our code again.
+        assertEquals(NavigationDecision.Redirect(flow.authorizeUrl), flow.onNavigation("https://source.tandemdiabetes.com/"))
+        assertEquals(NavigationDecision.Redirect(flow.authorizeUrl), flow.onNavigation("https://source.tandemdiabetes.com/dashboard"))
+        // A foreign callback counts against the same budget.
+        assertEquals(
+            NavigationDecision.Redirect(flow.authorizeUrl),
+            flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=zzz&state=someone-elses"),
+        )
+        // Budget spent: the page is left alone rather than looping.
+        assertEquals(3, SignInFlow.MAX_RESTARTS)
+        assertIs<NavigationDecision.Allow>(flow.onNavigation("https://source.tandemdiabetes.com/"))
+        // Our own code still completes.
+        assertEquals(
+            NavigationDecision.Complete("abc"),
+            flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=abc&state=${flow.state}"),
+        )
+    }
+
+    @Test
+    fun euCallbackOnTheSourceHostIsStillTheCallback() {
+        val eu = TandemAuth(TandemRegion.EU, InMemoryTokenStore(), HttpClient(MockEngine { error("no network") }))
+        val flow = eu.startSignIn()
+        assertEquals(
+            NavigationDecision.Complete("c1"),
+            flow.onNavigation("https://source.eu.tandemdiabetes.com/authorize/callback?code=c1&state=${flow.state}"),
+        )
+        assertEquals(NavigationDecision.Redirect(flow.authorizeUrl), flow.onNavigation("https://source.eu.tandemdiabetes.com/"))
+    }
+
+    @Test
+    fun countryCookieMatchesTheRegionDataCentre() {
+        assertEquals("td_origin_country", TandemRegion.US.countryCookieName)
+        assertEquals("US", TandemRegion.US.countryCookieValue)
+        assertEquals("GB", TandemRegion.EU.countryCookieValue)
+        assertEquals("tandemdiabetes.com", TandemRegion.US.countryCookieDomain)
+        assertEquals(
+            "td_origin_country=US; Domain=tandemdiabetes.com; Path=/; Max-Age=31536000; Secure",
+            TandemRegion.US.countryCookieHeader,
+        )
+        // Every sign-in host sits under the cookie's domain.
+        for (r in TandemRegion.all) {
+            for (u in listOf(r.loginPage, r.authorizeEndpoint, r.redirectUri)) {
+                assertTrue(Url(u).host.endsWith("." + r.countryCookieDomain), u)
+            }
+        }
     }
 }

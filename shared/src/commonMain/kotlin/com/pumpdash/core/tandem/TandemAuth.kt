@@ -88,8 +88,10 @@ sealed class NavigationDecision {
  * its sign-in page; the user signs in there; the IdP then redirects to
  * [TandemRegion.redirectUri] with a code bound to our challenge. If Tandem's
  * own web app gets there first (its callback carries a `state` we did not
- * issue), the session cookie now exists, so we simply reload [authorizeUrl]
- * and get our own code without the user doing anything more.
+ * issue), or Tandem's pages land the user in the Source app instead, the
+ * session cookie now exists, so we simply reload [authorizeUrl] and get our
+ * own code without the user doing anything more. That reload happens at most
+ * [MAX_RESTARTS] times per flow, so a page that keeps bouncing cannot loop.
  */
 class SignInFlow internal constructor(
     val region: TandemRegion,
@@ -110,12 +112,19 @@ class SignInFlow internal constructor(
 
     val offlineAccessRequested: Boolean get() = "offline_access" in scopes
 
+    private var restarts = 0
+
     fun onNavigation(url: String): NavigationDecision {
         val parsed = runCatching { Url(url) }.getOrNull() ?: return NavigationDecision.Allow
         val target = Url(region.redirectUri)
         val isCallback = parsed.host.equals(target.host, ignoreCase = true) &&
             parsed.encodedPath.trimEnd('/') == target.encodedPath.trimEnd('/')
-        if (!isCallback) return NavigationDecision.Allow
+        if (!isCallback) {
+            // Tandem's pages sent the user on into the Source app: they are
+            // signed in now, but our authorize request was dropped. Ask again.
+            val sourceHost = Url(region.sourceBase).host
+            return if (parsed.host.equals(sourceHost, ignoreCase = true)) restart() else NavigationDecision.Allow
+        }
 
         val q = parsed.parameters
         val error = q["error"]
@@ -125,8 +134,19 @@ class SignInFlow internal constructor(
         }
         val code = q["code"] ?: return NavigationDecision.Allow
         val theirState = q["state"]
-        return if (theirState == state) NavigationDecision.Complete(code)
-        else NavigationDecision.Redirect(authorizeUrl)
+        return if (theirState == state) NavigationDecision.Complete(code) else restart()
+    }
+
+    /** Reload [authorizeUrl], up to [MAX_RESTARTS] times; after that, let the page be. */
+    private fun restart(): NavigationDecision {
+        if (restarts >= MAX_RESTARTS) return NavigationDecision.Allow
+        restarts += 1
+        return NavigationDecision.Redirect(authorizeUrl)
+    }
+
+    companion object {
+        /** Reloads of [authorizeUrl] one sign-in may make before giving up on steering. */
+        const val MAX_RESTARTS = 3
     }
 }
 

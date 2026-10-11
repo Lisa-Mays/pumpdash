@@ -93,8 +93,27 @@ private struct SignInWebView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.customUserAgent = nil // Tandem's page should see a normal Safari UA
-        web.load(URLRequest(url: URL(string: flow.authorizeUrl)!))
+        // Tandem's sign-in page refuses to continue ("this Login page link is
+        // not active") until it knows the user's country, which it keeps in a
+        // cookie. This private web view starts with none, so set it first.
+        let authorize = URLRequest(url: URL(string: flow.authorizeUrl)!)
+        if let country = Self.countryCookie(for: flow.region) {
+            config.websiteDataStore.httpCookieStore.setCookie(country) { web.load(authorize) }
+        } else {
+            web.load(authorize)
+        }
         return web
+    }
+
+    static func countryCookie(for region: TandemRegion) -> HTTPCookie? {
+        HTTPCookie(properties: [
+            .name: region.countryCookieName,
+            .value: region.countryCookieValue,
+            .domain: "." + region.countryCookieDomain,
+            .path: "/",
+            .secure: "TRUE",
+            .expires: Date().addingTimeInterval(365 * 24 * 60 * 60),
+        ])
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
