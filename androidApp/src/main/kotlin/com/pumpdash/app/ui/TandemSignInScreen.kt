@@ -57,9 +57,6 @@ fun TandemSignInScreen(vm: AppViewModel) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    // Start clean. Tandem's session cookie is copied into the
-                    // Keystore when sign-in completes and wiped from the WebView.
-                    CookieManager.getInstance().removeAllCookies(null)
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -92,7 +89,18 @@ fun TandemSignInScreen(vm: AppViewModel) {
                                 }
                             }
                         }
-                        loadUrl(flow.authorizeUrl)
+                        // Start clean (Tandem's session cookie is copied into the Keystore
+                        // when sign-in completes and wiped from the WebView), then set the
+                        // country cookie: Tandem's sign-in page refuses to continue ("this
+                        // Login page link is not active") until it knows the country.
+                        val cookies = CookieManager.getInstance()
+                        val region = flow.region
+                        cookies.removeAllCookies {
+                            cookies.setCookie(region.loginPage, region.countryCookieHeader) {
+                                cookies.flush()
+                                loadUrl(flow.authorizeUrl)
+                            }
+                        }
                     }
                 },
             )
