@@ -26,7 +26,7 @@ DerivedData/
 *.xcscmblueprint
 Pods/
 
-# EAS cloud iOS builds (eas-cli is run through npx; nothing is installed)
+# EAS cloud iOS builds (eas-cli runs through npx; node_modules holds one dev package)
 # .eas/build/ holds the build recipe, not build output: keep it despite build/ above.
 !.eas/build/
 node_modules/

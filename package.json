@@ -2,5 +2,8 @@
   "name": "pumpdash",
   "version": "1.0.0",
   "private": true,
-  "description": "Only here so EAS can read app.json. The app itself is Kotlin and SwiftUI; there are no npm dependencies."
+  "description": "Only here for EAS cloud iPhone builds. The app is Kotlin and SwiftUI. EAS reads app.json, and needs expo-modules-autolinking to read the app's iOS entitlements from it; that is the one package installed.",
+  "devDependencies": {
+    "expo-modules-autolinking": "57.0.14"
+  }
 }
