@@ -3,6 +3,7 @@ package com.pumpdash.core.math
 import com.pumpdash.core.model.GlucoseReading
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -17,8 +18,9 @@ import kotlin.time.Instant
  * of being a dashboard rather than a medical device.
  *
  * The verb comes from the SAME [ComputedTrend] that drives the arrow, passed
- * in rather than recomputed, so the sentence can never contradict the arrow
- * and the tracker's hysteresis is not advanced twice per reading.
+ * in rather than recomputed, so the sentence can never contradict the arrow.
+ * A move is measured from where it started (its turning point), never from a
+ * fixed 30 minutes back, so the number can never contradict the verb either.
  */
 object Summary {
 
@@ -30,9 +32,19 @@ object Summary {
     /** Scan up to ~1.5h back for steady runs. */
     private val LOOKBACK = 95.minutes
 
-    private val STALE = 12.minutes
-
     private val MIN_STEADY_RUN = 15.minutes
+
+    /** A move shorter than this is not a story worth a number. */
+    private val MIN_RUN = 12.minutes
+
+    /** mg/dL; below this the move is inside CGM noise. */
+    private const val MIN_RUN_DELTA = 5
+
+    /** mg/dL of wobble allowed without calling it a turn. */
+    private const val TURN_TOLERANCE = 4
+
+    /** mg/dL in 15 minutes; beyond this nothing is "steady". */
+    private const val RECENT_MOVE_LIMIT = 10
 
     fun describe(
         history: List<GlucoseReading>,
@@ -42,18 +54,18 @@ object Summary {
         now: Instant,
     ): String? {
         if (current == null) return null
-        val at = current.timestamp
 
         // Stale data describes nothing.
-        if (now - at > STALE) return null
+        if (current.isStale(now)) return null
 
+        // The arrow shows "?", so saying anything else would contradict it.
+        if (trend == null) return null
+
+        val at = current.timestamp
         val recent = history
             .filter { it.timestamp <= at && at - it.timestamp <= LOOKBACK }
             .sortedBy { it.timestamp }
         if (recent.size < MIN_READINGS) return null
-
-        // The arrow shows "?", so saying anything else would contradict it.
-        if (trend == null) return null
 
         if (trend.level != TrendLevel.Steady) {
             return movingSentence(recent, current, iob, trend)
@@ -67,36 +79,48 @@ object Summary {
         iob: Double?,
         trend: ComputedTrend,
     ): String {
-        val at = current.timestamp
-        val target = at - 30.minutes
+        val dir = if (trend.level.magnitude > 0) 1 else -1
+        // Measure the move from where it started, not from a fixed 30 minutes
+        // ago. A fixed window straddles turning points and produces a number
+        // that contradicts the verb ("Rising ... -12 mg/dL"), which is exactly
+        // the moment the sentence most needs to be trustworthy.
+        val (turnValue, turnTime) = findTurn(recent, current, dir)
+        val span = current.timestamp - turnTime
+        val change = current.value - turnValue
 
-        // The reading closest to 30 minutes ago.
-        var ref = recent.first()
-        for (r in recent) {
-            val closer = abs((r.timestamp - target).inWholeMilliseconds) <
-                abs((ref.timestamp - target).inWholeMilliseconds)
-            if (closer) ref = r
-        }
-
-        // A reference roughly 20-45 minutes back gives a meaningful 30-minute delta.
-        val refAge = at - ref.timestamp
-        val delta = if (refAge >= 20.minutes && refAge <= 45.minutes) {
-            current.value - ref.value
-        } else {
-            null
-        }
-        val deltaText = if (delta != null) {
-            " over the last 30 minutes • ${if (delta > 0) "+" else ""}$delta mg/dL"
+        val deltaText = if (span >= MIN_RUN && abs(change) >= MIN_RUN_DELTA && change.sign == dir) {
+            " over the last ${friendlyDuration(span.inWholeMilliseconds)} • ${if (change > 0) "+" else ""}$change mg/dL"
         } else {
             ""
         }
 
-        if (trend.level.magnitude > 0) {
-            return "${trend.description}$deltaText"
-        }
+        if (dir > 0) return "${trend.description}$deltaText"
 
         val iobText = if (iob != null && iob >= 0.5) " • ${iob.trimZeros()} U IOB" else ""
         return "${trend.description}$deltaText$iobText"
+    }
+
+    /**
+     * Walk back from the current reading while glucose keeps moving the
+     * trend's way and return the turning point it started from: for a rise,
+     * the low it came off; for a fall, the peak. Small counter-moves within
+     * [TURN_TOLERANCE] are sensor noise, not a turn. On a tie the latest
+     * reading is the turn, so a flat stretch before the move does not count
+     * toward its duration.
+     */
+    private fun findTurn(recent: List<GlucoseReading>, current: GlucoseReading, dir: Int): Pair<Int, Instant> {
+        var value = current.value
+        var time = current.timestamp
+        for (r in recent.asReversed()) {
+            val v = r.value
+            val beyondTurn = if (dir > 0) v > value + TURN_TOLERANCE else v < value - TURN_TOLERANCE
+            if (beyondTurn) break
+            if (if (dir > 0) v < value else v > value) {
+                value = v
+                time = r.timestamp
+            }
+        }
+        return value to time
     }
 
     /** Longest recent stretch where readings stay inside a narrow band. */
@@ -120,7 +144,11 @@ object Summary {
         }
 
         val runFor = at - runStart
-        if (count >= MIN_READINGS && runFor >= MIN_STEADY_RUN) {
+        // A run can sit inside the band while its tail climbs or drops hard:
+        // the arrow has not confirmed the new direction yet, but calling that
+        // "steady" over-claims. Stay quiet instead.
+        val justMoved = recent.any { at - it.timestamp <= 15.minutes && abs(current.value - it.value) > RECENT_MOVE_LIMIT }
+        if (!justMoved && count >= MIN_READINGS && runFor >= MIN_STEADY_RUN) {
             // Friendly rounding to the nearest 5 mg/dL.
             val around = ((sum.toDouble() / count) / 5).roundToInt() * 5
             return "Steady around $around for the last ${friendlyDuration(runFor.inWholeMilliseconds)}"

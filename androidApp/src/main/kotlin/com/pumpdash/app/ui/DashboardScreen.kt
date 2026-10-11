@@ -31,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -171,7 +172,16 @@ fun GlucoseHero(d: DisplayModel, showMmol: Boolean) {
                     .padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
-        if (d.trendText.isNotEmpty()) Text(d.trendText, style = MaterialTheme.typography.bodyMedium)
+        // Out of range said in words too, not by colour alone.
+        if (d.zoneLabel.isNotEmpty()) {
+            Text(d.zoneLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
+        }
+        if (d.trendText.isNotEmpty()) {
+            Text(
+                if (d.deltaText.isEmpty()) d.trendText else "${d.trendText} · ${d.deltaText}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         if (d.summaryText.isNotEmpty()) {
             Text(d.summaryText, style = MaterialTheme.typography.bodySmall, color = fallback, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         }
@@ -181,17 +191,22 @@ fun GlucoseHero(d: DisplayModel, showMmol: Boolean) {
 @Composable
 fun StatsRow(d: DisplayModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Stat("Average mg/dL", d.averageText, Modifier.weight(1f))
-        Stat("In range %", d.timeInRangeText, Modifier.weight(1f))
-        Stat("IOB", d.iobText, Modifier.weight(1f))
-        Stat("Carbs today", d.carbsText, Modifier.weight(1f))
+        // Average and time in range always cover the last 24 hours, whatever the chart shows.
+        Stat("24h avg mg/dL", d.averageText, Modifier.weight(1f))
+        Stat("24h in range %", d.timeInRangeText, Modifier.weight(1f))
+        Stat("IOB", d.iobText, Modifier.weight(1f), dim = d.pumpIsStale)
+        Stat("Carbs today", d.carbsText, Modifier.weight(1f), dim = d.pumpIsStale)
     }
 }
 
+/** [dim]: a last-known value that is no longer current. */
 @Composable
-private fun Stat(label: String, value: String, modifier: Modifier) {
+private fun Stat(label: String, value: String, modifier: Modifier, dim: Boolean = false) {
     Card(modifier = modifier) {
-        Column(Modifier.padding(vertical = 10.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.padding(vertical = 10.dp).fillMaxWidth().alpha(if (dim) 0.55f else 1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }

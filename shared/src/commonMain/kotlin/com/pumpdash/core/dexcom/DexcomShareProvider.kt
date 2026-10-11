@@ -11,6 +11,7 @@ import com.pumpdash.core.net.PollingPolicy
 import com.pumpdash.core.provider.CgmProvider
 import com.pumpdash.core.provider.CgmState
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -129,13 +130,28 @@ class DexcomShareProvider(
         }
     }
 
+    /**
+     * The service refused the saved password. The policy retries it on
+     * [CGM_POLICY]'s schedule (30 minutes, then 2 hours), then stops until
+     * the user signs in again: Dexcom locks the account after repeated
+     * failures, which also signs the user out of their own app.
+     */
+    val rejected: Boolean get() = policy.authRejected
+
     /** One polite poll. Throws on failure after telling [policy]; returns the new state. */
     suspend fun poll(): CgmState = lock.withLock {
         val now = clock()
         policy.markPolled(now)
         try {
-            // Three hours covers any gap since the last poll and is still a small response.
-            val readings = fetchWithRelogin(minutes = 180, maxCount = 40)
+            // Three hours covers any gap since the last poll and is still a small
+            // response. With nothing recent held (first launch, a long gap), take
+            // the full 24 hours the stats use, once.
+            val newest = _state.value.history.lastOrNull()?.timestamp
+            val readings = if (newest == null || now - newest > 3.hours) {
+                fetchWithRelogin(minutes = 24 * 60, maxCount = 24 * 12 + 2)
+            } else {
+                fetchWithRelogin(minutes = 180, maxCount = 40)
+            }
             val known = _state.value.history.map { it.timestamp }.toHashSet()
             val merged = merge(readings)
             policy.noteUploads(readings.map { it.timestamp }.filter { it !in known })
@@ -190,7 +206,7 @@ class DexcomShareProvider(
                 put("password", credentials.password)
                 put("applicationId", APPLICATION_ID)
             }).trim('"')
-            if (id.isBlank() || id == NULL_GUID) throw DexcomAuthException("Dexcom rejected the username or password")
+            if (id.isBlank() || id == NULL_GUID) throw DexcomAuthException(BAD_PASSWORD_MESSAGE)
             accountId = id
             id
         }
@@ -199,7 +215,7 @@ class DexcomShareProvider(
             put("password", credentials.password)
             put("applicationId", APPLICATION_ID)
         }).trim('"')
-        if (session.isBlank() || session == NULL_GUID) throw DexcomAuthException("Dexcom rejected the password")
+        if (session.isBlank() || session == NULL_GUID) throw DexcomAuthException(BAD_PASSWORD_MESSAGE)
         sessionId = session
     }
 
@@ -213,6 +229,11 @@ class DexcomShareProvider(
 
     private suspend fun post(path: String, body: JsonObject?): String {
         val response = http.post("$baseUrl/$path") {
+            // Every request has one, so a socket left hanging after the phone sleeps cannot stall polling.
+            timeout {
+                requestTimeoutMillis = REQUEST_TIMEOUT_MS
+                socketTimeoutMillis = REQUEST_TIMEOUT_MS
+            }
             header(HttpHeaders.UserAgent, userAgent)
             header(HttpHeaders.Accept, "application/json")
             contentType(ContentType.Application.Json)
@@ -225,10 +246,12 @@ class DexcomShareProvider(
             val code = err?.get("Code")?.jsonPrimitive?.content
             val message = err?.get("Message")?.jsonPrimitive?.content ?: text.take(200)
             if (code == "AccountPasswordInvalid" || code == "SSO_AuthenticateAccountNotFound" || code == "SSO_AuthenticatePasswordInvalid") {
-                throw DexcomAuthException(message)
+                throw DexcomAuthException(BAD_PASSWORD_MESSAGE)
             }
+            // A locked account is a rejected sign-in, not a rate limit: it waits
+            // on the rejected-password schedule, so nothing retries it sooner.
             if (code == "SSO_AuthenticateMaxAttemptsExceeed" || code == "SSO_AuthenticateMaxAttemptsExceeded") {
-                throw DexcomApiException(429, code, message, retryAfter = 10.minutes)
+                throw DexcomAuthException(LOCKED_MESSAGE)
             }
             val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.seconds
             throw DexcomApiException(status, code, message, retryAfter)
@@ -250,6 +273,11 @@ class DexcomShareProvider(
     companion object {
         /** The id the Dexcom Share mobile client presents; Share accepts no other. */
         const val APPLICATION_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
+        const val REQUEST_TIMEOUT_MS = 30_000L
+        const val BAD_PASSWORD_MESSAGE =
+            "Incorrect Dexcom username or password. Make sure this is the account of the person wearing the sensor, not a Follow/caregiver account."
+        const val LOCKED_MESSAGE =
+            "Dexcom locked the account after too many sign-in attempts. Wait a while, then try again."
         private const val NULL_GUID = "00000000-0000-0000-0000-000000000000"
         val IDLE_CHECK: Duration = 5.minutes
 
@@ -265,6 +293,7 @@ class DexcomShareProvider(
             circuitThreshold = 8,
             overdueRetryInterval = 1.minutes,
             overdueRetryLimit = 3,
+            authRetryDelays = listOf(30.minutes, 2.hours),
         )
 
         /** `"Date(1690000000000)"` or `"Date(1690000000000-0400)"`; the millis are UTC either way. */

@@ -5,7 +5,10 @@ every formatted value on screen, comes from `../shared`; this folder is layout, 
 and the sign-in web view.
 
 ```
-project.yml              XcodeGen spec: one app target, no special entitlements
+project.yml              XcodeGen spec: one app target, shared scheme, no special entitlements
+Resources/
+  Assets.xcassets        app icon (1024 px, no transparency, as App Store Connect requires)
+  PrivacyInfo.xcprivacy  privacy manifest: no tracking, no collected data, API reasons
 Shared/
   PumpDashConfig.swift   user agent, small preferences
   Theme.swift            zone and level names -> colours
@@ -20,15 +23,43 @@ PumpDash/
   SettingsView.swift     accounts, units, region
 ```
 
-## First build (Mac)
+## Building from Windows (no Mac)
+
+This is the normal path. Expo's build service (EAS) compiles, signs and uploads the app on
+its Macs, driven from `build.bat` on Windows, exactly like GigLedger.
+
+1. Once: double-click `setup.bat`. It needs Node.js (`winget install OpenJS.NodeJS.LTS`),
+   signs in to Expo and links the folder to an EAS project (writes the project id into
+   `app.json`; commit that).
+2. `build.bat`, option 5 (TestFlight). Uncommitted changes go through `commit.bat` first.
+   The first run asks for the Apple Developer sign-in; let EAS create the distribution
+   certificate, the provisioning profile and the App Store Connect app. The build takes
+   20-30 minutes, then the app appears in TestFlight on the phone 10-30 minutes later.
+3. Option 6 re-sends the newest finished build to TestFlight without rebuilding.
+4. Direct installs without TestFlight: option 7 registers the iPhone (once), option 8
+   builds a link only registered phones can install. The phone needs Developer Mode on.
+
+What the build Mac runs is in `../.eas/build/ios.yml`: install a JDK 17 and XcodeGen,
+generate `PumpDash.xcodeproj`, link `iosApp/` as `ios/` (where EAS's signing and fastlane
+steps look), compile the Kotlin framework, sign, set the version, archive, upload.
+
+If a build fails, open its page on expo.dev and read the failed step. "Build the shared
+Kotlin framework" is the Kotlin/Native compile; "Run fastlane" is the Swift compile and
+signing, and the Xcode log is attached to that step.
+
+The bundle id is `com.hopes.pumpdash`, in both `project.yml` and `../app.json`
+(`expo.ios.bundleIdentifier`). Change both together. The version shown in the App Store is
+`expo.version` in `app.json`; the build number is kept by EAS and counts up on every
+TestFlight build.
+
+## Building on a Mac (optional)
 
 Requires Xcode 15 or newer, a JDK 17 or newer, and XcodeGen.
 
 Double-click `generate.command` (installs XcodeGen via Homebrew if missing, generates
 `PumpDash.xcodeproj`, opens it). In Xcode:
 
-1. Select the PumpDash target > Signing & Capabilities > pick your Team. If the bundle id
-   is taken, change `com.pumpdash` in `project.yml` and regenerate.
+1. Select the PumpDash target > Signing & Capabilities > pick your Team.
 2. Pick a device or simulator and Run. The first build runs Gradle to compile the Kotlin
    framework, which takes a few minutes; later builds are incremental.
 
@@ -42,8 +73,11 @@ non-persistent cookie store. The user signs in on Tandem's page. When the IdP re
 Tandem's callback with an authorization code, the shared `SignInFlow.onNavigation`
 recognises it, the navigation is cancelled before it loads, and the code is exchanged for
 tokens over TLS with the PKCE verifier that never left the device. Tokens go in the
-Keychain; the cookie store dies with the sheet. If Tandem refuses `offline_access` the
-flow retries once without it.
+Keychain. Tandem refuses `offline_access` for this client, so the flow retries once
+without it and there is no refresh token. Instead, the moment the code arrives the view
+reads Tandem's session cookies from the sheet's cookie store and hands them to the shared
+module, which keeps them in the Keychain and renews the 30-minute token from them in the
+background. The web view's own cookie store still dies with the sheet.
 
 Dexcom: Share has no web sign-in, so `DexcomSignInView` collects the password, sends it to
 Dexcom once to verify, and stores it in the Keychain. Nothing else ever sees it.

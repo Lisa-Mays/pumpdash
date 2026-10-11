@@ -1,5 +1,6 @@
 package com.pumpdash.core.math
 
+import com.pumpdash.core.model.GlucoseReading
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
@@ -45,7 +46,7 @@ object TimeFormat {
 
     /** "Just now" / "1 minute ago" / "2 minutes ago" / "3h 20m ago" / "2d ago" */
     fun timeSince(instant: Instant, now: Instant): String {
-        val mins = (now - instant).inWholeMinutes
+        val mins = ageMinutes(instant, now)
         return when {
             mins < 1 -> "Just now"
             mins == 1L -> "1 minute ago"
@@ -64,7 +65,7 @@ object TimeFormat {
 
     /** Compact form for status rows: "26m ago", "3h ago", "2d 4h ago". */
     fun timeSinceShort(instant: Instant, now: Instant): String {
-        val mins = (now - instant).inWholeMinutes
+        val mins = ageMinutes(instant, now)
         if (mins < 1) return "just now"
         if (mins < 60) return "${mins}m ago"
         val hrs = mins / 60
@@ -79,7 +80,7 @@ object TimeFormat {
         now: Instant,
         zone: TimeZone = TimeZone.currentSystemDefault(),
     ): Elapsed {
-        val mins = (now - instant).inWholeMinutes
+        val mins = ageMinutes(instant, now)
         val elapsed = when {
             mins < 1 -> "Just now"
             mins == 1L -> "1 minute ago"
@@ -93,9 +94,12 @@ object TimeFormat {
         return Elapsed(
             elapsed = elapsed,
             clock = clock(instant, zone),
-            isStale = mins > 10,
+            isStale = now - instant > GlucoseReading.STALE_THRESHOLD,
         )
     }
+
+    /** Whole minutes since [instant]; a time dated ahead of [now] (pump clock skew) is "just now". */
+    private fun ageMinutes(instant: Instant, now: Instant): Long = maxOf(0L, (now - instant).inWholeMinutes)
 }
 
 /**

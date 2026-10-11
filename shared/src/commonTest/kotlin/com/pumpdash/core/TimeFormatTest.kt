@@ -63,9 +63,17 @@ class TimeFormatTest {
     // --- combined ------------------------------------------------------------
 
     @Test
-    fun elapsedWithClockFlagsStalenessAtTenMinutes() {
-        assertFalse(TimeFormat.elapsedWithClock(T0, T0 + 10.minutes, utc).isStale)
-        assertTrue(TimeFormat.elapsedWithClock(T0, T0 + 11.minutes, utc).isStale)
+    fun elapsedWithClockFlagsStalenessAtTwelveMinutes() {
+        assertFalse(TimeFormat.elapsedWithClock(T0, T0 + 12.minutes, utc).isStale)
+        assertTrue(TimeFormat.elapsedWithClock(T0, T0 + 13.minutes, utc).isStale)
+    }
+
+    @Test
+    fun aTimeDatedAheadOfNowIsJustNow() {
+        // Pump clock skew: never "-3 minutes ago".
+        assertEquals("Just now", TimeFormat.elapsedWithClock(T0 + 3.minutes, T0, utc).elapsed)
+        assertEquals("just now", TimeFormat.timeSinceShort(T0 + 3.minutes, T0))
+        assertEquals("Just now", TimeFormat.timeSince(T0 + 3.minutes, T0))
     }
 
     @Test

@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "PumpDash",
+    "slug": "pumpdash",
+    "version": "1.0.0",
+    "owner": "hopeslost",
+    "ios": {
+      "bundleIdentifier": "com.hopes.pumpdash",
+      "supportsTablet": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "2c77ee2b-bef4-4d42-9b1c-80f579f101b1"
+      }
+    }
+  }
+}

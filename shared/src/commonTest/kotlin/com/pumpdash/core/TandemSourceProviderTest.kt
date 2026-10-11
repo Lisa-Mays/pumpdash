@@ -5,7 +5,6 @@ import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.net.PollingConfig
 import com.pumpdash.core.net.PollingPolicy
 import com.pumpdash.core.net.PollingState
-import com.pumpdash.core.tandem.RawEvent
 import com.pumpdash.core.tandem.TandemApiException
 import com.pumpdash.core.tandem.TandemAuth
 import com.pumpdash.core.tandem.TandemRegion
@@ -22,203 +21,366 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
+/**
+ * The bff client and the incremental event cache against a fake Source that
+ * behaves the way the live service does: pump-logs rejects an eventIds
+ * parameter and filters its date bounds on naive pump-local time. Ported from
+ * test_tandem_client.py and test_poller.py.
+ */
 class TandemSourceProviderTest {
 
     private val zone = TimeZone.of("America/New_York")
     private var now: Instant = T0 // 2026-08-17T12:00Z = 08:00 New York
 
-    // --- fixtures -------------------------------------------------------------
+    private fun pumpNow(): LocalDateTime = now.toLocalDateTime(zone)
 
-    /** A 26-byte event with the given header; payload is the seq repeated. */
-    private fun eventBytes(id: Int, seq: Long, at: Instant): ByteArray {
-        val secs = (at - RawEvent.TANDEM_EPOCH).inWholeSeconds
-        val b = ByteArray(RawEvent.EVENT_LEN) { (seq and 0xff).toByte() }
-        b[0] = ((0x1 shl 4) or (id shr 8)).toByte(); b[1] = (id and 0xff).toByte()
-        b[2] = (secs shr 24).toByte(); b[3] = (secs shr 16).toByte(); b[4] = (secs shr 8).toByte(); b[5] = secs.toByte()
-        b[6] = (seq shr 24).toByte(); b[7] = (seq shr 16).toByte(); b[8] = (seq shr 8).toByte(); b[9] = seq.toByte()
-        return b
+    private fun iso(t: LocalDateTime): String {
+        fun p(n: Int, w: Int = 2) = n.toString().padStart(w, '0')
+        return "${p(t.year, 4)}-${p(t.month.ordinal + 1)}-${p(t.day)}T${p(t.hour)}:${p(t.minute)}:${p(t.second)}"
     }
 
-    /** Wall-clock [local] in the pump's zone, encoded as Tandem does (as if UTC). */
-    private fun localAsPumpTime(local: LocalDateTime): Instant =
-        local.toInstant(TimeZone.UTC)
+    private fun LocalDateTime.plus(d: Duration) = (toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
 
-    private fun stream(vararg events: ByteArray): String =
-        "\"" + Base64.Default.encode(events.fold(ByteArray(0)) { acc, e -> acc + e }) + "\""
+    private class FakeSource {
+        val events = ArrayList<JsonObject>()
+        var seq = 1000L
+        var device = "dev-1"
+        var lastUpload: String? = null
+        var maxDate: String? = null
+        var logsStatus = HttpStatusCode.OK
+        var retryAfter: String? = null
+        var rejectBearer: String? = null
+        /** Pump clock minus UTC; estimatedDateTime is the event's real UTC time. */
+        var clockOffset: Duration = (-4).hours
+        val requests = mutableListOf<HttpRequestData>()
+        val logRequests get() = requests.filter { it.url.encodedPath.contains("/bff/pump-logs/") }
+        val profileRequests get() = requests.filter { it.url.encodedPath.contains("/bff/pumper/") }
+        val tokenRequests get() = requests.filter { it.url.encodedPath.endsWith("/connect/token") }
+        val ranges get() = logRequests.map { it.url.parameters["startDate"]!! to it.url.parameters["endDate"]!! }
+    }
 
-    private fun metadata(lastUpload: String, deviceId: String = "dev-1") = """
-        [{"tconnectDeviceId":"$deviceId","serialNumber":"123","modelNumber":"Mobi","lastUpload":"$lastUpload",
-          "minDateWithEvents":"2026-01-01","maxDateWithEvents":"2026-08-17"}]
-    """.trimIndent()
+    private fun FakeSource.add(code: Int, at: LocalDateTime, props: JsonObject = buildJsonObject {}) {
+        seq += 1
+        val utc = (at.toInstant(TimeZone.UTC) - clockOffset).toString()
+        events += buildJsonObject {
+            put("eventCode", code)
+            put("pumpDateTime", iso(at))
+            put("estimatedDateTime", utc)
+            put("sequenceNumber", seq)
+            put("deviceAssignmentId", device)
+            put("eventProperties", props)
+        }
+        val t = iso(at)
+        val m = maxDate
+        if (m == null || t > m.take(19)) maxDate = t
+        lastUpload = now.toString()
+    }
+
+    /** Every 5 minutes: the daily-basal snapshot, the commanded rate, a CGM reading and scanner noise. */
+    private fun FakeSource.stream(from: LocalDateTime, to: LocalDateTime) {
+        var t = from
+        while (t < to) {
+            add(81, t, buildJsonObject { put("iob", 1.0); put("dailyTotalBasal", 4.0); put("lastBasalRate", 0.7); put("liPoMV", 4000) })
+            add(279, t, buildJsonObject { put("commandedRate", 700) })
+            add(399, t, buildJsonObject { put("currentGlucoseDisplayValue", 140); put("glucoseValueStatus", 0) })
+            add(219, t, buildJsonObject { put("currentScannerState", 1) })
+            t = t.plus(5.minutes)
+        }
+    }
+
+    private fun profile(f: FakeSource): String = buildJsonObject {
+        put("highGlucoseThreshold", 180)
+        put("lowGlucoseThreshold", 70)
+        put("pumps", buildJsonArray {
+            add(buildJsonObject {
+                put("assignmentId", f.device)
+                put("serialNumber", "123")
+                put("modelNumber", "1013523")
+                f.lastUpload?.let { put("lastUploadDate", it) }
+                f.maxDate?.let { put("maxDateOfEvents", it) }
+                put("settings", buildJsonObject {
+                    put("details", buildJsonObject { put("reminders", buildJsonObject { put("siteChangeDays", 3) }) })
+                })
+            })
+        })
+    }.toString()
 
     private val idToken = "h." + Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
         .encode("""{"pumperId":"P1","accountId":"A1"}""".encodeToByteArray()) + ".s"
 
-    private class Server {
-        var metadata: String = ""
-        var events: String = "\"\""
-        var eventStatus: HttpStatusCode = HttpStatusCode.OK
-        var metadataStatus: HttpStatusCode = HttpStatusCode.OK
-        var retryAfter: String? = null
-        val requests = mutableListOf<HttpRequestData>()
-        val eventRequests get() = requests.filter { it.url.encodedPath.contains("/pumpevents/") }
-        val metadataRequests get() = requests.filter { it.url.encodedPath.endsWith("/pumpeventmetadata") }
-        val tokenRequests get() = requests.filter { it.url.encodedPath.endsWith("/connect/token") }
-        var rejectBearer: String? = null
-    }
-
-    private fun build(
-        server: Server,
-        tokenExpiresIn: kotlin.time.Duration = 2.hours,
-    ): Pair<TandemSourceProvider, TandemAuth> {
+    private fun build(f: FakeSource, tokenExpiresIn: Duration = 2.hours): TandemSourceProvider {
+        val json = headersOf(HttpHeaders.ContentType, "application/json")
         val http = HttpClient(MockEngine { req ->
-            server.requests += req
+            f.requests += req
             val path = req.url.encodedPath
             val bearer = req.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
             when {
                 path.endsWith("/connect/token") ->
-                    respond("""{"access_token":"tok2","refresh_token":"ref2","expires_in":3600}""", HttpStatusCode.OK,
-                        headersOf(HttpHeaders.ContentType, "application/json"))
-                bearer == server.rejectBearer -> respond("unauthorized", HttpStatusCode.Unauthorized)
-                path.endsWith("/pumpeventmetadata") ->
-                    respond(server.metadata, server.metadataStatus, headersOf(HttpHeaders.ContentType, "application/json"))
-                path.contains("/pumpevents/") -> {
-                    val h = if (server.retryAfter != null) headersOf(HttpHeaders.RetryAfter, server.retryAfter!!) else headersOf()
-                    respond(server.events, server.eventStatus, h)
+                    respond("""{"access_token":"tok2","refresh_token":"ref2","expires_in":3600}""", HttpStatusCode.OK, json)
+                bearer == f.rejectBearer -> respond("""{"status":401}""", HttpStatusCode.Unauthorized, json)
+                path.contains("/bff/pumper/") -> respond(profile(f), HttpStatusCode.OK, json)
+                path.contains("/bff/pump-logs/") -> {
+                    val q = req.url.parameters
+                    when {
+                        q["eventIds"] != null -> respond("""{"success":false,"error":{"name":"ZodError"}}""", HttpStatusCode.BadRequest, json)
+                        f.logsStatus != HttpStatusCode.OK -> respond(
+                            "{}", f.logsStatus,
+                            f.retryAfter?.let { headersOf(HttpHeaders.RetryAfter, it) } ?: headersOf(),
+                        )
+                        else -> {
+                            val start = q["startDate"]!!.trimEnd('Z')
+                            val end = q["endDate"]!!.trimEnd('Z')
+                            val served = f.events.filter { it["pumpDateTime"]!!.jsonPrimitive.content.let { t -> t >= start && t <= end } }
+                            respond(buildJsonObject { put("events", JsonArray(served)); put("clockChanges", JsonArray(emptyList())) }.toString(), HttpStatusCode.OK, json)
+                        }
+                    }
                 }
                 else -> respond("not found", HttpStatusCode.NotFound)
             }
         })
         val store = InMemoryTokenStore(TokenSet("tok1", "ref1", idToken = idToken, expiresAt = T0 + tokenExpiresIn, issuedAt = T0))
         val auth = TandemAuth(TandemRegion.US, store, http, clock = { now })
-        val client = TandemSourceClient(auth, http)
-        val provider = TandemSourceProvider(
-            client,
+        return TandemSourceProvider(
+            TandemSourceClient(auth, http),
             policy = PollingPolicy(PollingConfig(jitterFraction = 0.0), Random(1)),
             zone = zone,
             clock = { now },
-            initialDays = 3,
         )
-        return provider to auth
     }
 
-    // --- RawEvent ------------------------------------------------------------
-
-    @Test
-    fun rawEventHeaderParsesAndRoundTrips() {
-        val local = LocalDateTime(2026, 8, 17, 7, 30, 0)
-        val bytes = eventBytes(id = 0x0ABC, seq = 0x01020304, at = localAsPumpTime(local))
-        val e = RawEvent.parse(bytes)
-        assertEquals(1, e.source)
-        assertEquals(0x0ABC, e.id)
-        assertEquals(0x01020304L, e.seqNum)
-        assertEquals(local, e.localTime)
-        assertEquals(local.toInstant(zone), e.timestamp(zone))
-        assertEquals(e, RawEvent.fromHex(e.hex))
-        assertEquals(16, e.payload.size)
+    /** A stocked account: 13 days of stream, a sensor session 9 days back, a fill 2 days back. */
+    private fun stocked(): FakeSource = FakeSource().apply {
+        stream(pumpNow().plus(-(13.days)), pumpNow().plus(-(30.minutes)))
+        add(394, pumpNow().plus(-(9.days)), buildJsonObject { put("cgmTimestamp", 1) })
+        add(33, pumpNow().plus(-(2.days)), buildJsonObject { put("insulinVolume", 180) })
+        renumber()
     }
 
-    @Test
-    fun streamDecodesWholeEventsAndDropsTrailingPartial() {
-        val a = eventBytes(1, 10, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 0)))
-        val b = eventBytes(2, 11, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 5)))
-        val text = "\"" + Base64.Default.encode(a + b + byteArrayOf(1, 2, 3)) + "\""
-        val events = RawEvent.decodeBase64Stream(text)
-        assertEquals(listOf(10L, 11L), events.map { it.seqNum })
-        assertEquals(emptyList(), RawEvent.decodeBase64Stream("\"\""))
+    /** Pump sequence numbers follow pump time; renumber in time order. */
+    private fun FakeSource.renumber() {
+        val sorted = events.sortedWith(compareBy<JsonObject>({ it["pumpDateTime"]!!.jsonPrimitive.content }, { it["sequenceNumber"]!!.jsonPrimitive.content.toLong() }))
+        events.clear()
+        sorted.forEachIndexed { i, e ->
+            events += JsonObject(e + ("sequenceNumber" to kotlinx.serialization.json.JsonPrimitive(1001L + i)))
+        }
+        seq = 1000L + sorted.size
     }
 
-    // --- provider ---------------------------------------------------------------
+    private fun lookbackDate() = (now - 12.days).toLocalDateTime(TimeZone.UTC).date.toString()
+
+    // --- profile and first pull -----------------------------------------------
 
     @Test
-    fun connectFetchesMetadataThenInitialWindowOfEvents() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.events = stream(
-            eventBytes(16, 100, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 0))),
-            eventBytes(16, 101, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 40))),
-        )
-        val (p, _) = build(server)
-        val meta = p.connect()!!
-        assertEquals("dev-1", meta["device"]!!.let { (it as kotlinx.serialization.json.JsonObject)["tconnectDeviceId"]!!.jsonPrimitive.content })
-        // 07:45 New York = 11:45Z
-        assertEquals("2026-08-17T11:45:00Z", meta["lastUploadTime"]!!.jsonPrimitive.content)
+    fun connectReadsTheProfileThenOneFullPullReachingBackForSensorSessions() = runTest {
+        val f = stocked()
+        val p = build(f)
+        val state = p.connect()!!
+        assertEquals(1, f.profileRequests.size)
+        assertEquals(1, f.logRequests.size)
+        val q = f.logRequests[0].url.parameters
+        assertEquals(null, q["eventIds"])
+        assertEquals("P1", q["pumperId"])
+        assertEquals("${lookbackDate()}T00:00:00Z", q["startDate"])
+        assertEquals("2026-08-18T23:59:59Z", q["endDate"])
+        assertTrue(f.logRequests[0].url.encodedPath.endsWith("/pump-logs/dev-1"))
+        assertEquals("PumpDash/1.0", f.logRequests[0].headers[HttpHeaders.UserAgent])
 
-        val state = p.latestState()!!
-        assertEquals(1, server.eventRequests.size)
-        val q = server.eventRequests[0].url.parameters
-        assertEquals("2026-08-14", q["minDate"])
-        assertEquals("2026-08-17", q["maxDate"])
-        assertTrue(q["eventIds"]!!.split(",").size > 40)
-        assertEquals("PumpDash/1.0", server.eventRequests[0].headers[HttpHeaders.UserAgent])
-        assertEquals("2", state["eventCount"]!!.jsonPrimitive.content)
-        assertEquals("101", state["newestSeqNum"]!!.jsonPrimitive.content)
-        assertEquals("2026-08-17T11:45:00Z", p.estimate(state).lastUploadTime.toString())
-    }
-
-    @Test
-    fun pollWithoutNewUploadTouchesOnlyMetadata() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.events = stream(eventBytes(16, 100, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 0))))
-        val (p, _) = build(server)
-        p.connect(); p.latestState()
-        assertEquals(1, server.eventRequests.size)
-        assertEquals(1, server.metadataRequests.size)
-
-        now += 15.minutes
-        p.poll()
-        now += 15.minutes
-        p.poll()
-        assertEquals(1, server.eventRequests.size)
-        assertEquals(3, server.metadataRequests.size)
+        // Scanner noise (219) is filtered out; the 9-day-old session start survives the 7-day window.
+        val i = p.interpretation(state)
+        assertNotNull(i.status.cgmSessionStart)
+        assertTrue((state["events"] as JsonArray).none { (it as JsonObject)["eventCode"]!!.jsonPrimitive.content == "219" })
+        assertEquals(3, i.status.siteChangeDays)
+        assertEquals(180, i.status.highThreshold)
+        assertEquals(now, p.estimate(state).lastUploadTime)
         assertEquals(PollingState.Active, p.policy.state)
     }
 
     @Test
-    fun newUploadFetchesFromNewestKnownDayAndDedupesBySeq() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.events = stream(
-            eventBytes(16, 100, localAsPumpTime(LocalDateTime(2026, 8, 16, 23, 0))),
-            eventBytes(16, 101, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 40))),
-        )
-        val (p, _) = build(server)
-        p.connect(); p.latestState()
+    fun pollWithoutNewEventsTouchesOnlyTheProfile() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += 15.minutes
+        p.poll()
+        now += 15.minutes
+        p.poll()
+        assertEquals(1, f.logRequests.size)
+        assertEquals(3, f.profileRequests.size)
+    }
+
+    // --- incremental cache -----------------------------------------------------
+
+    @Test
+    fun incrementalPullMatchesAFullPull() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        val newestCached = LocalDateTime.parse(f.events.last()["pumpDateTime"]!!.jsonPrimitive.content)
 
         now += 1.hours
-        server.metadata = metadata("2026-08-17T08:45:00")
-        server.events = stream(
-            eventBytes(16, 101, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 40))), // already held
-            eventBytes(16, 102, localAsPumpTime(LocalDateTime(2026, 8, 17, 8, 30))),
-        )
-        val s = p.poll()
-        assertEquals(2, server.eventRequests.size)
-        assertEquals("2026-08-17", server.eventRequests[1].url.parameters["minDate"])
-        assertEquals("3", s["eventCount"]!!.jsonPrimitive.content)
-        assertEquals("102", s["newestSeqNum"]!!.jsonPrimitive.content)
-        assertEquals("2026-08-17T12:45:00Z", s["lastUploadTime"]!!.jsonPrimitive.content)
+        val mark = f.events.size
+        f.stream(pumpNow().plus(-(90.minutes)), pumpNow().plus(-(30.minutes)))
+        f.add(20, pumpNow().plus(-(40.minutes)), buildJsonObject { put("bolusId", 7); put("insulinDelivered", 1.5); put("completionStatus", 3) })
+        val incremental = p.poll()
+
+        assertEquals(2, f.logRequests.size)
+        assertEquals(iso(newestCached.plus(-(2.hours))) + "Z", f.ranges[1].first)
+        val served = f.events.count { it["pumpDateTime"]!!.jsonPrimitive.content.let { t -> t >= f.ranges[1].first.trimEnd('Z') } }
+        assertTrue(served < f.events.size / 20, "incremental served $served of ${f.events.size}")
+        assertTrue(f.events.size > mark)
+
+        val full = build(f).also { it.connect() }.cachedState()!!
+        fun keys(s: JsonObject) = (s["events"] as JsonArray).map { (it as JsonObject)["sequenceNumber"]!!.jsonPrimitive.content }.sorted()
+        assertEquals(keys(full), keys(incremental))
     }
 
     @Test
+    fun nothingNewRightAfterAFullPullDoesNotRepeatIt() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += 5.minutes
+        f.maxDate = f.maxDate + ".000" // the profile moved, the log did not
+        p.poll()
+        assertEquals(2, f.logRequests.size) // incremental only
+        assertTrue(f.ranges[1].first > lookbackDate())
+    }
+
+    @Test
+    fun nothingNewWithAStaleCacheResyncs() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += TandemSourceProvider.MIN_FULL_PULL_GAP + 1.minutes
+        f.maxDate = f.maxDate + ".000"
+        p.poll()
+        assertEquals(3, f.logRequests.size)
+        assertEquals("${lookbackDate()}T00:00:00Z", f.ranges[2].first)
+    }
+
+    @Test
+    fun pumpClockChangeEventResyncsAtOnce() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += 1.hours
+        f.stream(pumpNow().plus(-(60.minutes)), pumpNow().plus(-(30.minutes)))
+        f.add(13, pumpNow().plus(-(35.minutes)), buildJsonObject { put("timePrior", 1); put("timeAfter", 2) })
+        p.poll()
+        assertEquals(3, f.logRequests.size)
+        assertEquals("${lookbackDate()}T00:00:00Z", f.ranges[2].first)
+    }
+
+    @Test
+    fun pumpClockSetBackKeepsEventsLoggedBeforeTheWindow() = runTest {
+        // Travel west: the pump is set back 3 h. The first events on the new
+        // clock fall before the incremental window, which is anchored on the old clock.
+        val f = FakeSource()
+        val t = pumpNow().plus(-(1.hours))
+        f.stream(t.plus(-(3.days)), t)
+        f.add(33, t.plus(-(1.days)), buildJsonObject { put("insulinVolume", 200) })
+        f.renumber()
+        val p = build(f)
+        p.connect()
+
+        f.clockOffset = (-7).hours
+        val newClock = t.plus(-(3.hours)).plus(10.minutes)
+        f.add(13, newClock, buildJsonObject { put("timePrior", 1); put("timeAfter", 2) })
+        f.add(64, newClock.plus(19.minutes), buildJsonObject { put("bolusId", 77); put("carbAmount", 60) })
+        f.add(20, newClock.plus(20.minutes), buildJsonObject { put("bolusId", 77); put("insulinDelivered", 5.0); put("completionStatus", 3) })
+        f.stream(newClock.plus(25.minutes), newClock.plus(80.minutes))
+        // The new clock is still behind the old maximum; the profile shows the upload anyway.
+        f.maxDate = f.maxDate + ".000"
+        now += 5.minutes
+        val s = p.poll()
+        val i = p.interpretation(s)
+        assertEquals(5.0, i.lastBolus?.units)
+        val fresh = build(f).also { it.connect() }
+        assertEquals(fresh.interpretation(fresh.cachedState()!!).status.insulinRemaining, i.status.insulinRemaining)
+    }
+
+    @Test
+    fun pumpChangeForcesAFullPull() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += 1.hours
+        f.device = "dev-2"
+        f.stream(pumpNow().plus(-(30.minutes)), pumpNow())
+        p.poll()
+        assertEquals("${lookbackDate()}T00:00:00Z", f.ranges[1].first)
+        assertTrue(f.logRequests[1].url.encodedPath.endsWith("/pump-logs/dev-2"))
+    }
+
+    // --- upload cadence ----------------------------------------------------------
+
+    @Test
+    fun uploadWithoutNewEventsLeavesTheScheduleAlone() = runTest {
+        // The pump bumps lastUploadDate at each profile segment boundary with no
+        // new events. That must not restart the clock, or polling sleeps through
+        // the real upload that follows.
+        val f = stocked()
+        val p = build(f)
+        f.lastUpload = (now - 50.minutes).toString()
+        p.connect()
+        val first = f.lastUpload!!
+
+        now += 30.minutes
+        f.lastUpload = (now - 1.minutes).toString()
+        p.poll()
+        assertEquals(Instant.parse(first).toString(), p.policy.summary()["lastUploadAt"]!!.jsonPrimitive.content)
+        assertEquals(1, f.logRequests.size)
+
+        now += 30.minutes
+        f.stream(pumpNow().plus(-(20.minutes)), pumpNow())
+        f.lastUpload = (now - 1.minutes).toString()
+        p.poll()
+        assertEquals(f.lastUpload, p.policy.summary()["lastUploadAt"]!!.jsonPrimitive.content)
+        assertEquals(2, f.logRequests.size)
+    }
+
+    @Test
+    fun emptyCacheIsFetchedEvenWithoutANewUpload() = runTest {
+        val f = stocked()
+        f.logsStatus = HttpStatusCode.InternalServerError
+        val p = build(f)
+        assertFailsWith<TandemApiException> { p.connect() }
+        f.logsStatus = HttpStatusCode.OK
+        now += 10.minutes
+        val s = p.poll()
+        assertEquals(2, f.logRequests.size)
+        assertTrue((s["events"] as JsonArray).isNotEmpty())
+    }
+
+    // --- failures and auth -------------------------------------------------------
+
+    @Test
     fun rateLimitIsReportedToPolicyAndSurfaced() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.eventStatus = HttpStatusCode.TooManyRequests
-        server.retryAfter = "600"
-        val (p, _) = build(server)
+        val f = stocked()
+        f.logsStatus = HttpStatusCode.TooManyRequests
+        f.retryAfter = "600"
+        val p = build(f)
         val e = assertFailsWith<TandemApiException> { p.connect() }
         assertEquals(429, e.status)
         assertEquals(600.seconds, e.retryAfter)
@@ -229,51 +391,59 @@ class TandemSourceProviderTest {
 
     @Test
     fun expiredTokenRefreshesOnceBeforeTheDataCall() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        val (p, _) = build(server, tokenExpiresIn = 10.seconds)
+        val f = stocked()
+        val p = build(f, tokenExpiresIn = 10.seconds)
         p.connect()
-        assertEquals(1, server.tokenRequests.size)
-        assertEquals("Bearer tok2", server.metadataRequests[0].headers[HttpHeaders.Authorization])
+        assertEquals(1, f.tokenRequests.size)
+        assertEquals("Bearer tok2", f.profileRequests[0].headers[HttpHeaders.Authorization])
     }
 
     @Test
     fun unexpected401ForcesOneRefreshAndRetries() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.rejectBearer = "tok1"
-        val (p, _) = build(server)
+        val f = stocked()
+        f.rejectBearer = "tok1"
+        val p = build(f)
         p.connect()
-        assertEquals(1, server.tokenRequests.size)
-        assertEquals(2, server.metadataRequests.size)
-        assertEquals("Bearer tok2", server.metadataRequests[1].headers[HttpHeaders.Authorization])
+        assertEquals(1, f.tokenRequests.size)
+        assertEquals(2, f.profileRequests.size)
+        assertEquals("Bearer tok2", f.profileRequests[1].headers[HttpHeaders.Authorization])
     }
 
     @Test
     fun syncRefetchesTheWholeWindow() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        server.events = stream(eventBytes(16, 100, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 0))))
-        val (p, _) = build(server)
-        p.connect(); p.latestState()
-        server.events = stream(
-            eventBytes(16, 90, localAsPumpTime(LocalDateTime(2026, 8, 12, 7, 0))),
-            eventBytes(16, 100, localAsPumpTime(LocalDateTime(2026, 8, 17, 7, 0))),
-        )
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        now += 5.minutes
         val r = p.sync(days = 7)
-        assertEquals("2026-08-11", server.eventRequests.last().url.parameters["minDate"])
-        assertEquals(2, r.eventCount)
+        assertEquals(2, f.logRequests.size)
+        assertEquals("${lookbackDate()}T00:00:00Z", f.ranges[1].first)
+        assertTrue(r.eventCount > 0)
     }
 
     @Test
     fun patternSummaryExposesPolicyAndDevice() = runTest {
-        val server = Server()
-        server.metadata = metadata("2026-08-17T07:45:00")
-        val (p, _) = build(server)
+        val f = stocked()
+        val p = build(f)
         p.connect()
         val s = p.patternSummary()
         assertEquals("tandem", s["provider"]!!.jsonPrimitive.content)
         assertEquals("dev-1", s["deviceId"]!!.jsonPrimitive.content)
-        assertEquals("0", s["eventsHeld"]!!.jsonPrimitive.content)
+        assertTrue(s["eventsHeld"]!!.jsonPrimitive.content.toInt() > 0)
+    }
+
+    @Test
+    fun estimateFromARealFetchWithAnOffsetPumpClock() = runTest {
+        // Pump on Eastern daylight time, its clock 2.4 minutes slow.
+        val f = FakeSource()
+        f.clockOffset = (-4).hours - 2.minutes - 24.seconds
+        val pumpClock = (now.toLocalDateTime(TimeZone.UTC)).plus(f.clockOffset)
+        f.stream(pumpClock.plus(-(1.days)), pumpClock.plus(-(25.minutes)))
+        f.renumber()
+        val p = build(f)
+        val i = p.interpretation(p.connect()!!)
+        // The newest snapshot is 25-30 minutes old in real time, whatever the clocks say.
+        val age = now - i.status.dataTime!!
+        assertTrue(age in 25.minutes..30.minutes, "age $age")
     }
 }

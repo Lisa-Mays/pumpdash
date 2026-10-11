@@ -46,16 +46,20 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
     math/                     glucose zones, trend, summary, time formatting
     net/                      PollingPolicy: when a provider may talk to a server
     auth/                     PKCE, TokenSet, SecretStore/TokenStore (expect/actual)
-    tandem/                   TandemAuth, TandemSourceClient, event decoders, TandemInterpreter,
-                              TandemSourceProvider, TandemStack
+    tandem/                   TandemAuth + TandemSession (silent renewal), TandemSourceClient (bff),
+                              PumpLog events, TandemExtractor + PumpEstimator, TandemSourceProvider,
+                              TandemStack
     dexcom/                   DexcomShareProvider
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             146 tests; run on the JVM, so on Windows
+  src/commonTest/             197 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
-iosApp/                       SwiftUI app; project generated from project.yml (macOS)
+iosApp/                       SwiftUI app; project generated from project.yml by XcodeGen
 androidApp/                   Compose app (builds on Windows)
+package.json, app.json,       EAS cloud build config for the iPhone app (no React Native,
+eas.json                      no npm dependencies)
+.eas/build/ios.yml            the steps Expo's Mac runs for an iPhone build
 ```
 
 `shared/` is deliberately UI-free. The iOS app, the Android app and the test suite all
@@ -64,7 +68,7 @@ logic instead of three.
 
 ## Development
 
-Most of the work happens on Windows. Only the iOS UI needs a Mac.
+Everything happens on Windows, the iPhone app included. No Mac is needed.
 
 ```bash
 ./gradlew :shared:jvmTest            # full shared test suite, no device, no Mac
@@ -75,6 +79,28 @@ Most of the work happens on Windows. Only the iOS UI needs a Mac.
 for the per-platform steps.
 
 Requires JDK 17 or newer. The Gradle wrapper pins everything else.
+
+### iPhone builds from Windows
+
+The iPhone app is compiled, signed and uploaded on Expo's build Macs (EAS), the same
+pipeline GigLedger uses. PumpDash is not a React Native app, so `eas.json` points EAS at
+a custom build (`.eas/build/ios.yml`) instead of Expo's default steps. On the build Mac it
+installs a JDK and XcodeGen, generates `PumpDash.xcodeproj` from `iosApp/project.yml`,
+compiles the Kotlin framework, then lets EAS sign with the certificate it holds for the
+Apple account, stamp the build number and archive with fastlane.
+
+`package.json` and `app.json` exist only because EAS reads the app name, bundle id and
+version from them; there are no npm dependencies and nothing is installed. The EAS tool
+itself runs through `npx`.
+
+One-time: `setup.bat` (needs Node.js) signs in to Expo and links the folder to an EAS
+project. After that, `build.bat` option 5 builds and sends the app to TestFlight; the
+first run asks for the Apple Developer sign-in and lets EAS create the certificate,
+profile and App Store Connect app. Options 6-8 re-submit the latest build, register an
+iPhone, and build a direct-install link for registered phones.
+
+The build number lives on EAS (`appVersionSource: remote`) and counts up on every
+TestFlight build; the user-facing version is `expo.version` in `app.json`.
 
 iOS targets are declared on every host so `iosMain` stays editable on Windows, but they
 only compile on macOS. Keep the `expect`/`actual` surface small for that reason — the
@@ -102,8 +128,17 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 
 - never faster than every 5 minutes; 15 minutes when nothing better is known;
 - once the pump's upload cadence is learned, poll just after the next expected upload;
-- each poll is one small metadata request; the event log is only fetched when
-  `lastUpload` has moved, and then only from the newest day already held;
+- each poll is one small profile request (`api/reports/bff/pumper/{id}`); the event log
+  (`api/reports/bff/pump-logs/{assignmentId}`) is only fetched when `maxDateOfEvents`
+  has moved, i.e. an upload brought events. Uploads without new events (the pump also
+  uploads at each profile segment boundary) do not count toward the learned cadence;
+- the first pull covers 12 days (the 7-day state window plus CGM sessions, which outlast
+  it); later pulls are incremental, from 2 hours before the newest cached event, merged by
+  sequence number. A full pull still runs every 24 hours, on a pump change and on a pump
+  clock change;
+- pump-logs no longer accepts an `eventIds` filter (400 since October 2026), so it returns
+  every event type and the client keeps only the codes in `PumpLogEvent.EVENT_MAP`;
+- every request has a timeout (30 s; 90 s for the event pull);
 - exponential backoff with jitter on errors, `Retry-After` honoured, a circuit breaker
   after repeated failures, and a permanent slowdown after any 429 until sign-in;
 - a fixed `User-Agent: PumpDash/<version>` so Tandem can tell the app apart.
@@ -114,19 +149,30 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 |---|---|
 | Shared models, math, provider contracts | done, tested |
 | Tandem sign-in (OIDC + PKCE on Tandem's page), token refresh, polling policy | done, tested |
-| Pump event decoding: boluses, basal, suspend, site, battery, Control-IQ, pump CGM, IOB, insulin remaining | done, tested |
+| Pump-logs extraction: boluses, basal, suspend, site, battery, Control-IQ, pump CGM, carbs, insulin remaining | done, tested |
+| Between-upload estimate: IOB (bolus part on the insulin curve, Control-IQ basal part held), insulin remaining, carbs today | done, tested |
 | Dexcom Share provider, one request per reading | done, tested |
 | Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
 | Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
-| iOS app: dashboard, chart, sign-ins, settings | written; needs first Xcode build |
+| iPhone builds from Windows (EAS cloud build, TestFlight) | configured; needs first run |
+| iOS app: dashboard, chart, sign-ins, settings | written; first compile is the first EAS cloud build |
 
 Deliberately not built: widgets, Live Activities, background refresh jobs and any push
 server. Without a server holding credentials they cannot stay current, and credentials
 stay on the phone. The app refreshes every time it is opened, which is the design.
 
-Things only a real account can confirm: whether Tandem grants `offline_access` (refresh
-tokens), and how long its tokens live. The app handles both outcomes; it just cannot
-know which until someone signs in.
+Tandem refuses `offline_access` for the Source web app's client (`invalid_scope`), so
+there are no refresh tokens, and its access tokens last 30 minutes. Renewal works the
+way the Source site and desktop PumpDash do it: at sign-in the app keeps Tandem's own
+session cookie (Keychain / Keystore only, sent only to Tandem's identity provider), and
+when the token lapses it re-runs the authorize step with that cookie for a fresh code.
+No password, no web view (`tandem/TandemSession.kt`, `TandemAuth.silentRenew`). The
+Tandem sign-in page comes back only when Tandem itself ends the session; an outage
+during renewal keeps the user signed in and polling backs off.
+
+A rejected Dexcom password is tried again after 30 minutes, then after 2 hours, then
+not until the user signs in again; opening the app never resends it sooner. Dexcom locks
+the account after repeated failures, which also signs the user out of the Dexcom app.
 
 ## Safety & Disclaimer
 

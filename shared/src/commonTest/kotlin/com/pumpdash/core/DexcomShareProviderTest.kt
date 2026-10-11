@@ -26,6 +26,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -141,8 +143,9 @@ class DexcomShareProviderTest {
         assertEquals(listOf(120, 126), s.history.map { it.value })
         assertEquals(TrendDirection.FortyFiveUp, s.current!!.sourceTrend)
         val q = server.reads[0].url.parameters
-        assertEquals("180", q["minutes"])
-        assertEquals("40", q["maxCount"])
+        // Nothing held yet: the first read takes the 24 hours the stats use, once.
+        assertEquals("1440", q["minutes"])
+        assertEquals("290", q["maxCount"])
         assertEquals("sess-1", q["sessionId"])
         // Cadence is not yet learned; base interval applies.
         assertEquals(T0 + 5.minutes, p.policy.nextPollAt())
@@ -212,17 +215,55 @@ class DexcomShareProviderTest {
     }
 
     @Test
-    fun maxAttemptsIsTreatedAsRateLimitWithTenMinuteHold() = runTest {
+    fun aLockedAccountIsARejectedSignInOnTheSlowRetrySchedule() = runTest {
         val server = Server().apply {
             readError = """{"Code":"SSO_AuthenticateMaxAttemptsExceeed","Message":"slow down"}"""
             readStatus = HttpStatusCode.InternalServerError
         }
         val p = build(server)
         p.connect()
-        val e = assertFailsWith<DexcomApiException> { p.poll() }
-        assertEquals(429, e.status)
-        assertEquals(now + 10.minutes, p.policy.nextPollAt())
-        assertEquals(10.minutes, p.policy.effectiveBaseInterval)
+        val e = assertFailsWith<DexcomAuthException> { p.poll() }
+        assertTrue(e.message!!.contains("locked"))
+        assertTrue(p.rejected)
+        assertEquals(now + 30.minutes, p.policy.nextPollAt())
+    }
+
+    @Test
+    fun aRejectedPasswordIsRetriedTwiceThenPollingStops() = runTest {
+        val server = Server().apply { authFails = true }
+        val p = build(server)
+        val waits = mutableListOf<kotlin.time.Duration>()
+        repeat(3) {
+            assertFailsWith<DexcomAuthException> { p.poll() }
+            p.policy.nextPollAt()?.let { waits += it - now; now = it }
+        }
+        // 30 minutes, then 2 hours, then nothing until the user signs in again.
+        assertEquals(listOf(30.minutes, 2.hours), waits)
+        assertEquals(PollingState.NeedsSignIn, p.policy.state)
+        assertEquals(3, server.auths)
+        assertFalse(p.policy.mayForcePoll(now + 1.days))
+    }
+
+    @Test
+    fun aForcedPollWaitsOutARejectedPassword() = runTest {
+        val server = Server().apply { authFails = true }
+        val p = build(server)
+        assertFailsWith<DexcomAuthException> { p.poll() }
+        assertFalse(p.policy.mayForcePoll(now + 10.minutes))
+        assertTrue(p.policy.mayForcePoll(now + 31.minutes))
+    }
+
+    @Test
+    fun aSuccessfulSignInClearsTheRejection() = runTest {
+        val server = Server().apply { authFails = true }
+        val p = build(server)
+        assertFailsWith<DexcomAuthException> { p.poll() }
+        assertTrue(p.rejected)
+        server.authFails = false
+        now += 31.minutes
+        p.poll()
+        assertFalse(p.rejected)
+        assertEquals(PollingState.Active, p.policy.state)
     }
 
     @Test

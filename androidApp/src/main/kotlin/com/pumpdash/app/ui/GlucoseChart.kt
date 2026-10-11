@@ -41,9 +41,10 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                 WindowPicker(hours, onWindowChange)
             }
 
-            val nowSec = System.currentTimeMillis() / 1000
-            val startSec = nowSec - hours * 3600L
-            val span = (hours * 3600L).toFloat()
+            // The shared module sets the domain: window start to the newest reading
+            // (or now) plus a little room, the same for every lane.
+            val startSec = d.chartStartEpochSeconds
+            val span = (d.chartEndEpochSeconds - d.chartStartEpochSeconds).coerceAtLeast(1L).toFloat()
             val minV = 40f
             val maxV = max(300f, (d.chartPoints.maxOfOrNull { it.value.toFloat() } ?: 200f) + 20f)
 
@@ -67,13 +68,14 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                     if (g < maxV) drawLine(gridColor, Offset(0f, y(g)), Offset(w, y(g)), strokeWidth = 1f)
                 }
 
-                // Line then dots.
+                // Line then dots. A new segment starts after every long gap, so the
+                // line never bridges a sensor or connection outage.
                 val pts = d.chartPoints
                 if (pts.size >= 2) {
                     val path = Path()
                     pts.forEachIndexed { i, p ->
                         val px = x(p.epochSeconds); val py = y(p.value.toFloat())
-                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                        if (i == 0 || p.segment != pts[i - 1].segment) path.moveTo(px, py) else path.lineTo(px, py)
                     }
                     drawPath(path, lineColor, style = Stroke(width = 4f))
                 }
@@ -81,9 +83,9 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                     drawCircle(Zones.color(p.zone, lineColor), radius = 6f, center = Offset(x(p.epochSeconds), y(p.value.toFloat())))
                 }
 
-                // Markers along the bottom.
+                // Markers along the bottom; markers sharing a slot fan out around its time.
                 d.chartMarkers.forEach { m ->
-                    val mx = x(m.epochSeconds)
+                    val mx = x(m.epochSeconds) + m.fan.toFloat() * 22f
                     drawCircle(Zones.marker(m.type), radius = 9f, center = Offset(mx, h - 12f))
                 }
             }
@@ -96,8 +98,10 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                 )
             }
 
-            if (d.basalPoints.isNotEmpty()) {
-                val steps = basalSteps(d, startSec, nowSec)
+            // Basal arrives bounded: from the window start to the pump's last report. Past
+            // that the delivered rate is unknown, so nothing is drawn there.
+            if (d.basalPoints.size >= 2) {
+                val steps = d.basalPoints.map { it.epochSeconds to it.value.toFloat() }
                 val maxRate = max(1f, steps.maxOf { it.second } * 1.2f)
                 Canvas(Modifier.fillMaxWidth().height(50.dp)) {
                     val w = size.width
@@ -110,8 +114,7 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                         if (i > 0) path.lineTo(x(t), y(steps[i - 1].second))
                         path.lineTo(x(t), y(r))
                     }
-                    path.lineTo(w, y(steps.last().second))
-                    path.lineTo(w, h)
+                    path.lineTo(x(steps.last().first), h)
                     path.close()
                     drawPath(path, basalColor.copy(alpha = 0.25f))
                     drawPath(path, basalColor, style = Stroke(width = 2f))
@@ -129,18 +132,4 @@ private fun symbol(type: String) = when (type) {
     "Suspend" -> "⏸"
     "SiteChange" -> "■"
     else -> "○"
-}
-
-/** Step series clipped to the window, carrying the rate in effect at the window start. */
-private fun basalSteps(d: DisplayModel, startSec: Long, nowSec: Long): List<Pair<Long, Float>> {
-    val out = ArrayList<Pair<Long, Float>>()
-    var carried = 0f
-    for (p in d.basalPoints) {
-        if (p.epochSeconds < startSec) { carried = p.value.toFloat(); continue }
-        if (out.isEmpty()) out += startSec to carried
-        out += p.epochSeconds to p.value.toFloat()
-    }
-    if (out.isEmpty()) out += startSec to carried
-    out += nowSec to out.last().second
-    return out
 }

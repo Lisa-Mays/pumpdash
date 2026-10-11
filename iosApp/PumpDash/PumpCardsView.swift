@@ -13,12 +13,13 @@ struct PumpCardsView: View {
             HStack {
                 Text("Pump").font(.headline)
                 Spacer()
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.doc")
-                    Text(display.lastUploadText)
+                // Every pump number comes from its newest report, so its age is shown as prominently as the values.
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("PUMP DATA").font(.caption2.weight(.medium)).tracking(0.6)
+                        .foregroundStyle(.secondary)
+                    Text(display.pumpDataText).font(.body.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Theme.levelColor(display.pumpDataLevel))
                 }
-                .font(.caption)
-                .foregroundStyle(Theme.levelColor(display.lastUploadLevel))
             }
             LazyVGrid(columns: columns, spacing: 10) {
                 card("Insulin", display.insulinText, "drop.fill", level: display.insulinLevel)
@@ -30,10 +31,17 @@ struct PumpCardsView: View {
                 card("Site", display.siteAgeText, "bandage")
                 card("Sensor", display.cgmSessionAgeText, "sensor.tag.radiowaves.forward")
             }
+            // Last-known values are dimmed when old or when the link is down.
+            .opacity(display.pumpIsStale ? 0.55 : 1)
             if !display.extendedBolusText.isEmpty {
                 Label(display.extendedBolusText, systemImage: "timer")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+            if !display.pumpNoteText.isEmpty {
+                Text(display.pumpNoteText)
+                    .font(.footnote)
+                    .foregroundStyle(display.pumpIsStale ? Color.orange : Color.secondary)
             }
         }
         .padding()

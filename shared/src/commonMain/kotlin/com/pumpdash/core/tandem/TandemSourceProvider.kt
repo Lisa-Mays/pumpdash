@@ -18,22 +18,19 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.datetime.DateTimeUnit
-import kotlinx.datetime.minus
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -45,29 +42,34 @@ interface StateCache {
 }
 
 /**
- * [PumpProvider] backed by Tandem Source.
+ * [PumpProvider] backed by Tandem Source's bff API.
  *
  * Network discipline, in order of how much traffic each rule saves:
- *  1. every poll starts with the small metadata call; the event log is only
- *     fetched when `lastUpload` moved, so an hour of polling between uploads
- *     costs a handful of tiny requests and no event data at all;
- *  2. event fetches start from the day of the newest event already held,
- *     never the whole window;
+ *  1. every poll starts with the small pumper-profile call; the event log is
+ *     only fetched when `maxDateOfEvents` moved (an upload that brought
+ *     events), so an hour of polling between uploads costs a handful of tiny
+ *     requests and no event data at all;
+ *  2. after one full pull, event pulls are incremental: from two hours
+ *     before the newest cached event, merged by sequence number, so the
+ *     hourly pull is a couple hundred events instead of ~19k. A full pull
+ *     still runs every 24 hours, on a pump change and on a pump clock change;
  *  3. when to poll at all is decided by [PollingPolicy], which learns the
- *     pump's upload cadence and backs off on any failure.
+ *     pump's upload cadence and backs off on any failure. Only uploads that
+ *     bring new events count toward the cadence: the pump also uploads at each
+ *     profile time-segment boundary with nothing new.
+ *
+ * Ported from tandem_client.TandemManager and tandem_poller.TandemPoller.
  */
 class TandemSourceProvider(
     private val client: TandemSourceClient,
     val policy: PollingPolicy = PollingPolicy(),
-    /** Zone the pump's clock is set to. Event timestamps carry none. */
+    /** Zone the pump's clock is set to. Pump times carry none. */
     var zone: TimeZone = TimeZone.currentSystemDefault(),
     private val cache: StateCache? = null,
     private val interpreter: PumpEventInterpreter = TandemInterpreter(),
     private val clock: () -> Instant = { Clock.System.now() },
-    /** Days fetched on first connect. */
-    private val initialDays: Int = 3,
-    /** Events older than this are dropped from the cached state. */
-    private val retention: Duration = 7.days,
+    /** Days of events the pump state is built from. */
+    private val stateDays: Int = 7,
     /** Scope the background poller runs in. Null means [createPoller] returns an inert poller. */
     private val scope: CoroutineScope? = null,
 ) : PumpProvider {
@@ -80,36 +82,31 @@ class TandemSourceProvider(
     private var deviceId: String? = null
     private var polledOnce: Boolean = false
 
-    /** Newest events first is what the UI wants; internally we keep ascending by seqNum. */
-    private var events: List<RawEvent> = emptyList()
+    // Incremental events cache: raw pump-logs events (EVENT_MAP codes only)
+    // keyed by sequence number. Complete from cacheFloor forward, plus CGM
+    // session events from further back.
+    private var rawCache: LinkedHashMap<String, JsonObject> = LinkedHashMap()
+    private var cacheFloor: LocalDate? = null
+    private var cacheDevice: String? = null
+    private var cacheMaxSeq: Long = -1
+    private var lastFullFetch: Instant? = null
+
+    /** Newest maxDateOfEvents seen: drives the upload cadence. */
+    private var lastSeenMax: String? = null
+
+    /** Newest maxDateOfEvents whose events were fetched. Lags [lastSeenMax] only after a failed pull. */
+    private var lastMaxEvent: String? = null
 
     override suspend fun connect(): JsonObject? {
         val identity = client.auth.identity() ?: throw AuthRequiredException("No Tandem identity; sign in first")
         pumperId = identity.pumperId
         if (state == null) cache?.load()?.let { restore(it) }
-        // One poll does metadata and, on first run, the initial event window;
-        // a separate metadata call here would just be a second request.
+        // One poll does the profile and, on first run, the full event pull;
+        // a separate profile call here would just be a second request.
         return poll()
     }
 
-    override suspend fun fetchMetadata(): JsonObject? = lock.withLock { fetchMetadataLocked() }
-
-    private suspend fun fetchMetadataLocked(): JsonObject? {
-        val pid = pumperId ?: client.auth.identity()?.pumperId?.also { pumperId = it }
-            ?: throw AuthRequiredException("No Tandem identity; sign in first")
-        val devices = client.pumpEventMetadata(pid)
-        val device = pickDevice(devices) ?: return buildJsonObject { put("devices", devices) }
-        deviceId = device.str("tconnectDeviceId")
-        val lastUpload = parseTandemTime(device.str("lastUpload"), zone)
-        val meta = buildJsonObject {
-            put("pumperId", pid)
-            put("device", device)
-            put("devices", devices)
-            put("lastUploadTime", lastUpload?.toString()?.let { JsonPrimitive(it) } ?: JsonNull)
-        }
-        state = merge(state, meta)
-        return meta
-    }
+    override suspend fun fetchMetadata(): JsonObject? = lock.withLock { fetchMetadataLocked()?.let { metaJson(it) } }
 
     override suspend fun latestState(): JsonObject? {
         if (polledOnce) state?.let { return it }
@@ -119,24 +116,30 @@ class TandemSourceProvider(
     override fun cachedState(): JsonObject? = state
 
     /**
-     * One polite poll: metadata first, events only if a new upload landed.
-     * Reports the outcome to [policy]. Returns the state, or rethrows.
+     * One polite poll: the profile first, events only if an upload brought
+     * new ones (or nothing is cached yet). Reports the outcome to [policy].
+     * Returns the state, or rethrows.
      */
     suspend fun poll(): JsonObject = lock.withLock {
         val now = clock()
         policy.markPolled(now)
         try {
-            val before = state?.str("lastUploadTime")
-            val meta = fetchMetadataLocked() ?: error("no metadata")
-            val after = meta.str("lastUploadTime")
-            val uploadMoved = after != null && after != before
-            if (uploadMoved || events.isEmpty()) {
-                val from = newestEventDate() ?: today().minus(initialDays, DateTimeUnit.DAY)
-                fetchEventsSince(from)
+            val meta = fetchMetadataLocked() ?: throw TandemApiException(200, "Tandem profile lists no pump with an upload")
+            val maxEvent = meta.maxDateWithEvents
+            val isNew = maxEvent != null && maxEvent != lastSeenMax
+            // Also fetch while nothing is cached: if the pull at connect failed,
+            // waiting for the next upload could leave the screen empty for an hour.
+            val needsFetch = maxEvent != null && (maxEvent != lastMaxEvent || rawCache.isEmpty())
+            if (needsFetch) {
+                fetchEvents(now, forceFull = false)
+                // Marked fetched only once applied, so a failed pull retries on the next poll.
+                lastMaxEvent = maxEvent
             }
-            val s = rebuildState(now)
+            if (isNew) lastSeenMax = maxEvent
+            val s = rebuildState(now, meta)
             polledOnce = true
-            policy.onSuccess(now, after?.let { Instant.parse(it) })
+            // An upload with no new events leaves the schedule alone.
+            policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null)
             cache?.save(s)
             s
         } catch (e: Exception) {
@@ -149,26 +152,29 @@ class TandemSourceProvider(
 
     /** Full reading of [state]: status plus IOB, last bolus, carbs and the pump's own CGM trace. */
     fun interpretation(state: JsonObject): PumpInterpretation {
-        val lastUpload = state.str("lastUploadTime")?.let { runCatching { Instant.parse(it) }.getOrNull() }
-        val base = PumpStatus(lastUploadTime = lastUpload)
-        val evs = state["events"]?.jsonArray?.mapNotNull { e ->
-            runCatching { RawEvent.fromHex(e.jsonObject["hex"]!!.jsonPrimitive.content) }.getOrNull()
-        } ?: events
-        return interpreter.interpret(evs, zone, base, clock())
+        val now = clock()
+        val minDate = windowStart(now)
+        val events = (state["events"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(PumpLogEvent::normalize) }
+            ?.filter { e -> (e.pumpTime?.date?.let { it >= minDate } ?: false) || e.code in PumpLogEvent.CGM_SESSION_CODES }
+            ?: emptyList()
+        return interpreter.interpret(events, metaOf(state["meta"] as? JsonObject), zone, now)
     }
 
+    /** Full refetch of the event window. [days] is kept for the interface; the window is fixed. */
     override suspend fun sync(days: Int): SyncResult = lock.withLock {
         val now = clock()
         policy.markPolled(now)
         try {
-            fetchMetadataLocked()
-            events = emptyList()
-            fetchEventsSince(today().minus(days.coerceAtLeast(1) - 1, DateTimeUnit.DAY))
-            val s = rebuildState(now)
+            val meta = fetchMetadataLocked() ?: throw TandemApiException(200, "Tandem profile lists no pump with an upload")
+            fetchEvents(now, forceFull = true)
+            lastMaxEvent = meta.maxDateWithEvents
+            lastSeenMax = meta.maxDateWithEvents
+            val s = rebuildState(now, meta)
             polledOnce = true
-            policy.onSuccess(now, s.str("lastUploadTime")?.let { Instant.parse(it) })
+            policy.onSuccess(now, meta.lastUploadedAt)
             cache?.save(s)
-            SyncResult(eventCount = events.size, state = s)
+            SyncResult(eventCount = rawCache.size, state = s)
         } catch (e: Exception) {
             policy.onFailure(now, classify(e), (e as? TandemApiException)?.retryAfter)
             throw e
@@ -180,9 +186,10 @@ class TandemSourceProvider(
     override fun patternSummary(): JsonObject = buildJsonObject {
         put("provider", id)
         put("policy", policy.summary())
-        put("eventsHeld", events.size)
+        put("eventsHeld", rawCache.size)
         deviceId?.let { put("deviceId", it) }
-        state?.str("lastUploadTime")?.let { put("lastUploadTime", it) }
+        lastFullFetch?.let { put("lastFullFetch", it.toString()) }
+        (state?.get("meta") as? JsonObject)?.let { put("meta", it) }
     }
 
     override fun close() {}
@@ -190,48 +197,146 @@ class TandemSourceProvider(
     /** Foreground hook: closes an open circuit so the next poll may run. */
     fun resume() = policy.resume()
 
-    // --- internals ---------------------------------------------------------
+    // --- profile -------------------------------------------------------------
 
-    private suspend fun fetchEventsSince(from: LocalDate) {
-        val pid = pumperId ?: return
-        val dev = deviceId ?: return
-        val fetched = client.pumpEvents(pid, dev, from, today())
-        mergeEvents(fetched)
+    private var device: JsonObject? = null
+
+    /**
+     * Device discovery via the bff pumper profile. Picks the pump with the
+     * newest upload, re-evaluated on every call so a replacement pump takes
+     * over automatically. Returns null when no pump has uploaded.
+     */
+    private suspend fun fetchMetadataLocked(): PumpMeta? {
+        val pid = pumperId ?: client.auth.identity()?.pumperId?.also { pumperId = it }
+            ?: throw AuthRequiredException("No Tandem identity; sign in first")
+        val profile = client.pumperProfile(pid)
+        val pumps = (profile["pumps"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val best = pumps
+            .filter { it.str("lastUploadDate") != null }
+            .maxByOrNull { parseTandemTime(it.str("lastUploadDate"), zone) ?: Instant.DISTANT_PAST }
+            ?: return null
+        deviceId = best.str("assignmentId")
+        device = JsonObject(best.filterKeys { it != "settings" })
+        // Reminders live under each pump's settings; the profile root has none, so the pump comes first.
+        val reminders = best.obj("settings")?.obj("details")?.obj("reminders")
+            ?: profile.obj("settings")?.obj("details")?.obj("reminders")
+        return PumpMeta(
+            lastUploadedAt = parseTandemTime(best.str("lastUploadDate"), zone),
+            maxDateWithEvents = best.str("maxDateOfEvents"),
+            highThreshold = profile.int("highGlucoseThreshold"),
+            lowThreshold = profile.int("lowGlucoseThreshold"),
+            siteChangeDays = reminders?.int("siteChangeDays"),
+        )
     }
 
-    private fun mergeEvents(fresh: List<RawEvent>) {
-        if (fresh.isEmpty()) return
-        val bySeq = LinkedHashMap<Long, RawEvent>(events.size + fresh.size)
-        events.forEach { bySeq[it.seqNum] = it }
-        fresh.forEach { bySeq[it.seqNum] = it }
-        val cutoff = clock() - retention
-        events = bySeq.values
-            .filter { it.timestamp(zone) >= cutoff }
-            .sortedBy { it.seqNum }
+    // --- events --------------------------------------------------------------
+
+    private enum class PullResult { New, None, Clock }
+
+    /**
+     * Brings the cache up to date. The first call, and any after 24 hours, a
+     * pump change or a pump clock change, pulls the full window (the state
+     * window or the CGM-session lookback, whichever is older). Other calls
+     * pull from [INCREMENTAL_OVERLAP] before the newest cached event.
+     */
+    private suspend fun fetchEvents(now: Instant, forceFull: Boolean) {
+        val pid = pumperId ?: throw AuthRequiredException("No Tandem identity; sign in first")
+        val dev = deviceId ?: throw TandemApiException(200, "No Tandem pump to read events from")
+        val minDate = windowStart(now)
+        val maxDate = (now + 1.days).toLocalDateTime(TimeZone.UTC).date
+        val floor = cacheFloor
+        val lastFull = lastFullFetch
+        var needsFull = forceFull ||
+            rawCache.isEmpty() ||
+            cacheDevice != dev ||
+            floor == null || minDate < floor ||
+            lastFull == null || now - lastFull > FULL_REFRESH
+        if (!needsFull) {
+            when (pullIncremental(pid, dev, maxDate)) {
+                // Events logged on the new clock can fall before the incremental window's start.
+                PullResult.Clock -> needsFull = true
+                // Nothing past the cached sequence and the cache is not fresh
+                // (an upload rewritten): resync rather than miss it.
+                PullResult.None -> if (lastFull == null || now - lastFull > MIN_FULL_PULL_GAP) needsFull = true
+                PullResult.New -> Unit
+            }
+        }
+        if (needsFull) pullFull(pid, dev, minDate, maxDate, now)
     }
 
-    private fun newestEventDate(): LocalDate? =
-        events.lastOrNull()?.localTime?.date
+    private suspend fun pullFull(pid: String, dev: String, minDate: LocalDate, maxDate: LocalDate, now: Instant) {
+        val cgmMin = (now - CGM_SESSION_LOOKBACK).toLocalDateTime(TimeZone.UTC).date
+        val fetchMin = minOf(minDate, cgmMin)
+        val all = client.pumpLogs(dev, pid, "${fetchMin}T00:00:00Z", "${maxDate}T23:59:59Z")
+        val fresh = LinkedHashMap<String, JsonObject>()
+        var maxSeq = -1L
+        for (e in all) {
+            PumpLogEvent.seqOf(e)?.let { if (it > maxSeq) maxSeq = it }
+            val code = PumpLogEvent.codeOf(e)
+            if (!PumpLogEvent.isKept(code)) continue
+            // Keep the state window; older days only for CGM sessions.
+            val day = PumpLogEvent.pumpTimeOf(e)?.date
+            if ((day != null && day >= minDate) || code in PumpLogEvent.CGM_SESSION_CODES) fresh[keyOf(e)] = e
+        }
+        rawCache = fresh
+        cacheFloor = minDate
+        cacheDevice = dev
+        cacheMaxSeq = maxSeq
+        lastFullFetch = now
+    }
 
-    private fun today(): LocalDate = clock().toLocalDateTime(zone).date
+    private suspend fun pullIncremental(pid: String, dev: String, maxDate: LocalDate): PullResult {
+        // Newest by sequence, not by time: after a backward pump clock change the newest event carries the new clock.
+        val newest = rawCache.values.maxByOrNull { PumpLogEvent.seqOf(it) ?: -1L } ?: return PullResult.None
+        val newestAt = PumpLogEvent.pumpTimeOf(newest) ?: return PullResult.None
+        // The endpoint compares bounds against naive pump-local times, so the
+        // pump-local value goes in as-is (Z kept for the validator).
+        val start = isoSeconds(newestAt.shift(-INCREMENTAL_OVERLAP)) + "Z"
+        val all = client.pumpLogs(dev, pid, start, "${maxDate}T23:59:59Z")
+        val prevMax = cacheMaxSeq
+        val refOffset = PumpLogEvent.clockOffsetOf(newest)
+        var clockMoved = false
+        for (e in all) {
+            val seq = PumpLogEvent.seqOf(e)
+            val code = PumpLogEvent.codeOf(e)
+            if (seq != null && seq > prevMax) {
+                cacheMaxSeq = maxOf(cacheMaxSeq, seq)
+                val offset = PumpLogEvent.clockOffsetOf(e)
+                val jumped = refOffset != null && offset != null && (offset - refOffset).absoluteValue > CLOCK_JUMP
+                if (code in PumpLogEvent.CLOCK_CHANGE_CODES || jumped) clockMoved = true
+            }
+            if (!PumpLogEvent.isKept(code)) continue
+            rawCache[keyOf(e)] = e
+        }
+        return when {
+            clockMoved -> PullResult.Clock
+            cacheMaxSeq > prevMax -> PullResult.New
+            else -> PullResult.None
+        }
+    }
 
-    private fun rebuildState(now: Instant): JsonObject {
+    private fun windowStart(now: Instant): LocalDate = (now - stateDays.days).toLocalDateTime(TimeZone.UTC).date
+
+    // --- state ---------------------------------------------------------------
+
+    private fun rebuildState(now: Instant, meta: PumpMeta): JsonObject {
+        val sorted = rawCache.values.sortedBy { PumpLogEvent.seqOf(it) ?: 0L }
         val s = buildJsonObject {
-            state?.forEach { (k, v) -> if (k != "events" && k != "fetchedAt") put(k, v) }
+            pumperId?.let { put("pumperId", it) }
+            deviceId?.let { put("deviceId", it) }
+            device?.let { put("device", it) }
+            put("meta", metaJson(meta))
+            put("lastUploadTime", meta.lastUploadedAt?.toString()?.let { JsonPrimitive(it) } ?: JsonNull)
             put("fetchedAt", now.toString())
             put("zone", zone.id)
-            put("eventCount", events.size)
-            put("newestSeqNum", events.lastOrNull()?.seqNum ?: 0L)
-            put("events", buildJsonArray {
-                events.forEach { e ->
-                    add(buildJsonObject {
-                        put("id", e.id)
-                        put("seq", e.seqNum)
-                        put("t", e.localTime.toString())
-                        put("hex", e.hex)
-                    })
-                }
-            })
+            put("eventCount", sorted.size)
+            put("cacheMaxSeq", cacheMaxSeq)
+            cacheFloor?.let { put("cacheFloor", it.toString()) }
+            cacheDevice?.let { put("cacheDevice", it) }
+            lastFullFetch?.let { put("lastFullFetch", it.toString()) }
+            lastSeenMax?.let { put("lastSeenMax", it) }
+            lastMaxEvent?.let { put("lastMaxEvent", it) }
+            put("events", JsonArray(sorted))
         }
         state = s
         return s
@@ -241,16 +346,19 @@ class TandemSourceProvider(
         state = saved
         polledOnce = saved["events"] != null
         pumperId = pumperId ?: saved.str("pumperId")
-        deviceId = saved["device"]?.let { runCatching { it.jsonObject.str("tconnectDeviceId") }.getOrNull() }
+        deviceId = saved.str("deviceId")
+        device = saved.obj("device")
         saved.str("zone")?.let { z -> runCatching { TimeZone.of(z) }.getOrNull()?.let { zone = it } }
-        events = saved["events"]?.jsonArray?.mapNotNull { e ->
-            runCatching { RawEvent.fromHex(e.jsonObject["hex"]!!.jsonPrimitive.content) }.getOrNull()
-        }?.sortedBy { it.seqNum } ?: emptyList()
+        cacheMaxSeq = (saved["cacheMaxSeq"] as? JsonPrimitive)?.longOrNull ?: -1L
+        cacheFloor = saved.str("cacheFloor")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        cacheDevice = saved.str("cacheDevice")
+        lastFullFetch = saved.str("lastFullFetch")?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        lastSeenMax = saved.str("lastSeenMax")
+        lastMaxEvent = saved.str("lastMaxEvent")
+        rawCache = LinkedHashMap<String, JsonObject>().also { m ->
+            (saved["events"] as? JsonArray)?.forEach { el -> (el as? JsonObject)?.let { m[keyOf(it)] = it } }
+        }
     }
-
-    private fun pickDevice(devices: JsonArray): JsonObject? =
-        devices.mapNotNull { it as? JsonObject }
-            .maxByOrNull { parseTandemTime(it.str("lastUpload"), zone) ?: Instant.DISTANT_PAST }
 
     private fun classify(e: Exception): FailureKind = when (e) {
         is AuthRequiredException -> FailureKind.Auth
@@ -258,7 +366,6 @@ class TandemSourceProvider(
             e.status == 401 || e.status == 403 -> FailureKind.Auth
             e.status == 429 -> FailureKind.RateLimited
             e.status == 503 && e.retryAfter != null -> FailureKind.RateLimited
-            e.status >= 500 -> FailureKind.Server
             else -> FailureKind.Server
         }
         else -> FailureKind.Network
@@ -298,12 +405,53 @@ class TandemSourceProvider(
     companion object {
         val IDLE_CHECK: Duration = 5.minutes
 
+        /** CGM sessions run about 10 days plus grace, longer than the state window. */
+        val CGM_SESSION_LOOKBACK: Duration = 12.days
+
+        /** Incremental pulls start this far before the newest cached event (late and boundary events). */
+        val INCREMENTAL_OVERLAP: Duration = 2.hours
+
+        /** A full pull still runs this often as a safety net. */
+        val FULL_REFRESH: Duration = 24.hours
+
+        /** An incremental pull that finds nothing new escalates to a full pull only when the cache is older than this. */
+        val MIN_FULL_PULL_GAP: Duration = 10.minutes
+
+        /** A pump-clock offset from UTC that moves more than this means the clock was changed; drift is minutes. */
+        val CLOCK_JUMP: Duration = 30.minutes
+
         private fun JsonObject.str(key: String): String? =
             this[key]?.let { v -> if (v is JsonPrimitive && v !is JsonNull) v.content else null }
 
-        private fun merge(base: JsonObject?, over: JsonObject): JsonObject = buildJsonObject {
-            base?.forEach { (k, v) -> put(k, v) }
-            over.forEach { (k, v) -> put(k, v) }
+        private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+
+        private fun JsonObject.int(key: String): Int? =
+            (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.doubleOrNull?.roundToInt()
+
+        private fun keyOf(e: JsonObject): String =
+            PumpLogEvent.seqOf(e)?.let { "s$it" } ?: "c${PumpLogEvent.codeOf(e)}@${PumpLogEvent.pumpTimeTextOf(e)}"
+
+        private fun isoSeconds(t: LocalDateTime): String {
+            fun p(n: Int, w: Int = 2) = n.toString().padStart(w, '0')
+            return "${p(t.year, 4)}-${p(t.month.ordinal + 1)}-${p(t.day)}T${p(t.hour)}:${p(t.minute)}:${p(t.second)}"
+        }
+
+        internal fun metaJson(m: PumpMeta): JsonObject = buildJsonObject {
+            put("lastUploadedAt", m.lastUploadedAt?.toString()?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("maxDateWithEvents", m.maxDateWithEvents?.let { JsonPrimitive(it) } ?: JsonNull)
+            m.highThreshold?.let { put("highThreshold", it) }
+            m.lowThreshold?.let { put("lowThreshold", it) }
+            m.siteChangeDays?.let { put("siteChangeDays", it) }
+        }
+
+        internal fun metaOf(o: JsonObject?): PumpMeta? = o?.let {
+            PumpMeta(
+                lastUploadedAt = it.str("lastUploadedAt")?.let { t -> runCatching { Instant.parse(t) }.getOrNull() },
+                maxDateWithEvents = it.str("maxDateWithEvents"),
+                highThreshold = it.int("highThreshold"),
+                lowThreshold = it.int("lowThreshold"),
+                siteChangeDays = it.int("siteChangeDays"),
+            )
         }
 
         /**

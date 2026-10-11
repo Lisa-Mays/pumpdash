@@ -3,243 +3,404 @@ package com.pumpdash.core
 import com.pumpdash.core.model.BolusType
 import com.pumpdash.core.model.ChartEventType
 import com.pumpdash.core.model.ControlIqState
-import com.pumpdash.core.model.PumpStatus
-import com.pumpdash.core.model.TrendDirection
+import com.pumpdash.core.model.GlucoseSource
 import com.pumpdash.core.model.UserMode
-import com.pumpdash.core.tandem.PumpEvent
-import com.pumpdash.core.tandem.RawEvent
+import com.pumpdash.core.tandem.PumpEstimator
+import com.pumpdash.core.tandem.PumpExtract
+import com.pumpdash.core.tandem.PumpLogEvent
+import com.pumpdash.core.tandem.PumpMeta
+import com.pumpdash.core.tandem.RecentBolus
+import com.pumpdash.core.tandem.TandemExtractor
 import com.pumpdash.core.tandem.TandemInterpreter
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
+/** pump-logs extraction and the between-upload estimate. Ported from test_extract.py and test_estimator.py. */
 class PumpInterpreterTest {
 
-    private val zone = TimeZone.of("America/Chicago")
-    private var seq = 1000L
+    private val zone = TimeZone.of("America/New_York")
 
-    // --- byte builders -------------------------------------------------------------
+    /** 2026-10-03 12:00 pump-local (New York) = 16:00Z. */
+    private val nowLocal = LocalDateTime(2026, 10, 3, 12, 0, 0)
+    private val now: Instant = nowLocal.toInstant(zone)
 
-    private class Payload {
-        val b = ByteArray(16)
-        fun u8(off: Int, v: Int) = apply { b[off] = v.toByte() }
-        fun u16(off: Int, v: Int) = apply { b[off] = (v shr 8).toByte(); b[off + 1] = v.toByte() }
-        fun u32(off: Int, v: Long) = apply { for (i in 0 until 4) b[off + i] = (v shr (8 * (3 - i))).toByte() }
-        fun f32(off: Int, v: Float) = apply { u32(off, v.toRawBits().toLong() and 0xffffffffL) }
+    private fun local(d: Duration): LocalDateTime = (nowLocal.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+
+    private fun iso(t: LocalDateTime): String {
+        fun p(n: Int, w: Int = 2) = n.toString().padStart(w, '0')
+        return "${p(t.year, 4)}-${p(t.month.ordinal + 1)}-${p(t.day)}T${p(t.hour)}:${p(t.minute)}:${p(t.second)}"
     }
 
-    /** Event with header for [id] at pump wall-clock [local] and the given payload. */
-    private fun ev(id: Int, local: LocalDateTime, payload: Payload.() -> Unit = {}): RawEvent {
-        val pumpSeconds = (local.toInstant(TimeZone.UTC) - RawEvent.TANDEM_EPOCH).inWholeSeconds
-        val h = ByteArray(10)
-        h[0] = (0x10 or (id shr 8)).toByte(); h[1] = id.toByte()
-        for (i in 0 until 4) h[2 + i] = (pumpSeconds shr (8 * (3 - i))).toByte()
-        val s = seq++
-        for (i in 0 until 4) h[6 + i] = (s shr (8 * (3 - i))).toByte()
-        return RawEvent.parse(h + Payload().apply(payload).b)
+    /** One raw pump-logs event; [utc] adds estimatedDateTime. */
+    private fun raw(code: Int, at: LocalDateTime, seq: Long, utc: String? = null, vararg props: Pair<String, Any>): JsonObject = buildJsonObject {
+        put("eventCode", code)
+        put("pumpDateTime", iso(at))
+        utc?.let { put("estimatedDateTime", it) }
+        put("sequenceNumber", seq)
+        put("eventProperties", buildJsonObject {
+            props.forEach { (k, v) ->
+                when (v) {
+                    is Int -> put(k, v)
+                    is Long -> put(k, v)
+                    is Double -> put(k, v)
+                    is Boolean -> put(k, v)
+                    else -> put(k, JsonPrimitive(v.toString()))
+                }
+            }
+        })
     }
 
-    private fun at(h: Int, m: Int) = LocalDateTime(2026, 8, 17, h, m)
-    private fun instant(h: Int, m: Int): Instant = at(h, m).toInstant(zone)
+    private fun extract(vararg events: JsonObject, at: Instant = now): PumpExtract =
+        TandemExtractor.extract(events.mapNotNull { PumpLogEvent.normalize(it) }, PumpMeta(lastUploadedAt = at), zone, at)
 
-    private fun basalChange(t: LocalDateTime, rate: Float) = ev(3, t) { f32(0, rate); f32(4, rate); f32(8, 3f); u8(13, 1) }
-    private fun bolusRequest1(t: LocalDateTime, id: Int, carbs: Int, type: Int = 1) = ev(64, t) { u8(0, 1); u8(1, type); u16(2, id); u16(4, 120); u16(6, carbs); f32(8, 0.5f) }
-    private fun bolusRequest2(t: LocalDateTime, id: Int, override: Boolean = false) = ev(65, t) { u16(2, id); u8(1, 0); u8(15, if (override) 1 else 0) }
-    private fun bolusCompleted(t: LocalDateTime, id: Int, delivered: Float, iob: Float, status: Int = 3) =
-        ev(20, t) { u16(0, id); u16(2, status); f32(4, iob); f32(8, delivered); f32(12, delivered) }
-    private fun dailyBasal(t: LocalDateTime, iob: Float, batteryFraction: Double) = ev(81, t) {
-        f32(0, 20f); f32(4, 0.8f); f32(8, iob)
-        // batteryChargePercent = (256*(msb-14)+lsb)/(3*256)
-        val raw = (batteryFraction * 3 * 256).toInt()
-        u8(12, 14 + raw / 256); u8(13, raw % 256)
-    }
-    private fun cgm(t: LocalDateTime, value: Int, rate: Int, valid: Boolean = true) = ev(399, t) {
-        u8(0, rate); u8(1, 0); u16(4, value)
-        u32(8, (t.toInstant(TimeZone.UTC) - RawEvent.TANDEM_EPOCH).inWholeSeconds)
-        u16(14, if (valid) (1 shl 6) or (1 shl 5) else 0)
+    private fun estimate(x: PumpExtract, at: Instant = now) = PumpEstimator.estimate(x, zone, at)
+
+    private fun near(expected: Double, actual: Double?, tol: Double = 0.01) {
+        assertNotNull(actual)
+        assertTrue(abs(expected - actual) <= tol, "expected $expected, got $actual")
     }
 
-    private fun interpret(events: List<RawEvent>, now: Instant) =
-        TandemInterpreter().interpret(events, zone, PumpStatus(lastUploadTime = now), now)
-
-    // --- decoding ------------------------------------------------------------------
+    // --- normalize -----------------------------------------------------------
 
     @Test
-    fun decodesBasalRateChange() {
-        val e = PumpEvent.decode(basalChange(at(8, 0), 0.75f))
-        assertIs<PumpEvent.BasalRateChange>(e)
-        assertEquals(0.75, e.commandedRate, 1e-6)
-        assertEquals(1, e.changeType)
+    fun unknownCodesAreDropped() {
+        assertNull(PumpLogEvent.normalize(raw(219, nowLocal, 1, null, "currentScannerState" to 1)))
     }
 
     @Test
-    fun decodesBatteryFromDailyBasal() {
-        val e = PumpEvent.decode(dailyBasal(at(0, 0), iob = 1.2f, batteryFraction = 0.62))
-        assertIs<PumpEvent.DailyBasal>(e)
-        assertEquals(62, e.batteryPercent)
-        assertEquals(1.2, e.iob, 1e-6)
+    fun utcTimeWithoutAnOffsetIsDropped() {
+        // Read as phone-local, a bare time would shift every pump time by hours.
+        for ((value, kept) in listOf("2026-10-04T16:00:00Z" to true, "2026-10-04T16:00:00+00:00" to true, "2026-10-04T16:00:00" to false, "garbage" to false)) {
+            val e = PumpLogEvent.normalize(raw(81, nowLocal, 1, value, "iob" to 1.0))!!
+            assertEquals(kept, e.utc != null, value)
+        }
     }
 
-    @Test
-    fun unknownEventDecodesToNull() {
-        assertNull(PumpEvent.decode(ev(999, at(0, 0))))
-    }
-
-    // --- interpretation ------------------------------------------------------------
+    // --- extraction ----------------------------------------------------------
 
     @Test
-    fun bolusWithCarbsBecomesFoodMarkerAndLastBolus() {
-        val events = listOf(
-            bolusRequest1(at(7, 58), id = 7, carbs = 45),
-            bolusRequest2(at(7, 58), id = 7),
-            bolusCompleted(at(8, 0), id = 7, delivered = 4.5f, iob = 4.5f),
+    fun insulinRemainingCountsFromTheNewestFill() {
+        val t = LocalDateTime(2026, 10, 1, 8, 0, 0)
+        fun at(d: Duration) = (t.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+        val s = extract(
+            raw(33, at(-(3.days)), 1, null, "insulinVolume" to 150),
+            raw(33, t, 2, null, "insulinVolume" to 200),
+            raw(61, at(5.minutes), 3, null, "primeSize" to 0.3),
+            raw(81, at(1.hours), 4, null, "dailyTotalBasal" to 1.0, "iob" to 0.5),
+            raw(20, at(2.hours), 5, null, "bolusId" to 1, "insulinDelivered" to 3.0, "completionStatus" to 3),
+            raw(81, at(3.hours), 6, null, "dailyTotalBasal" to 2.0, "iob" to 1.0),
         )
-        val r = interpret(events, instant(8, 0))
-        val bolus = assertNotNull(r.lastBolus)
-        assertEquals(BolusType.Standard, bolus.type)
-        assertEquals(4.5, bolus.units, 1e-6)
-        assertEquals(45, bolus.carbs)
-        assertEquals(instant(8, 0), bolus.timestamp)
-        assertEquals(45, r.dailyCarbs)
-        assertEquals(ChartEventType.Food, r.status.chartEvents.single().type)
-        assertEquals(4.5, r.iob!!, 1e-6)
+        assertEquals(200 - 0.3 - 3.0 - 2.0, s.insulinRemaining!!, 0.05)
+        assertEquals(1.0, s.iob)
+        assertEquals(at(3.hours), s.lastEventLocal)
     }
 
     @Test
-    fun automaticCorrectionIsLabelledAsSuch() {
-        val events = listOf(
-            bolusRequest1(at(9, 0), id = 8, carbs = 0, type = 2),
-            bolusCompleted(at(9, 1), id = 8, delivered = 0.6f, iob = 2.0f),
+    fun carbsBucketedByDayFromWizardMessages() {
+        val today = LocalDateTime(2026, 10, 3, 9, 0, 0)
+        fun at(d: Duration) = (today.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+        val s = extract(
+            raw(64, at(-(1.days)), 1, null, "carbAmount" to 30, "bolusId" to 1),
+            raw(64, today, 2, null, "carbAmount" to 45, "bolusId" to 2),
+            raw(64, at(1.hours), 3, null, "carbAmount" to 10, "bolusId" to 3),
         )
-        val r = interpret(events, instant(9, 1))
-        assertEquals(BolusType.Automatic, r.lastBolus!!.type)
-        assertNull(r.lastBolus!!.carbs)
-        assertEquals(ChartEventType.AutoCorrection, r.status.chartEvents.single().type)
-        assertNull(r.dailyCarbs)
+        assertEquals(mapOf(LocalDate(2026, 10, 2) to 30, LocalDate(2026, 10, 3) to 55), s.carbsByDay)
+        assertEquals(55, estimate(s).dailyCarbs)
     }
 
     @Test
-    fun overrideBolusIsLabelled() {
-        val events = listOf(
-            bolusRequest1(at(9, 0), id = 9, carbs = 30),
-            bolusRequest2(at(9, 0), id = 9, override = true),
-            bolusCompleted(at(9, 1), id = 9, delivered = 3.0f, iob = 3.0f),
+    fun carbsEnteredEventsWinOverWizard() {
+        val s = extract(raw(64, local(-(3.hours)), 1, null, "carbAmount" to 45, "bolusId" to 1), raw(48, local(-(3.hours)), 2, null, "carbs" to 40))
+        assertEquals(40, estimate(s).dailyCarbs)
+    }
+
+    @Test
+    fun missingSequenceNumberDoesNotCrash() {
+        val e = buildJsonObject {
+            put("eventCode", 81); put("pumpDateTime", iso(nowLocal))
+            put("eventProperties", buildJsonObject { put("iob", 1.0) })
+        }
+        extract(e, raw(81, nowLocal, 5, null, "iob" to 2.0))
+    }
+
+    @Test
+    fun sensorSessionStartClearedByLaterStop() {
+        val started = extract(raw(394, local(-(2.days)), 1, null, "cgmTimestamp" to 1))
+        assertEquals(local(-(2.days)).toInstant(zone), started.cgmSessionStart)
+        val stopped = extract(raw(394, local(-(2.days)), 1), raw(447, local(-(1.days)), 2))
+        assertNull(stopped.cgmSessionStart)
+    }
+
+    @Test
+    fun batteryPrefersPumpDisplayedPercent() {
+        val s = extract(raw(81, nowLocal, 1, null, "liPoMV" to 3700, "iob" to 0), raw(271, local(1.minutes), 2, null, "ibc" to 64))
+        assertEquals(64, s.batteryPercent)
+        assertEquals(20, PumpLogEvent.batteryPercentLookup(3700.0))
+    }
+
+    @Test
+    fun chargeStoppedIsTheChargeTime() {
+        val s = extract(raw(35, local(-(2.hours)), 1, "2026-10-03T14:00:00Z", "ibc" to 100))
+        assertEquals(Instant.parse("2026-10-03T14:00:00Z"), s.lastChargeTime)
+    }
+
+    @Test
+    fun bolusesAreClassifiedByTheirWizardRequest() {
+        val s = extract(
+            raw(64, local(-(60.minutes)), 1, null, "bolusId" to 1, "carbAmount" to 30),
+            raw(20, local(-(59.minutes)), 2, null, "bolusId" to 1, "insulinDelivered" to 3.0, "completionStatus" to 3),
+            raw(64, local(-(40.minutes)), 3, null, "bolusId" to 2, "carbAmount" to 0),
+            raw(20, local(-(39.minutes)), 4, null, "bolusId" to 2, "insulinDelivered" to 1.0, "completionStatus" to 3),
+            raw(20, local(-(20.minutes)), 5, null, "bolusId" to 3, "insulinDelivered" to 0.4, "completionStatus" to 3),
+            raw(11, local(-(10.minutes)), 6),
+            raw(61, local(-(5.minutes)), 7, null, "primeSize" to 0.3),
         )
-        assertEquals(BolusType.Override, interpret(events, instant(9, 1)).lastBolus!!.type)
-    }
-
-    @Test
-    fun abortedBolusWithNothingDeliveredIsIgnored() {
-        val events = listOf(bolusCompleted(at(9, 1), id = 9, delivered = 0f, iob = 1.0f, status = 0))
-        val r = interpret(events, instant(9, 1))
-        assertNull(r.lastBolus)
-        assertTrue(r.status.chartEvents.isEmpty())
-    }
-
-    @Test
-    fun iobDecaysLinearlyBetweenUploads() {
-        val events = listOf(bolusCompleted(at(8, 0), id = 1, delivered = 2f, iob = 5.0f))
-        assertEquals(5.0, interpret(events, instant(8, 0)).iob!!, 1e-6)
-        assertEquals(2.5, interpret(events, instant(8, 0) + 2.5.hours).iob!!, 1e-6)
-        assertEquals(0.0, interpret(events, instant(8, 0) + 6.hours).iob!!, 1e-6)
-    }
-
-    @Test
-    fun suspendZeroesBasalAndMarksControlIq() {
-        val events = listOf(
-            basalChange(at(7, 0), 1.0f),
-            ev(230, at(7, 1)) { u8(3, 3); u8(1, 0); u8(7, 1) },
-            ev(11, at(8, 0)) { u8(5, 6); u16(6, 150) },
+        assertEquals(
+            listOf(ChartEventType.Food, ChartEventType.Correction, ChartEventType.AutoCorrection, ChartEventType.Suspend, ChartEventType.SiteChange),
+            s.chartEvents.map { it.type },
         )
-        val r = interpret(events, instant(8, 30))
-        assertEquals(0.0, r.status.currentBasalRate)
-        assertEquals(ControlIqState.Suspended, r.status.controlIq)
-        assertEquals(listOf(1.0, 0.0), r.status.basalSeries.map { it.rate })
-        assertEquals(ChartEventType.Suspend, r.status.chartEvents.single().type)
-        assertEquals(150.0, r.status.insulinRemaining!!, 1e-6)
-
-        val resumed = events + ev(12, at(9, 0)) { u16(6, 150) }
-        val r2 = interpret(resumed, instant(9, 0))
-        assertEquals(1.0, r2.status.currentBasalRate)
-        assertEquals(ControlIqState.On, r2.status.controlIq)
+        assertEquals(30, s.chartEvents[0].carbs)
+        assertEquals(BolusType.Automatic, s.lastBolus?.type)
     }
 
     @Test
-    fun insulinRemainingFallsWithBasalAndBoluses() {
-        val events = listOf(
-            ev(33, at(6, 0)) { u32(0, 200); f32(4, 200f) },   // cartridge filled 200u
-            basalChange(at(6, 0), 1.0f),                      // 1 u/h
-            bolusCompleted(at(8, 0), id = 3, delivered = 5f, iob = 5f),
-            basalChange(at(9, 0), 2.0f),                      // 2 u/h from 09:00
+    fun comboBolusIsShownAsOne() {
+        val s = extract(
+            raw(64, local(-(30.minutes)), 1, null, "bolusId" to 4, "carbAmount" to 50),
+            raw(20, local(-(30.minutes)), 2, null, "bolusId" to 4, "insulinDelivered" to 2.0, "completionStatus" to 3),
+            raw(59, local(-(29.minutes)), 3, null, "bolusId" to 4, "bolexSize" to 1.5),
         )
-        // 06:00-09:00 at 1u/h = 3u, 09:00-10:00 at 2u/h = 2u, bolus 5u => 190
-        assertEquals(190.0, interpret(events, instant(10, 0)).status.insulinRemaining!!, 1e-6)
+        assertEquals(BolusType.Combo, s.lastBolus?.type)
+        assertEquals(3.5, s.lastBolus?.units)
+        assertEquals(50, s.lastBolus?.carbs)
+        assertEquals(1.5, s.activeExtendedBolus?.units)
     }
 
     @Test
-    fun batteryUserModeSiteChangeAndCharge() {
-        val events = listOf(
-            dailyBasal(at(0, 0), iob = 0.4f, batteryFraction = 0.80),
-            ev(229, at(22, 0)) { u8(2, 0); u8(3, 1) },
-            ev(61, at(12, 0)) { f32(0, 0.3f); u32(4, 3) },
-            ev(36, at(13, 0)),
+    fun controlIqModeBasalAndPumpCgm() {
+        val s = extract(
+            raw(229, local(-(50.minutes)), 1, null, "currentUserMode" to 1),
+            raw(230, local(-(45.minutes)), 2, null, "closedLoopPreferred" to 1, "sufficientClosedLoopParams" to 1, "pumpSuspended" to 0),
+            raw(279, local(-(40.minutes)), 3, null, "commandedRate" to 700),
+            raw(399, local(-(10.minutes)), 4, null, "currentGlucoseDisplayValue" to 140, "glucoseValueStatus" to 0),
+            raw(399, local(-(5.minutes)), 5, null, "currentGlucoseDisplayValue" to 145, "glucoseValueStatus" to 1),
         )
-        val r = interpret(events, instant(23, 0))
-        assertEquals(80, r.status.batteryPercent)
-        assertEquals(UserMode.Sleep, r.status.userMode)
-        assertEquals(instant(12, 0), r.status.lastSiteChange)
-        assertEquals(instant(13, 0), r.status.lastChargeTime)
-        assertEquals(ChartEventType.SiteChange, r.status.chartEvents.single().type)
+        assertEquals(UserMode.Sleep, s.userMode)
+        assertEquals(ControlIqState.On, s.controlIq)
+        assertEquals(0.7, s.currentBasalRate)
+        assertEquals(listOf(140), s.cgmReadings.map { it.value })
+        assertEquals(GlucoseSource.Pump, s.cgmReadings[0].source)
     }
 
     @Test
-    fun pumpCgmReadingsAreExtractedWithTrendAndInvalidOnesDropped() {
-        val events = listOf(
-            cgm(at(8, 0), 120, rate = 0),
-            cgm(at(8, 5), 126, rate = 1),
-            cgm(at(8, 10), 0, rate = 0, valid = false),
-            cgm(at(8, 15), 140, rate = -2),
-            cgm(at(8, 15), 140, rate = -2), // duplicate backfill
+    fun suspendZeroesTheCommandedRateAndResumeRestoresIt() {
+        val suspended = extract(raw(279, local(-(40.minutes)), 1, null, "commandedRate" to 700), raw(11, local(-(20.minutes)), 2))
+        assertEquals(0.0, suspended.currentBasalRate)
+        val resumed = extract(raw(279, local(-(40.minutes)), 1, null, "commandedRate" to 700), raw(11, local(-(20.minutes)), 2), raw(12, local(-(10.minutes)), 3))
+        assertEquals(0.7, resumed.currentBasalRate)
+        assertEquals(listOf(0.7, 0.0, 0.7), resumed.basalSeries.map { it.rate })
+    }
+
+    @Test
+    fun snapshotCarriesTandemsUtcTime() {
+        val s = extract(raw(81, LocalDateTime(2026, 10, 3, 11, 0, 31), 1, "2026-10-03T15:02:54Z", "iob" to 4.1, "dailyTotalBasal" to 8.0))
+        assertEquals(LocalDateTime(2026, 10, 3, 11, 0, 31), s.lastEventLocal)
+        assertEquals(Instant.parse("2026-10-03T15:02:54Z"), s.lastEventUtc)
+    }
+
+    @Test
+    fun displayedTimesUseTandemsUtcAndMathKeepsThePumpClock() {
+        // Pump clock an hour ahead of real time (a missed DST change).
+        fun ev(code: Int, d: Duration, seq: Long, vararg props: Pair<String, Any>): JsonObject {
+            val at = local(d)
+            val utc = (at.toInstant(zone) - 1.hours).toString()
+            return raw(code, at, seq, utc, *props)
+        }
+        val s = extract(
+            ev(81, -(20.minutes), 1, "iob" to 1.0, "dailyTotalBasal" to 2.0),
+            ev(399, -(15.minutes), 2, "currentGlucoseDisplayValue" to 140, "glucoseValueStatus" to 0),
+            ev(279, -(15.minutes), 3, "commandedRate" to 700),
+            ev(20, -(10.minutes), 4, "bolusId" to 1, "insulinDelivered" to 2.0, "completionStatus" to 3),
         )
-        val r = interpret(events, instant(8, 16))
-        assertEquals(listOf(120, 126, 140), r.pumpCgm.map { it.value })
-        assertEquals(instant(8, 5), r.pumpCgm[1].timestamp)
-        assertEquals(TrendDirection.FortyFiveUp, r.pumpCgm[1].sourceTrend)
-        assertEquals(TrendDirection.SingleDown, r.pumpCgm[2].sourceTrend)
+        val shownBolus = local(-(10.minutes)).toInstant(zone) - 1.hours
+        assertEquals(shownBolus, s.lastBolus?.timestamp)
+        assertEquals(shownBolus, s.chartEvents[0].t)
+        assertEquals(local(-(15.minutes)).toInstant(zone) - 1.hours, s.cgmReadings[0].timestamp)
+        // The estimate's inputs stay on the pump clock.
+        assertEquals(local(-(10.minutes)), s.recentBoluses[0].at)
+        assertEquals(local(-(20.minutes)), s.lastEventLocal)
     }
 
     @Test
-    fun cgmSessionStartAndStop() {
-        val start = listOf(ev(394, at(6, 0)) { u32(0, 1); u32(4, 2) })
-        assertEquals(instant(6, 0), interpret(start, instant(7, 0)).status.cgmSessionStart)
-        val stopped = start + ev(447, at(6, 30))
-        assertNull(interpret(stopped, instant(7, 0)).status.cgmSessionStart)
+    fun bolusLoggedAfterSnapshotIsAdded() {
+        val s = extract(
+            raw(81, local(-(8.minutes)), 1, null, "iob" to 0.5, "dailyTotalBasal" to 1.0),
+            raw(20, local(-(3.minutes)), 2, null, "bolusId" to 1, "insulinDelivered" to 4.0, "completionStatus" to 3),
+        )
+        assertEquals(listOf(true), s.recentBoluses.map { it.afterSnapshot })
+        assertTrue(estimate(s).iob!! > 4.0)
     }
 
     @Test
-    fun extendedBolusStaysActiveUntilCompleted() {
-        val activated = listOf(ev(59, at(8, 0)) { u16(2, 12); f32(4, 1f); f32(8, 3f) })
-        val r = interpret(activated, instant(8, 30))
-        assertEquals(12L, r.status.activeExtendedBolus!!.bolusId)
-        assertEquals(3.0, r.status.activeExtendedBolus!!.units, 1e-6)
-        val done = activated + ev(21, at(10, 0)) { u16(0, 12); u16(2, 3); f32(4, 2f); f32(8, 3f); f32(12, 3f) }
-        assertNull(interpret(done, instant(10, 1)).status.activeExtendedBolus)
+    fun extendedBolusCompletedAfterSnapshotIsNotCountedTwice() {
+        // 3 U extended over 2 h; the last 81 already holds nearly all of it.
+        val s = extract(
+            raw(81, local(-(125.minutes)), 1, null, "iob" to 0.3, "dailyTotalBasal" to 5.0, "lastBasalRate" to 0.0),
+            raw(59, local(-(122.minutes)), 2, null, "bolusId" to 9, "bolexSize" to 3.0),
+            raw(81, local(-(5.minutes)), 3, null, "iob" to 2.9, "dailyTotalBasal" to 5.5, "lastBasalRate" to 0.0),
+            raw(21, local(-(2.minutes)), 4, null, "bolusId" to 9, "insulinDelivered" to 3.0),
+        )
+        assertTrue(estimate(s).iob!! in 2.5..2.9)
     }
 
     @Test
-    fun emptyLogGivesBaseStatusOnly() {
-        val r = interpret(emptyList(), instant(8, 0))
-        assertEquals(instant(8, 0), r.status.lastUploadTime)
-        assertNull(r.iob)
-        assertNull(r.status.batteryPercent)
-        assertTrue(r.pumpCgm.isEmpty())
+    fun snapshotOrderSurvivesAPumpClockSetBack() {
+        // The clock went back an hour between the bolus and the 81 that holds it.
+        val s = extract(
+            raw(20, local(40.minutes), 1, null, "bolusId" to 1, "insulinDelivered" to 4.0, "completionStatus" to 3),
+            raw(81, local(-(5.minutes)), 2, null, "iob" to 3.9, "dailyTotalBasal" to 1.0),
+        )
+        assertTrue(estimate(s).iob!! <= 3.9)
+    }
+
+    // --- estimate ------------------------------------------------------------
+
+    private fun state(
+        iob: Double? = 0.8,
+        lastEvent: LocalDateTime? = local(-(12.minutes)),
+        lastUtc: Instant? = null,
+        boluses: List<RecentBolus> = emptyList(),
+        basal: Double? = 0.6,
+        insulin: Double? = 100.0,
+        carbs: Map<LocalDate, Int> = emptyMap(),
+    ) = PumpExtract(
+        iob = iob, lastEventLocal = lastEvent, lastEventUtc = lastUtc, recentBoluses = boluses,
+        currentBasalRate = basal, insulinRemaining = insulin, carbsByDay = carbs,
+    )
+
+    @Test
+    fun curveShape() {
+        assertEquals(1.0, PumpEstimator.percentEffectRemaining(0.0))
+        near(0.0, PumpEstimator.percentEffectRemaining(300.0), 1e-9)
+        assertEquals(0.0, PumpEstimator.percentEffectRemaining(301.0))
+        val values = (0..300 step 10).map { PumpEstimator.percentEffectRemaining(it.toDouble()) }
+        assertEquals(values.sortedDescending(), values)
+    }
+
+    @Test
+    fun bolusAfterIobSnapshotIsCounted() {
+        // The pump logs IOB about every 10 min but uploads hourly; a bolus logged
+        // after the last snapshot used to vanish from the estimate for an hour.
+        for (snapshot in listOf(0.8, 0.0)) {
+            val out = estimate(state(iob = snapshot, boluses = listOf(RecentBolus(4.0, local(-(8.minutes)), false, afterSnapshot = true))))
+            near(snapshot + 4.0 * PumpEstimator.percentEffectRemaining(8.0), out.iob)
+            assertTrue(out.iobEstimated)
+        }
+    }
+
+    @Test
+    fun bolusBeforeSnapshotNeverExceedsPumpNumber() {
+        val out = estimate(state(iob = 1.0, boluses = listOf(RecentBolus(5.0, local(-(60.minutes)), false))))
+        assertTrue(out.iob!! <= 1.0)
+    }
+
+    @Test
+    fun basalPartHeldFlatWhileRunningAndDecaysWhileSuspended() {
+        near(1.5, estimate(state(iob = 1.5)).iob)
+        assertTrue(estimate(state(iob = 1.5, basal = 0.0, lastEvent = local(-(90.minutes)))).iob!! < 1.5)
+    }
+
+    @Test
+    fun insulinRemainingUsesBasalSinceSnapshot() {
+        val out = estimate(state(lastEvent = local(-(60.minutes)), basal = 0.6))
+        assertEquals(99.4, out.insulinRemaining)
+        assertTrue(out.insulinEstimated)
+        assertEquals(60.0, out.dataAgeMinutes)
+    }
+
+    @Test
+    fun pumpClockAheadNeverAddsInsulin() {
+        val out = estimate(state(lastEvent = local(30.minutes)))
+        assertEquals(100.0, out.insulinRemaining)
+        assertEquals(0.0, out.dataAgeMinutes)
+    }
+
+    @Test
+    fun carbsTodayResetAtMidnight() {
+        assertEquals(0, estimate(state(carbs = mapOf(LocalDate(2026, 10, 2) to 120))).dailyCarbs)
+        assertEquals(45, estimate(state(carbs = mapOf(LocalDate(2026, 10, 3) to 45))).dailyCarbs)
+    }
+
+    @Test
+    fun missingSnapshotLeavesValuesUnchanged() {
+        val out = estimate(state(iob = 1.0, lastEvent = null))
+        assertEquals(1.0, out.iob)
+        assertFalse(out.iobEstimated)
+        assertNull(out.dataAgeMinutes)
+    }
+
+    @Test
+    fun utcSnapshotTimeMeasuresElapsedOnThePumpClock() {
+        // Pump clock an hour ahead of the phone (a missed DST change); the
+        // snapshot was really 30 minutes ago, which the UTC time shows.
+        val out = estimate(
+            state(
+                lastEvent = local(30.minutes),
+                lastUtc = now - 30.minutes,
+                boluses = listOf(RecentBolus(3.0, local(40.minutes), false, afterSnapshot = true)),
+            ),
+        )
+        assertEquals(30.0, out.dataAgeMinutes)
+        assertEquals(99.7, out.insulinRemaining)
+        // The bolus is 20 minutes old on the pump's clock, not "in the future".
+        near(0.8 + 3.0 * PumpEstimator.percentEffectRemaining(20.0), out.iob)
+    }
+
+    @Test
+    fun carbsDayFollowsThePumpClock() {
+        // A pump clock set days off: "today" is the pump's day, whatever the phone's zone.
+        val out = estimate(
+            state(
+                lastEvent = LocalDateTime(2026, 10, 1, 12, 0, 0),
+                lastUtc = Instant.parse("2026-10-04T03:40:00Z"),
+                carbs = mapOf(LocalDate(2026, 10, 1) to 60),
+            ),
+            at = Instant.parse("2026-10-04T03:50:00Z"),
+        )
+        assertEquals(60, out.dailyCarbs)
+    }
+
+    @Test
+    fun interpretationCarriesDataTimeAndEstimateFlags() {
+        val events = listOf(
+            raw(81, local(-(30.minutes)), 1, (local(-(30.minutes)).toInstant(zone)).toString(), "iob" to 1.2, "dailyTotalBasal" to 3.0, "lastBasalRate" to 0.8),
+            raw(33, local(-(2.days)), 0, null, "insulinVolume" to 150),
+        ).mapNotNull { PumpLogEvent.normalize(it) }
+        val i = TandemInterpreter().interpret(events, PumpMeta(lastUploadedAt = now - 20.minutes, highThreshold = 200), zone, now)
+        assertEquals(local(-(30.minutes)).toInstant(zone), i.status.dataTime)
+        assertTrue(i.status.iobEstimated)
+        assertTrue(i.status.insulinEstimated)
+        assertEquals(200, i.status.highThreshold)
+        assertEquals(now - 20.minutes, i.status.lastUploadTime)
+        assertEquals(0, i.dailyCarbs)
     }
 }

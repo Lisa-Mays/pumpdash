@@ -33,7 +33,9 @@ APK lands in `androidApp\build\outputs\apk\debug\androidApp-debug.apk`; install 
 and press Run.
 
 Secrets are AES-GCM encrypted under a non-exportable Android Keystore key
-(`shared/src/androidMain/.../AndroidActuals.kt`); backups get ciphertext only.
+(`shared/src/androidMain/.../AndroidActuals.kt`); backups get ciphertext only. That
+includes Tandem's session cookie: the sign-in WebView hands it over when the code
+arrives and is then cleared, and the shared module renews the 30-minute token from it.
 
 ## Behaviour
 

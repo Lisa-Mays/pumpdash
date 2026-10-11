@@ -17,6 +17,8 @@ import com.pumpdash.core.model.PumpStatus
 import com.pumpdash.core.provider.CgmState
 import com.pumpdash.core.tandem.PumpInterpretation
 import com.pumpdash.core.tandem.TandemRegion
+import com.pumpdash.core.tandem.TandemSession
+import com.pumpdash.core.tandem.TandemSessionStore
 import com.pumpdash.core.tandem.TandemStack
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -140,14 +142,111 @@ class DashboardTest {
         assertEquals("Sleep", d.userModeText)
         assertEquals("26m ago", d.lastUploadText)
         assertEquals("Ok", d.lastUploadLevel)
+        // No snapshot time from the pump: its data age falls back to the upload.
+        assertEquals("26m ago", d.pumpDataText)
+        assertFalse(d.pumpIsStale)
+        assertEquals("", d.zoneLabel)
+        assertEquals("+5 mg/dL", d.deltaText)
         assertEquals("2d 2h ago", d.siteAgeText)
         assertEquals(8, d.chartPoints.size)
-        assertEquals("118", d.averageText)
-        assertEquals("100", d.timeInRangeText)
+        assertTrue(d.chartPoints.all { it.segment == 0 })
+        // 24h stats need three hours of readings; eight is not enough to stand for a day.
+        assertEquals("---", d.averageText)
+        assertEquals("---", d.timeInRangeText)
         assertEquals("Connected", d.connection)
         assertEquals("Updated just now", d.updatedText)
         assertFalse(d.snapshotIsStale)
         assertTrue(d.disclaimer.contains("Not a medical device"))
+    }
+
+    @Test
+    fun statsCoverTheLast24HoursWhateverTheChartWindow() {
+        val engine = DashboardEngine()
+        val feed = readings(*IntArray(48) { if (it < 12) 250 else 120 }, base = T0 - 4.hours)
+        val now = feed.last().timestamp + 1.minutes
+        val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Connected), null, now, true, false)
+        val d = DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, false)
+        assertEquals("75", d.timeInRangeText)
+        assertEquals("153", d.averageText)
+    }
+
+    @Test
+    fun notConnectedKeepsTheLastReadingButMarksItNotLive() {
+        val engine = DashboardEngine()
+        val feed = readings(100, 104, 108, 112, 116, base = T0 - 20.minutes)
+        val now = feed.last().timestamp + 2.minutes
+        val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Error), null, now, true, false)
+        val d = DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, false, alert = "Dexcom sign-in rejected")
+        assertEquals("116", d.glucoseText)
+        assertTrue(d.readingIsStale)
+        assertEquals("2 minutes ago · not connected", d.readingAgeText)
+        assertEquals("", d.summaryText)
+        assertEquals("Dexcom sign-in rejected", d.alertText)
+    }
+
+    @Test
+    fun outOfRangeIsSaidInWords() {
+        val engine = DashboardEngine()
+        val feed = readings(260, 262, 263)
+        val now = feed.last().timestamp + 1.minutes
+        val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Connected), null, now, true, false)
+        assertEquals("URGENT HIGH", DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, false).zoneLabel)
+    }
+
+    @Test
+    fun chartBreaksTheLineAcrossAGapAndBoundsBasalToThePumpsLastReport() {
+        val engine = DashboardEngine()
+        val feed = readings(120, 121, base = T0 - 2.hours) + readings(140, 141, base = T0 - 30.minutes)
+        val now = T0
+        val pump = PumpStatus(
+            dataTime = T0 - 40.minutes,
+            basalSeries = listOf(
+                com.pumpdash.core.model.BasalPoint(T0 - 5.hours, 0.6),
+                com.pumpdash.core.model.BasalPoint(T0 - 90.minutes, 0.8),
+            ),
+            chartEvents = listOf(
+                com.pumpdash.core.model.ChartEventMarker(T0 - 60.minutes, com.pumpdash.core.model.ChartEventType.Food, 3.0, 30),
+                com.pumpdash.core.model.ChartEventMarker(T0 - 59.minutes, com.pumpdash.core.model.ChartEventType.Correction, 1.0),
+            ),
+        )
+        val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Connected), PumpInterpretation(pump), now, true, true)
+        val d = DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, true)
+        assertEquals(listOf(0, 0, 1, 1), d.chartPoints.map { it.segment })
+        // From the window start at the rate then in effect, to the pump's last report, no further.
+        assertEquals((T0 - 3.hours).epochSeconds, d.basalPoints.first().epochSeconds)
+        assertEquals(0.6, d.basalPoints.first().value)
+        assertEquals((T0 - 40.minutes).epochSeconds, d.basalPoints.last().epochSeconds)
+        // Two events a minute apart share a slot and fan out around its mean time.
+        assertEquals(listOf(-0.5, 0.5), d.chartMarkers.map { it.fan })
+        assertEquals(1, d.chartMarkers.map { it.epochSeconds }.distinct().size)
+        // Room past the newest point so it never sits on the edge.
+        assertTrue(d.chartEndEpochSeconds > now.epochSeconds)
+        assertEquals((T0 - 3.hours).epochSeconds, d.chartStartEpochSeconds)
+    }
+
+    @Test
+    fun pumpReadingsJoinOnlyWhileTheFeedIsStaleAndSurviveItsRecovery() {
+        val engine = DashboardEngine()
+        val feed = readings(100, 102, base = T0 - 60.minutes)
+        val pumpTrace = readings(110, 112, 114, base = T0 - 20.minutes)
+        // Feed stale: the pump fills the gap.
+        val s1 = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Connected), PumpInterpretation(PumpStatus(), pumpCgm = pumpTrace), T0, true, true)
+        assertEquals(GlucoseSource.Pump, s1.source)
+        assertEquals(5, s1.history.size)
+        // Feed recovers with the same last sample a minute earlier: the CGM copy wins, the gap-fill stays.
+        val back = feed + com.pumpdash.core.model.GlucoseReading(115, T0 - 11.minutes) + com.pumpdash.core.model.GlucoseReading(116, T0 - 1.minutes)
+        val s2 = engine.build(CgmState(back.last(), back, ConnectionStatus.Connected), PumpInterpretation(PumpStatus(), pumpCgm = pumpTrace), T0 + 1.minutes, true, true)
+        assertEquals(GlucoseSource.Cgm, s2.source)
+        assertEquals(116, s2.current!!.value)
+        assertTrue(s2.history.any { it.source == GlucoseSource.Pump && it.value == 110 })
+    }
+
+    @Test
+    fun aPumpReadingDatedAheadOfThePhoneIsDropped() {
+        val engine = DashboardEngine()
+        val pumpTrace = readings(110, 112) + com.pumpdash.core.model.GlucoseReading(300, T0 + 1.hours)
+        val s = engine.build(null, PumpInterpretation(PumpStatus(), pumpCgm = pumpTrace), T0 + 6.minutes, false, true)
+        assertEquals(112, s.current!!.value)
     }
 
     @Test
@@ -194,8 +293,11 @@ class DashboardTest {
     private class Fake {
         var dexcomAuthFails = false
         var dexcomReadings = "[]"
-        var tandemMetadata = """[{"tconnectDeviceId":"dev-1","serialNumber":"123","modelNumber":"Mobi","lastUpload":"2026-08-17T11:30:00Z"}]"""
+        var tandemProfile = """{"highGlucoseThreshold":180,"lowGlucoseThreshold":70,"pumps":[{"assignmentId":"dev-1","serialNumber":"123","modelNumber":"Mobi","lastUploadDate":"2026-08-17T11:30:00Z","maxDateOfEvents":"2026-08-17T07:25:00"}]}"""
         val paths = mutableListOf<String>()
+        var renewals = 0
+        var sessionCookie: String? = null
+        var sessions: TandemSessionStore? = null
     }
 
     private fun stack(fake: Fake, now: () -> Instant, signedIn: Boolean = true): Pair<PumpDashStack, InMemorySnapshotStore> {
@@ -208,13 +310,26 @@ class DashboardTest {
                     else respond("\"acct\"", HttpStatusCode.OK)
                 path.endsWith("LoginPublisherAccountById") -> respond("\"sess\"", HttpStatusCode.OK)
                 path.contains("ReadPublisherLatestGlucoseValues") -> respond(fake.dexcomReadings, HttpStatusCode.OK)
-                path.endsWith("/pumpeventmetadata") -> respond(fake.tandemMetadata, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                path.contains("/pumpevents/") -> respond("\"\"", HttpStatusCode.OK)
+                path.endsWith("/connect/authorize") ->
+                    if (req.headers[HttpHeaders.Cookie].orEmpty().contains("idsrv.session=live")) respond("", HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, "${TandemRegion.US.redirectUri}?code=C9&state=${req.url.parameters["state"]}"))
+                    else respond("<html>sign in</html>", HttpStatusCode.OK)
+                path.endsWith("/connect/token") -> {
+                    fake.renewals += 1
+                    respond("""{"access_token":"tok-renewed","expires_in":1800,"id_token":"$idToken"}""", HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                path.contains("/bff/pumper/") -> respond(fake.tandemProfile, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                path.contains("/bff/pump-logs/") -> respond("""{"events":[],"clockChanges":[]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 else -> respond("nope", HttpStatusCode.NotFound)
             }
         })
-        val tokens = InMemoryTokenStore(if (signedIn) TokenSet("tok", "ref", idToken = idToken, expiresAt = T0 + 2.hours, issuedAt = T0) else null)
-        val tandem = TandemStack(TandemRegion.US, tokens, http, "PumpDash/test", zone, now)
+        val tokens = InMemoryTokenStore(
+            if (signedIn) TokenSet("tok", if (fake.sessionCookie != null) null else "ref", idToken = idToken, expiresAt = T0 + 2.hours, issuedAt = T0) else null,
+        )
+        val sessions = TandemSessionStore(InMemorySecretStore())
+        val tandem = TandemStack(TandemRegion.US, tokens, http, "PumpDash/test", zone, now, sessions)
+        fake.sessions = sessions
         val snapshots = InMemorySnapshotStore()
         val stack = PumpDashStack(tandem, snapshots, InMemorySecretStore(), http, "PumpDash/test", now)
         return stack to snapshots
@@ -267,9 +382,25 @@ class DashboardTest {
         now += 2.minutes
         stack.refreshOnOpen()
         val dexReads = fake.paths.count { it.contains("ReadPublisherLatestGlucoseValues") }
-        val tandemMeta = fake.paths.count { it.endsWith("/pumpeventmetadata") }
+        val tandemMeta = fake.paths.count { it.contains("/bff/pumper/") }
         assertEquals(2, dexReads)
         assertEquals(2, tandemMeta)
+    }
+
+    @Test
+    fun tandemStaysSignedInPastTheThirtyMinuteToken() = runTest {
+        var now = T0
+        val fake = Fake().apply { sessionCookie = "idsrv.session=live" }
+        val (stack, _) = stack(fake, { now })
+        fake.sessions!!.save(TandemSession.fromCookieHeaders(mapOf(TandemRegion.US.authorizeEndpoint to fake.sessionCookie!!), T0))
+        stack.refresh(force = true)
+        // Hours later the access token has long lapsed; the saved session renews it with nobody signing in.
+        now += 3.hours
+        stack.refresh(force = true)
+        assertEquals(1, fake.renewals)
+        assertFalse(stack.tandemNeedsSignIn)
+        assertTrue(stack.problems.isEmpty(), stack.problems.toString())
+        assertTrue(stack.tandem.keepsSession())
     }
 
     @Test
