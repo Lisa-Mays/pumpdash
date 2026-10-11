@@ -13,9 +13,12 @@ struct GlucoseChartView: View {
     private var markers: [ChartMarker] { display.chartMarkers }
     private var basal: [ChartPoint] { display.basalPoints }
 
+    /// Set by the shared module: window start to the newest reading (or now)
+    /// plus a little room, the same for every lane.
     private var domain: ClosedRange<Date> {
-        let end = Date()
-        return end.addingTimeInterval(TimeInterval(-hours * 3600))...end
+        let start = Date(timeIntervalSince1970: TimeInterval(display.chartStartEpochSeconds))
+        let end = Date(timeIntervalSince1970: TimeInterval(display.chartEndEpochSeconds))
+        return start...max(end, start.addingTimeInterval(60))
     }
 
     var body: some View {
@@ -49,10 +52,13 @@ struct GlucoseChartView: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .foregroundStyle(Theme.zoneColor("High").opacity(0.6))
 
+                // One series per segment: the line breaks across any gap over
+                // 15 minutes instead of drawing data that does not exist.
                 ForEach(Array(points.enumerated()), id: \.offset) { _, p in
                     LineMark(
                         x: .value("Time", Date(timeIntervalSince1970: TimeInterval(p.epochSeconds))),
-                        y: .value("mg/dL", p.value)
+                        y: .value("mg/dL", p.value),
+                        series: .value("Segment", Int(p.segment))
                     )
                     .interpolationMethod(.monotone)
                     .foregroundStyle(Color.primary.opacity(0.7))
@@ -70,9 +76,11 @@ struct GlucoseChartView: View {
                         y: .value("mg/dL", 40.0)
                     )
                     .symbol {
+                        // Markers sharing a slot fan out around its time.
                         Image(systemName: Theme.markerSymbol(m.type))
                             .font(.caption2)
                             .foregroundStyle(Theme.markerColor(m.type))
+                            .offset(x: CGFloat(m.fan) * 12)
                     }
                     .annotation(position: .top, spacing: 2) {
                         Text(m.label).font(.system(size: 8)).foregroundStyle(.secondary)
@@ -95,7 +103,9 @@ struct GlucoseChartView: View {
             }
             .frame(height: 220)
 
-            if !basal.isEmpty {
+            // Basal arrives bounded: from the window start to the pump's last
+            // report. Past that the delivered rate is unknown, so nothing is drawn.
+            if basal.count >= 2 {
                 Chart {
                     ForEach(Array(basalSteps().enumerated()), id: \.offset) { _, p in
                         AreaMark(
@@ -123,19 +133,7 @@ struct GlucoseChartView: View {
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    /// Step series clipped to the window, carrying the rate in effect at the window start.
     private func basalSteps() -> [(Date, Double)] {
-        let start = domain.lowerBound
-        var out: [(Date, Double)] = []
-        var carried: Double = 0
-        for p in basal {
-            let t = Date(timeIntervalSince1970: TimeInterval(p.epochSeconds))
-            if t < start { carried = p.value; continue }
-            if out.isEmpty { out.append((start, carried)) }
-            out.append((t, p.value))
-        }
-        if out.isEmpty { out.append((start, carried)) }
-        out.append((domain.upperBound, out.last!.1))
-        return out
+        basal.map { (Date(timeIntervalSince1970: TimeInterval($0.epochSeconds)), $0.value) }
     }
 }

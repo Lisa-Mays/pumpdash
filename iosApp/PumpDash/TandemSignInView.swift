@@ -5,7 +5,8 @@ import PumpDashCore
 /// Tandem's own sign-in page in a web view. The user's password goes to
 /// Tandem and nowhere else; the app only sees the authorization code that
 /// comes back on the redirect, which `SignInFlow` recognises and the model
-/// exchanges for tokens.
+/// exchanges for tokens, and Tandem's session cookie, which renews the token
+/// later without the user.
 struct TandemSignInView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -16,7 +17,7 @@ struct TandemSignInView: View {
         NavigationStack {
             Group {
                 if let flow {
-                    SignInWebView(flow: flow, onDecision: handle)
+                    SignInWebView(flow: flow, cookieUrls: model.stack.tandem.sessionCookieUrls(), onDecision: handle)
                         .ignoresSafeArea(edges: .bottom)
                 } else {
                     ProgressView()
@@ -45,14 +46,16 @@ struct TandemSignInView: View {
         }
     }
 
-    private func handle(_ decision: NavigationDecision) {
+    private func handle(_ decision: NavigationDecision, sessionCookies: [String: String]) {
         guard let flow else { return }
         switch decision {
         case let done as NavigationDecisionComplete:
             busy = true
             Task {
                 do {
-                    try await model.stack.tandem.completeSignIn(flow: flow, code: done.code)
+                    // The session cookie goes to the Keychain so the 30-minute token
+                    // renews in the background instead of asking to sign in again.
+                    try await model.stack.tandem.completeSignIn(flow: flow, code: done.code, sessionCookies: sessionCookies)
                     model.tandemSignInCompleted()
                 } catch {
                     model.tandemSignInFailed("Tandem did not accept the sign-in: \(error.localizedDescription)")
@@ -76,14 +79,16 @@ struct TandemSignInView: View {
 
 private struct SignInWebView: UIViewRepresentable {
     let flow: SignInFlow
-    let onDecision: (NavigationDecision) -> Void
+    let cookieUrls: [String]
+    let onDecision: (NavigationDecision, [String: String]) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(flow: flow, onDecision: onDecision) }
+    func makeCoordinator() -> Coordinator { Coordinator(flow: flow, cookieUrls: cookieUrls, onDecision: onDecision) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Non-persistent: Tandem's session cookie lives only as long as this
-        // sheet. Tokens, not cookies, are what the app keeps.
+        // Non-persistent: the web view's own cookies die with this sheet. The
+        // one copy of Tandem's session that survives is the Keychain item the
+        // shared module writes when sign-in completes.
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
@@ -101,11 +106,30 @@ private struct SignInWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var flow: SignInFlow
-        let onDecision: (NavigationDecision) -> Void
+        let cookieUrls: [String]
+        let onDecision: (NavigationDecision, [String: String]) -> Void
 
-        init(flow: SignInFlow, onDecision: @escaping (NavigationDecision) -> Void) {
+        init(flow: SignInFlow, cookieUrls: [String], onDecision: @escaping (NavigationDecision, [String: String]) -> Void) {
             self.flow = flow
+            self.cookieUrls = cookieUrls
             self.onDecision = onDecision
+        }
+
+        /// The Cookie header the web view would send to each URL, HttpOnly cookies included.
+        static func cookieHeaders(_ cookies: [HTTPCookie], for urls: [String]) -> [String: String] {
+            var out: [String: String] = [:]
+            for s in urls {
+                guard let url = URL(string: s), let host = url.host?.lowercased() else { continue }
+                let path = url.path.isEmpty ? "/" : url.path
+                let matching = cookies.filter { c in
+                    let domain = (c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain).lowercased()
+                    return (host == domain || host.hasSuffix("." + domain)) && path.hasPrefix(c.path)
+                }
+                if let header = HTTPCookie.requestHeaderFields(with: matching)["Cookie"], !header.isEmpty {
+                    out[s] = header
+                }
+            }
+            return out
         }
 
         func webView(
@@ -123,9 +147,16 @@ private struct SignInWebView: UIViewRepresentable {
             case let redirect as NavigationDecisionRedirect:
                 decisionHandler(.cancel)
                 webView.load(URLRequest(url: URL(string: redirect.url)!))
+            case is NavigationDecisionComplete:
+                decisionHandler(.cancel)
+                // Read the session before the sheet (and its cookie store) goes away.
+                let urls = cookieUrls
+                webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                    self?.onDecision(decision, Coordinator.cookieHeaders(cookies, for: urls))
+                }
             default:
                 decisionHandler(.cancel)
-                onDecision(decision)
+                onDecision(decision, [:])
             }
         }
     }

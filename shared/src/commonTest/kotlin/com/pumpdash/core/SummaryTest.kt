@@ -81,64 +81,69 @@ class SummaryTest {
 
     // --- moving --------------------------------------------------------------
 
+    /** Flat at 100 from 60 to 35 minutes back, then a climb to 160 over the last 30 minutes. */
+    private val climb = readings(100, 100, 100, 100, 100, 100, 100, 110, 120, 130, 140, 150, 160, base = T0 - 60.minutes)
+
+    /** The same shape mirrored: a fall from 160 to 100. */
+    private val fall = climb.map { it.copy(value = 260 - it.value) }
+
     @Test
-    fun risingReportsTheThirtyMinuteDelta() {
-        val h = ramp(start = 100, delta = 11, count = 9)   // 40 minutes
-        val current = h.last()
+    fun aRiseIsMeasuredFromWhereItStartedInTheArrowsWords() {
+        // Ported from summary.test.ts. The flat stretch before the climb does not count toward its duration.
         assertEquals(
-            "Rising over the last 30 minutes • +66 mg/dL",
-            Summary.describe(h, current, null, rising, current.timestamp),
+            "Rising over the last 30 minutes • +60 mg/dL",
+            Summary.describe(climb, climb.last(), 3.0, rising, T0),
         )
     }
 
     @Test
-    fun risingDoesNotMentionIobEvenWhenItIsHigh() {
-        // IOB matters when glucose is falling. On the way up it is noise.
-        val h = ramp(start = 100, delta = 11, count = 9)
-        val current = h.last()
+    fun iobIsAddedOnlyToAFall() {
         assertEquals(
-            "Rising over the last 30 minutes • +66 mg/dL",
-            Summary.describe(h, current, 3.5, rising, current.timestamp),
-        )
-    }
-
-    @Test
-    fun fallingMentionsInsulinOnBoard() {
-        val h = ramp(start = 300, delta = -11, count = 9)
-        val current = h.last()
-        assertEquals(
-            "Falling over the last 30 minutes • -66 mg/dL • 1.5 U IOB",
-            Summary.describe(h, current, 1.5, falling, current.timestamp),
+            "Falling over the last 30 minutes • -60 mg/dL • 1.5 U IOB",
+            Summary.describe(fall, fall.last(), 1.5, falling, T0),
         )
     }
 
     @Test
     fun wholeNumberIobDropsTheTrailingZero() {
-        val h = ramp(start = 300, delta = -11, count = 9)
-        val current = h.last()
         assertEquals(
-            "Falling over the last 30 minutes • -66 mg/dL • 2 U IOB",
-            Summary.describe(h, current, 2.0, falling, current.timestamp),
+            "Falling over the last 30 minutes • -60 mg/dL • 2 U IOB",
+            Summary.describe(fall, fall.last(), 2.0, falling, T0),
         )
     }
 
     @Test
     fun negligibleIobIsOmitted() {
-        val h = ramp(start = 300, delta = -11, count = 9)
-        val current = h.last()
         assertEquals(
-            "Falling over the last 30 minutes • -66 mg/dL",
-            Summary.describe(h, current, 0.4, falling, current.timestamp),
+            "Falling over the last 30 minutes • -60 mg/dL",
+            Summary.describe(fall, fall.last(), 0.4, falling, T0),
         )
     }
 
     @Test
-    fun withoutAReferenceThirtyMinutesBackTheDeltaIsOmitted() {
-        // Only 15 minutes of history: no reading old enough to anchor a
-        // thirty minute delta, so the sentence drops it rather than lying.
-        val h = ramp(start = 100, delta = 11, count = 4)
-        val current = h.last()
-        assertEquals("Rising", Summary.describe(h, current, null, rising, current.timestamp))
+    fun aMoveShorterThanTwelveMinutesGetsNoNumber() {
+        // Flat, then one ten-minute jump: too short a run to be worth a number.
+        val h = readings(100, 100, 100, 100, 112, 124)
+        assertEquals("Rising", Summary.describe(h, h.last(), null, rising, h.last().timestamp))
+    }
+
+    @Test
+    fun aRiseAfterADipCountsFromTheDipNotFromThirtyMinutesBack() {
+        // A fixed 30-minute window here would straddle the dip and print a
+        // number that contradicts the verb. The turn is the low at 90.
+        val h = readings(130, 120, 110, 100, 90, 100, 110, 120)
+        assertEquals(
+            "Rising over the last 15 minutes • +30 mg/dL",
+            Summary.describe(h, h.last(), null, rising, h.last().timestamp),
+        )
+    }
+
+    @Test
+    fun aSteadyArrowOverAFreshJumpSaysNothing() {
+        // Inside the band overall, but the tail just moved more than 10 mg/dL:
+        // calling that "steady" over-claims.
+        val h = readings(100, 100, 100, 100, 100, 112)
+        assertNull(Summary.describe(h, h.last(), null, steady, h.last().timestamp))
     }
 
     @Test

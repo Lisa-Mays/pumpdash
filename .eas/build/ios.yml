@@ -1,0 +1,91 @@
+# Cloud iOS build for PumpDash, run by EAS on one of Expo's Macs.
+#
+# PumpDash is not a React Native app: it is SwiftUI over the Kotlin
+# Multiplatform module in shared/, with the Xcode project generated from
+# iosApp/project.yml by XcodeGen. So instead of Expo's default steps this
+# config runs ours (eas.json: build.<profile>.ios.config = "ios.yml"):
+#
+#   1. check out the uploaded project
+#   2. install a JDK 17 and XcodeGen (the Mac image has neither)
+#   3. generate PumpDash.xcodeproj and expose iosApp/ as ios/, where EAS looks
+#   4. build the Kotlin framework up front, so its errors read plainly
+#   5. sign with the credentials EAS holds for the Apple account, set the
+#      version EAS assigns, archive with fastlane, upload the .ipa
+#
+# EAS's own steps (eas/...) are documented at
+# https://docs.expo.dev/custom-builds/schema/#built-in-eas-functions
+
+build:
+  name: PumpDash iOS
+  steps:
+    - eas/checkout
+
+    - run:
+        name: Install JDK 17
+        command: |
+          if command -v java >/dev/null 2>&1 && java -version 2>&1 | grep -Eq 'version "(1[7-9]|2[0-9])'; then
+            echo "Using the JDK already on this Mac:"
+            java -version
+            exit 0
+          fi
+          case "$(uname -m)" in
+            arm64) ARCH=aarch64 ;;
+            *) ARCH=x64 ;;
+          esac
+          JDK_DIR="$HOME/pumpdash-jdk"
+          mkdir -p "$JDK_DIR"
+          curl -fsSL "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.20.1%2B1/OpenJDK17U-jdk_${ARCH}_mac_hotspot_17.0.20.1_1.tar.gz" \
+            | tar -xz -C "$JDK_DIR" --strip-components=1
+          export JAVA_HOME="$JDK_DIR/Contents/Home"
+          "$JAVA_HOME/bin/java" -version
+          set-env JAVA_HOME "$JAVA_HOME"
+          set-env PATH "$JAVA_HOME/bin:$PATH"
+
+    - run:
+        name: Install XcodeGen
+        command: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          rm -rf "$HOME/xcodegen"
+          unzip -q -o /tmp/xcodegen.zip -d "$HOME"
+          "$HOME/xcodegen/bin/xcodegen" --version
+          set-env PATH "$HOME/xcodegen/bin:$PATH"
+
+    - run:
+        name: Generate the Xcode project
+        working_directory: ./iosApp
+        command: xcodegen generate --spec project.yml
+
+    - run:
+        name: Expose iosApp as ios
+        command: |
+          # EAS's signing, versioning and fastlane steps all look in ios/.
+          ln -sfn iosApp ios
+          ls -la ios/ ios/PumpDash.xcodeproj/xcshareddata/xcschemes/
+
+    - run:
+        name: Build the shared Kotlin framework
+        command: |
+          # The Xcode build runs this again from its pre-build script; by then
+          # it is up to date. Building it here first keeps Kotlin errors out
+          # of the xcodebuild log, where they are hard to find.
+          sh ./gradlew --no-daemon --console=plain :shared:linkReleaseFrameworkIosArm64
+
+    - eas/configure_ios_credentials:
+        id: configure_ios_credentials
+
+    # Writes the build number EAS assigns (it counts up on every TestFlight build)
+    # and the version from app.json into the generated Info.plist. Same wiring
+    # as EAS's own default iOS build.
+    - eas/configure_ios_version:
+        inputs:
+          target_names: ${{ steps.configure_ios_credentials.outputs.target_names }}
+
+    - eas/generate_gymfile_from_template:
+        inputs:
+          scheme: PumpDash
+          credentials: ${ eas.job.secrets.buildCredentials }
+
+    - eas/run_fastlane
+
+    - eas/find_and_upload_build_artifacts

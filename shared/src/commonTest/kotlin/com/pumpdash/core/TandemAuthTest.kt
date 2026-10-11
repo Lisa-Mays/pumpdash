@@ -1,5 +1,6 @@
 package com.pumpdash.core
 
+import com.pumpdash.core.auth.InMemorySecretStore
 import com.pumpdash.core.auth.InMemoryTokenStore
 import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.tandem.AuthRequiredException
@@ -7,6 +8,9 @@ import com.pumpdash.core.tandem.NavigationDecision
 import com.pumpdash.core.tandem.TandemApiException
 import com.pumpdash.core.tandem.TandemAuth
 import com.pumpdash.core.tandem.TandemRegion
+import com.pumpdash.core.tandem.TandemSession
+import com.pumpdash.core.tandem.TandemSessionStore
+import com.pumpdash.core.tandem.sessionCookieUrls
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -25,6 +29,7 @@ import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -228,6 +233,203 @@ class TandemAuthTest {
         val a = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") }))
         assertFailsWith<AuthRequiredException> { a.validAccessToken() }
         assertNull(a.identity())
+    }
+
+    // --- silent renewal from the sign-in session --------------------------------
+
+    private val idpHost = "tdcservices.tandemdiabetes.com"
+
+    /**
+     * A fake identity provider: an authorize request carrying the live session
+     * cookie answers with a code (and slides the cookie forward); anything else
+     * gets the sign-in page. [mode] switches in an outage or an error redirect.
+     */
+    private class Idp {
+        var liveCookie = "S1"
+        var mode = "ok" // ok | expired | login_required | unavailable | down | badcode
+        var refreshRejected = true
+    }
+
+    private fun idpClient(rec: Recorder, idp: Idp) = client(rec) { req ->
+        val path = req.url.encodedPath
+        when {
+            path.endsWith("/connect/authorize") -> {
+                val state = req.url.parameters["state"]!!
+                val cookie = req.headers[HttpHeaders.Cookie].orEmpty()
+                when {
+                    idp.mode == "down" -> respond("busy", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "300"))
+                    idp.mode == "unavailable" -> respond("", HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, "${region.redirectUri}?error=temporarily_unavailable&state=$state"))
+                    idp.mode == "login_required" -> respond("", HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, "${region.redirectUri}?error=login_required&state=$state"))
+                    idp.mode != "expired" && cookie.contains("idsrv.session=${idp.liveCookie}") -> {
+                        val rotated = "S" + (idp.liveCookie.drop(1).toInt() + 1)
+                        idp.liveCookie = rotated
+                        respond("", HttpStatusCode.Found, io.ktor.http.headers {
+                            append(HttpHeaders.Location, "${region.redirectUri}?code=C2&state=$state")
+                            append(HttpHeaders.SetCookie, "idsrv.session=$rotated; path=/accounts; secure; httponly")
+                        })
+                    }
+                    else -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "/accounts/login?ReturnUrl=%2Fconnect"))
+                }
+            }
+            path.endsWith("/accounts/login") -> respond("<html>sign in</html>", HttpStatusCode.OK)
+            path.endsWith("/connect/token") -> {
+                val form = (req.body as FormDataContent).formData
+                when {
+                    form["grant_type"] == "refresh_token" && idp.refreshRejected ->
+                        respond("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest)
+                    idp.mode == "badcode" -> respond("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest)
+                    else -> {
+                        val (h, b) = ok(tokenJson(access = "acc2", refresh = null, expiresIn = 1800))
+                        respond(b, HttpStatusCode.OK, h)
+                    }
+                }
+            }
+            else -> respond("nope", HttpStatusCode.NotFound)
+        }
+    }
+
+    private fun sessionAuth(store: InMemoryTokenStore, sessions: TandemSessionStore, http: HttpClient) =
+        TandemAuth(region, store, http, clock = { now }, sessionStore = sessions)
+
+    private suspend fun savedSession(cookie: String = "S1"): TandemSessionStore {
+        val sessions = TandemSessionStore(InMemorySecretStore())
+        sessions.save(TandemSession.fromCookieHeaders(
+            mapOf(region.authorizeEndpoint to "idsrv.session=$cookie; idsrv=A", region.loginPage to "lang=en"), T0,
+        ))
+        return sessions
+    }
+
+    @Test
+    fun anExpiredTokenRenewsFromTheSessionWithoutTheUser() = runTest {
+        val rec = Recorder()
+        val idp = Idp()
+        val store = InMemoryTokenStore(stored(0.seconds, refresh = null))
+        val sessions = savedSession()
+        val a = sessionAuth(store, sessions, idpClient(rec, idp))
+
+        assertEquals("acc2", a.validAccessToken())
+        assertEquals("acc2", store.load()!!.accessToken)
+
+        // One authorize hop carrying the session cookie, then one code exchange. No password anywhere.
+        val authorize = rec.requests[0]
+        assertEquals(idpHost, authorize.url.host)
+        assertEquals("idsrv.session=S1; idsrv=A", authorize.headers[HttpHeaders.Cookie])
+        assertEquals("openid profile email", authorize.url.parameters["scope"])
+        val form = rec.form(1)
+        assertEquals("authorization_code", form["grant_type"])
+        assertEquals("C2", form["code"])
+        assertNotNull(form["code_verifier"])
+        assertEquals(2, rec.requests.size)
+
+        // The provider slid the session forward; the next renewal uses the new cookie.
+        assertEquals("idsrv.session=S2; idsrv=A", sessions.load()!!.cookieHeader(idpHost))
+        now += 31.minutes
+        assertEquals("acc2", a.validAccessToken())
+        assertEquals("idsrv.session=S2; idsrv=A", rec.requests[2].headers[HttpHeaders.Cookie])
+    }
+
+    @Test
+    fun aRejectedRefreshTokenFallsBackToTheSession() = runTest {
+        val rec = Recorder()
+        val store = InMemoryTokenStore(stored(0.seconds, refresh = "ref"))
+        val a = sessionAuth(store, savedSession(), idpClient(rec, Idp()))
+        assertEquals("acc2", a.validAccessToken())
+        assertEquals("refresh_token", rec.form(0)["grant_type"])
+    }
+
+    @Test
+    fun aRevokedTokenRenewsFromTheSessionOnForceRefresh() = runTest {
+        val rec = Recorder()
+        val store = InMemoryTokenStore(stored(1.hours, refresh = null))
+        val a = sessionAuth(store, savedSession(), idpClient(rec, Idp()))
+        assertEquals("acc2", a.forceRefresh())
+    }
+
+    @Test
+    fun anEndedSessionMeansSignInAgainAndForgetsEverything() = runTest {
+        val rec = Recorder()
+        val idp = Idp().apply { mode = "expired" }
+        val store = InMemoryTokenStore(stored(0.seconds, refresh = null))
+        val sessions = savedSession()
+        val a = sessionAuth(store, sessions, idpClient(rec, idp))
+        assertFailsWith<AuthRequiredException> { a.validAccessToken() }
+        assertNull(store.load())
+        assertNull(sessions.load())
+        // It followed the redirect to the sign-in page and stopped there: no token request.
+        assertTrue(rec.requests.none { it.url.encodedPath.endsWith("/connect/token") })
+        assertEquals(listOf("/accounts/api/connect/authorize", "/accounts/login"), rec.requests.map { it.url.encodedPath })
+    }
+
+    @Test
+    fun loginRequiredMeansSignInAgain() = runTest {
+        val store = InMemoryTokenStore(stored(0.seconds, refresh = null))
+        val sessions = savedSession()
+        val a = sessionAuth(store, sessions, idpClient(Recorder(), Idp().apply { mode = "login_required" }))
+        assertFailsWith<AuthRequiredException> { a.validAccessToken() }
+        assertNull(store.load())
+        assertNull(sessions.load())
+    }
+
+    @Test
+    fun aCodeTheTokenEndpointRefusesMeansSignInAgain() = runTest {
+        val store = InMemoryTokenStore(stored(0.seconds, refresh = null))
+        val a = sessionAuth(store, savedSession(), idpClient(Recorder(), Idp().apply { mode = "badcode" }))
+        assertFailsWith<AuthRequiredException> { a.validAccessToken() }
+        assertNull(store.load())
+    }
+
+    @Test
+    fun anOutageNeverSignsTheUserOut() = runTest {
+        for (mode in listOf("down", "unavailable")) {
+            val store = InMemoryTokenStore(stored(0.seconds, refresh = null))
+            val sessions = savedSession()
+            val a = sessionAuth(store, sessions, idpClient(Recorder(), Idp().apply { this.mode = mode }))
+            val e = assertFailsWith<TandemApiException>(mode) { a.validAccessToken() }
+            assertEquals(503, e.status, mode)
+            assertNotNull(store.load(), mode)
+            assertNotNull(sessions.load(), mode)
+        }
+    }
+
+    @Test
+    fun signOutForgetsTheSession() = runTest {
+        val store = InMemoryTokenStore(stored(1.hours))
+        val sessions = savedSession()
+        val a = sessionAuth(store, sessions, HttpClient(MockEngine { error("no network") }))
+        assertTrue(a.hasSession())
+        a.signOut()
+        assertNull(store.load())
+        assertNull(sessions.load())
+        assertFalse(a.hasSession())
+    }
+
+    @Test
+    fun rememberSessionKeepsOnlyRealCookiesKeyedByHost() = runTest {
+        val sessions = TandemSessionStore(InMemorySecretStore())
+        val a = sessionAuth(InMemoryTokenStore(), sessions, HttpClient(MockEngine { error("no network") }))
+        a.rememberSession(mapOf(region.authorizeEndpoint to "a=1; b=; junk; c=3", region.loginPage to ""))
+        val s = sessions.load()!!
+        assertEquals("a=1; c=3", s.cookieHeader(idpHost))
+        assertNull(s.cookieHeader("sso.tandemdiabetes.com"))
+        assertTrue(!s.toString().contains("=1"), "values must never reach logs: $s")
+
+        // Nothing usable from the web view leaves no session at all.
+        a.rememberSession(mapOf(region.authorizeEndpoint to ""))
+        assertNull(sessions.load())
+    }
+
+    @Test
+    fun setCookieUpdatesAndDeletes() {
+        val s = TandemSession.fromCookieHeaders(mapOf(region.authorizeEndpoint to "a=1; b=2"), T0)
+            .withSetCookies(idpHost, listOf("a=9; Path=/", "b=; Max-Age=0", "c=3; Expires=Thu, 01 Jan 1970 00:00:00 GMT"), T0)
+        assertEquals("a=9", s.cookieHeader(idpHost))
+    }
+
+    @Test
+    fun theSessionComesFromTheAuthorizeAndSignInPages() {
+        assertEquals(listOf(region.authorizeEndpoint, region.loginPage), region.sessionCookieUrls)
     }
 
     // --- identity ---------------------------------------------------------------

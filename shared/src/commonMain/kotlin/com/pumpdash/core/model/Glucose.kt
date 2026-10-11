@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 
 /**
  * Trend as reported by a data source. PumpDash does not display this directly:
- * every source runs through [com.pumpdash.core.math.TrendTracker] instead, so the
+ * every source runs through [com.pumpdash.core.math.Trend] instead, so the
  * arrow, the word beside it and the summary sentence can never disagree.
  */
 @Serializable
@@ -42,14 +42,20 @@ data class GlucoseReading(
     val timestamp: Instant,
     /** What the source claimed. Informational only. */
     val sourceTrend: TrendDirection = TrendDirection.None,
+    /** Which feed produced it. The CGM feed wins when both carry the same sample. */
+    val source: GlucoseSource = GlucoseSource.Cgm,
 ) {
     val mmolL: Double get() = ((value * 0.0555) * 10).roundToInt() / 10.0
 
+    /**
+     * Stale once two 5-minute samples have been missed, plus slack. A reading
+     * dated ahead of [now] (pump clock skew) counts as just taken.
+     */
     fun isStale(now: Instant, threshold: Duration = STALE_THRESHOLD): Boolean =
         now - timestamp > threshold
 
     companion object {
-        val STALE_THRESHOLD: Duration = 10.minutes
+        val STALE_THRESHOLD: Duration = 12.minutes
     }
 }
 
@@ -66,6 +72,29 @@ data class GlucoseRange(
 ) {
     companion object {
         val Default = GlucoseRange()
+
+        /** Pump-profile thresholds outside this are bad data, not a setting. */
+        private val PLAUSIBLE = 40..400
+
+        /**
+         * The pump profile's low/high thresholds when it reports sensible
+         * ones, else the defaults. The urgent bands stay outside them, so an
+         * in-range value is never "urgent".
+         */
+        fun forPump(lowThreshold: Int?, highThreshold: Int?): GlucoseRange {
+            var low = lowThreshold?.takeIf { it in PLAUSIBLE } ?: Default.low
+            var high = highThreshold?.takeIf { it in PLAUSIBLE } ?: Default.high
+            if (low >= high) {
+                low = Default.low
+                high = Default.high
+            }
+            return GlucoseRange(
+                urgentLow = minOf(Default.urgentLow, low),
+                low = low,
+                high = high,
+                urgentHigh = maxOf(Default.urgentHigh, high),
+            )
+        }
     }
 }
 

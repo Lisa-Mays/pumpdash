@@ -21,10 +21,12 @@ class ModelTest {
 
     @Test
     fun stalenessIsEvaluatedAgainstTheSuppliedNow() {
+        // Two missed 5-minute samples plus slack; a reading dated ahead of now is fresh.
         val r = GlucoseReading(100, T0)
-        assertFalse(r.isStale(T0 + 9.minutes))
-        assertFalse(r.isStale(T0 + 10.minutes))
-        assertTrue(r.isStale(T0 + 11.minutes))
+        assertFalse(r.isStale(T0 + 11.minutes))
+        assertFalse(r.isStale(T0 + 12.minutes))
+        assertTrue(r.isStale(T0 + 13.minutes))
+        assertFalse(GlucoseReading(100, T0 + 10.minutes).isStale(T0))
     }
 
     @Test

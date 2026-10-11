@@ -11,6 +11,7 @@ import com.pumpdash.core.tandem.AuthRequiredException
 import com.pumpdash.core.tandem.PumpInterpretation
 import com.pumpdash.core.tandem.TandemStack
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,7 +60,7 @@ class PumpDashStack internal constructor(
         tandem = TandemStack(regionId, keychainGroup, userAgent, pumpZoneId),
         snapshots = platformSnapshotStore(appGroup),
         dexcomSecrets = platformSecretStore("dexcom", keychainGroup),
-        http = HttpClient(),
+        http = pumpDashHttpClient(),
         userAgent = userAgent,
         clock = { Clock.System.now() },
     )
@@ -159,7 +160,9 @@ class PumpDashStack internal constructor(
         lock.withLock {
             ensureDexcomLoaded()
             val dex = dexcom
-            if (dex != null && (forceDexcom || dex.policy.mayPoll(now))) {
+            // A forced poll never resends a password Dexcom has refused: that
+            // waits for the rejected-password schedule or a new sign-in.
+            if (dex != null && ((forceDexcom && dex.policy.mayForcePoll(now)) || dex.policy.mayPoll(now))) {
                 try {
                     dex.poll()
                     dexcomNeedsSignIn = false
@@ -198,7 +201,14 @@ class PumpDashStack internal constructor(
         zone = TimeZone.currentSystemDefault(),
         windowHours = 3,
         pumpConfigured = lastPump != null || snapshot?.pump?.lastUploadTime != null,
+        alert = alertText(),
     )
+
+    /** Why a feed stopped, when it is something only the user can fix. */
+    private fun alertText(): String = listOfNotNull(
+        if (dexcomNeedsSignIn || dexcom?.rejected == true) "Dexcom sign-in rejected" else null,
+        if (tandemNeedsSignIn) "Tandem sign-in needed" else null,
+    ).joinToString(" · ")
 
     /** Same display over a longer chart window (history is fetched live when the CGM allows). */
     suspend fun displayWindow(hours: Int): DisplayModel {
@@ -207,7 +217,7 @@ class PumpDashStack internal constructor(
             runCatching { dex.historyState(hours) }
             lock.withLock { rebuild(clock()) }
         }
-        return DisplayModelBuilder.build(snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null)
+        return DisplayModelBuilder.build(snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null, alertText())
     }
 
     /** Epoch seconds when the next poll of either source is due, or 0 if nothing is scheduled. */
@@ -272,5 +282,18 @@ class PumpDashStack internal constructor(
         )
         snapshot = next
         runCatching { snapshots.save(next) }
+    }
+}
+
+/**
+ * The HTTP client every provider shares. Every request has a timeout, so a
+ * socket left hanging after the phone sleeps cannot stall a refresh; the
+ * Tandem event pull sets a longer one per request.
+ */
+internal fun pumpDashHttpClient(): HttpClient = HttpClient {
+    install(HttpTimeout) {
+        requestTimeoutMillis = 30_000
+        connectTimeoutMillis = 15_000
+        socketTimeoutMillis = 30_000
     }
 }

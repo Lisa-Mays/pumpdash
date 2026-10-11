@@ -131,10 +131,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startTandemSignIn(offlineAccess: Boolean): SignInFlow = stack.tandem.startSignIn(offlineAccess)
 
-    fun completeTandemSignIn(flow: SignInFlow, code: String, onError: (String) -> Unit) {
+    /** Pages whose cookies the sign-in WebView hands over as the Tandem session. */
+    fun tandemSessionCookieUrls(): List<String> = stack.tandem.sessionCookieUrls()
+
+    /** [sessionCookies]: Cookie header per [tandemSessionCookieUrls] entry, kept in the Keystore. */
+    fun completeTandemSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>, onError: (String) -> Unit) {
         viewModelScope.launch {
             try {
-                stack.tandem.completeSignIn(flow, code)
+                stack.tandem.completeSignIn(flow, code, sessionCookies)
                 show(Screen.Dashboard)
                 refreshAccounts()
                 refresh(force = true)

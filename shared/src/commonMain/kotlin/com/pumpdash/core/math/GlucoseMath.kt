@@ -2,9 +2,16 @@ package com.pumpdash.core.math
 
 import com.pumpdash.core.model.GlucoseRange
 import com.pumpdash.core.model.GlucoseReading
+import com.pumpdash.core.model.GlucoseSource
 import com.pumpdash.core.model.GlucoseZone
+import com.pumpdash.core.model.PumpStatus
 import com.pumpdash.core.model.StatusLevel
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -21,18 +28,43 @@ import kotlin.time.Instant
 object GlucoseMath {
 
     /**
-     * Both thresholds are themselves in range: at the defaults 69 is Low, 70
-     * through 180 are InRange, and 181 is High. That is the standard clinical
-     * time-in-range definition, and it matches [timeInRange] exactly, so a
-     * reading can never be shown in an out-of-range colour while still counting
-     * toward the in-range percentage.
+     * The CGM feed and the pump relay the same physical sample with slightly
+     * different timestamps, so a pump reading this close to a CGM one is the
+     * same sample.
+     */
+    val SAME_SAMPLE: Duration = 150.seconds
+
+    /** Glucose history kept: the 24 hours the stats use, plus a margin. */
+    val HISTORY_KEEP: Duration = 25.hours
+
+    /** Pump values older than this are dimmed; the pump uploads about hourly. */
+    val PUMP_DATA_STALE: Duration = 90.minutes
+
+    /** Fewer readings than this (3 hours at 5-minute sampling) cannot stand for a 24h figure. */
+    const val MIN_STATS_READINGS = 36
+
+    /**
+     * low <= value <= high is in range, the same rule [timeInRange] counts by,
+     * so a reading can never be drawn in an out-of-range colour while still
+     * counting toward the in-range percentage. Urgent low includes 55 (where
+     * Dexcom's urgent-low alarm sounds); urgent high starts above 250, the
+     * consensus "very high" band.
      */
     fun zoneFor(value: Int, ranges: GlucoseRange = GlucoseRange.Default): GlucoseZone = when {
+        value >= ranges.low && value <= ranges.high -> GlucoseZone.InRange
         value <= ranges.urgentLow -> GlucoseZone.UrgentLow
         value < ranges.low -> GlucoseZone.Low
-        value >= ranges.urgentHigh -> GlucoseZone.UrgentHigh
-        value > ranges.high -> GlucoseZone.High
-        else -> GlucoseZone.InRange
+        value > ranges.urgentHigh -> GlucoseZone.UrgentHigh
+        else -> GlucoseZone.High
+    }
+
+    /** Out of range said in words too, not by colour alone. Empty when in range. */
+    fun zoneLabel(zone: GlucoseZone): String = when (zone) {
+        GlucoseZone.UrgentLow -> "URGENT LOW"
+        GlucoseZone.Low -> "LOW"
+        GlucoseZone.InRange -> ""
+        GlucoseZone.High -> "HIGH"
+        GlucoseZone.UrgentHigh -> "URGENT HIGH"
     }
 
     fun batteryLevel(percent: Int): StatusLevel = when {
@@ -47,9 +79,9 @@ object GlucoseMath {
         else -> StatusLevel.Ok
     }
 
-    /** The pump uploads roughly hourly; flag when uploads have clearly stopped. */
-    fun uploadLevel(lastUpload: Instant, now: Instant): StatusLevel {
-        val hours = (now - lastUpload).inWholeMinutes / 60.0
+    /** The pump uploads roughly hourly; flag when its data shows uploads have clearly stopped. */
+    fun uploadLevel(dataTime: Instant, now: Instant): StatusLevel {
+        val hours = (now - dataTime).inWholeMinutes / 60.0
         return when {
             hours > 6 -> StatusLevel.Danger
             hours > 3 -> StatusLevel.Warn
@@ -57,8 +89,17 @@ object GlucoseMath {
         }
     }
 
+    /** When the pump's numbers are from: its last reported snapshot, else its last upload. */
+    fun pumpDataTime(pump: PumpStatus): Instant? = pump.dataTime ?: pump.lastUploadTime
+
+    /** Pump values are shown as last known (dimmed) when old, or when the live link is down. */
+    fun isPumpDataStale(pump: PumpStatus, connected: Boolean, now: Instant): Boolean {
+        val t = pumpDataTime(pump)
+        return !connected || (t != null && now - t > PUMP_DATA_STALE)
+    }
+
     fun averageBg(readings: List<GlucoseReading>): Int? {
-        if (readings.isEmpty()) return null
+        if (readings.size < MIN_STATS_READINGS) return null
         return (readings.sumOf { it.value }.toDouble() / readings.size).roundToInt()
     }
 
@@ -71,14 +112,52 @@ object GlucoseMath {
      * counting toward the in-range number.
      */
     fun timeInRange(readings: List<GlucoseReading>, ranges: GlucoseRange = GlucoseRange.Default): Int? {
-        if (readings.isEmpty()) return null
+        if (readings.size < MIN_STATS_READINGS) return null
         val inRange = readings.count { it.value >= ranges.low && it.value <= ranges.high }
         return ((inRange.toDouble() / readings.size) * 100).roundToInt()
     }
 
     /** Readings within the last [hours], newest last. */
     fun window(readings: List<GlucoseReading>, hours: Int, now: Instant): List<GlucoseReading> {
-        val cutoff = now - kotlin.time.Duration.parse("${hours}h")
+        val cutoff = now - hours.hours
         return readings.filter { it.timestamp >= cutoff }.sortedBy { it.timestamp }
+    }
+
+    /**
+     * Merge readings into one history series, oldest to newest.
+     *
+     * Within a source, a reading at the exact same instant is the same sample
+     * and the incoming copy wins. Across sources the CGM feed wins: a pump
+     * reading within [SAME_SAMPLE] of a CGM reading is dropped (the pump's
+     * copy is a backup for outages). Distinct readings are never merged,
+     * however close.
+     */
+    fun mergeReadings(base: List<GlucoseReading>, incoming: List<GlucoseReading>): List<GlucoseReading> {
+        val byInstant = LinkedHashMap<Pair<GlucoseSource, Instant>, GlucoseReading>()
+        for (r in base) byInstant[r.source to r.timestamp] = r
+        for (r in incoming) byInstant[r.source to r.timestamp] = r
+        val all = byInstant.values.sortedBy { it.timestamp }
+        val cgmTimes = all.filter { it.source == GlucoseSource.Cgm }.map { it.timestamp.toEpochMilliseconds() }
+        return all.filter { it.source == GlucoseSource.Cgm || !hasNear(cgmTimes, it.timestamp.toEpochMilliseconds()) }
+    }
+
+    /** Drop readings older than the stats window plus a margin. */
+    fun trimHistory(readings: List<GlucoseReading>, now: Instant): List<GlucoseReading> {
+        val cutoff = now - HISTORY_KEEP
+        val first = readings.firstOrNull() ?: return readings
+        return if (first.timestamp < cutoff) readings.filter { it.timestamp >= cutoff } else readings
+    }
+
+    private fun hasNear(sortedMillis: List<Long>, t: Long): Boolean {
+        val tolerance = SAME_SAMPLE.inWholeMilliseconds
+        var lo = 0
+        var hi = sortedMillis.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val d = sortedMillis[mid] - t
+            if (abs(d) <= tolerance) return true
+            if (d < 0) lo = mid + 1 else hi = mid - 1
+        }
+        return false
     }
 }

@@ -1,0 +1,6 @@
+{
+  "name": "pumpdash",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Only here so EAS can read app.json. The app itself is Kotlin and SwiftUI; there are no npm dependencies."
+}

@@ -45,6 +45,14 @@ data class PollingConfig(
      */
     val overdueRetryInterval: Duration? = null,
     val overdueRetryLimit: Int = 3,
+    /**
+     * After a rejected password, the saved one is tried again only after these
+     * waits, then never: enough to ride out a temporary lock or a network
+     * hiccup, too few to lock an account whose password really changed.
+     * Empty (the default) stops at the first rejection, which is right for a
+     * token-based sign-in where retrying cannot help.
+     */
+    val authRetryDelays: List<Duration> = emptyList(),
 )
 
 enum class FailureKind {
@@ -65,7 +73,7 @@ enum class PollingState {
     BackingOff,
     /** Too many failures in a row. Nothing scheduled until [PollingPolicy.resume]. */
     Open,
-    /** Auth failure. Nothing scheduled until the user signs in again. */
+    /** Auth failure with no retries left. Nothing scheduled until the user signs in again. */
     NeedsSignIn,
 }
 
@@ -102,7 +110,12 @@ class PollingPolicy(
     private var nextAllowedAt: Instant? = null
     private var lastUploadAt: Instant? = null
     private var overdueRetriesUsed: Int = 0
+    private var authRetriesUsed: Int = 0
     private val uploadGaps = ArrayDeque<Duration>()
+
+    /** The service refused the credentials; a retry may be scheduled, or polling has stopped. */
+    var authRejected: Boolean = false
+        private set
 
     /** Median gap between the observed uploads, or null before two uploads have been seen. */
     val learnedCadence: Duration?
@@ -141,6 +154,8 @@ class PollingPolicy(
     fun onSuccess(now: Instant, uploadAt: Instant? = null) {
         consecutiveFailures = 0
         backoff = Duration.ZERO
+        authRejected = false
+        authRetriesUsed = 0
         if (state != PollingState.NeedsSignIn) state = PollingState.Active
         if (uploadAt != null) recordUpload(uploadAt)
         nextAllowedAt = now + jittered(scheduleInterval(now))
@@ -149,6 +164,14 @@ class PollingPolicy(
     /** A poll failed. [retryAfter] is the server's `Retry-After`, if it sent one. */
     fun onFailure(now: Instant, kind: FailureKind, retryAfter: Duration? = null) {
         if (kind == FailureKind.Auth) {
+            authRejected = true
+            val delays = config.authRetryDelays
+            if (authRetriesUsed < delays.size) {
+                state = PollingState.BackingOff
+                nextAllowedAt = now + delays[authRetriesUsed]
+                authRetriesUsed += 1
+                return
+            }
             state = PollingState.NeedsSignIn
             nextAllowedAt = null
             return
@@ -197,6 +220,17 @@ class PollingPolicy(
     }
 
     /**
+     * Whether a user-initiated poll (pull to refresh, app opened) may skip the
+     * schedule. Never while credentials stand rejected: resending a rejected
+     * password on every app open is how accounts get locked.
+     */
+    fun mayForcePoll(now: Instant): Boolean = when {
+        state == PollingState.NeedsSignIn -> false
+        authRejected -> mayPoll(now)
+        else -> true
+    }
+
+    /**
      * App came to the foreground. Closes an open circuit and allows one poll
      * (still subject to [PollingConfig.minInterval]). Does nothing for
      * [PollingState.NeedsSignIn]; only [reset] clears that.
@@ -213,6 +247,8 @@ class PollingPolicy(
     /** User signed in again or explicitly reset. Forgets the rate-limit slowdown too. */
     fun reset() {
         state = PollingState.Active
+        authRejected = false
+        authRetriesUsed = 0
         consecutiveFailures = 0
         backoff = Duration.ZERO
         rateLimitFactor = 1.0
@@ -223,6 +259,7 @@ class PollingPolicy(
     fun summary(): JsonObject = buildJsonObject {
         put("state", state.name)
         put("consecutiveFailures", consecutiveFailures)
+        put("authRejected", authRejected)
         put("rateLimitFactor", rateLimitFactor)
         put("baseIntervalSeconds", effectiveBaseInterval.inWholeSeconds)
         put("uploadsObserved", uploadGaps.size + (if (lastUploadAt != null) 1 else 0))

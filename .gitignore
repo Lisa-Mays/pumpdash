@@ -26,6 +26,16 @@ DerivedData/
 *.xcscmblueprint
 Pods/
 
+# EAS cloud iOS builds (eas-cli is run through npx; nothing is installed)
+# .eas/build/ holds the build recipe, not build output: keep it despite build/ above.
+!.eas/build/
+node_modules/
+.expo/
+# ios/ only exists on the EAS build Mac, as a link to iosApp/
+/ios
+*.ipa
+*.dSYM.zip
+
 # Android
 .cxx/
 captures/
@@ -37,6 +47,7 @@ output-metadata.json
 *.p12
 *.mobileprovision
 *.cer
+*.p8
 key.properties
 
 # IDE

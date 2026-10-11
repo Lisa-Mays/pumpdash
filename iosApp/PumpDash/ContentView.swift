@@ -132,8 +132,15 @@ struct GlucoseHeroView: View {
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
+            // Out of range said in words too, not by colour alone.
+            if !display.zoneLabel.isEmpty {
+                Text(display.zoneLabel)
+                    .font(.headline)
+                    .foregroundStyle(Theme.zoneColor(display.zone))
+            }
             if !display.trendText.isEmpty {
-                Text(display.trendText).font(.subheadline)
+                Text(display.deltaText.isEmpty ? display.trendText : "\(display.trendText) · \(display.deltaText)")
+                    .font(.subheadline)
             }
             if !display.summaryText.isEmpty {
                 Text(display.summaryText)
@@ -153,18 +160,21 @@ struct StatsRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            stat("Average", display.averageText, unit: "mg/dL")
-            stat("In range", display.timeInRangeText, unit: "%")
-            stat("IOB", display.iobText, unit: "")
-            stat("Carbs today", display.carbsText, unit: "")
+            // Average and time in range always cover the last 24 hours, whatever the chart shows.
+            stat("24h avg", display.averageText, unit: "mg/dL")
+            stat("24h in range", display.timeInRangeText, unit: "%")
+            stat("IOB", display.iobText, unit: "", dim: display.pumpIsStale)
+            stat("Carbs today", display.carbsText, unit: "", dim: display.pumpIsStale)
         }
     }
 
-    private func stat(_ label: String, _ value: String, unit: String) -> some View {
+    /// `dim`: a last-known value that is no longer current.
+    private func stat(_ label: String, _ value: String, unit: String, dim: Bool = false) -> some View {
         VStack(spacing: 2) {
             Text(value).font(.headline.monospacedDigit())
             Text(unit.isEmpty ? label : "\(label) \(unit)").font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
         }
+        .opacity(dim ? 0.55 : 1)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))

@@ -1,6 +1,8 @@
 package com.pumpdash.core.tandem
 
+import com.pumpdash.core.auth.InMemorySecretStore
 import com.pumpdash.core.auth.TokenStore
+import com.pumpdash.core.auth.platformSecretStore
 import kotlin.time.Instant
 import com.pumpdash.core.auth.platformTokenStore
 import com.pumpdash.core.net.PollingPolicy
@@ -27,6 +29,7 @@ class TandemStack internal constructor(
     userAgent: String,
     zone: TimeZone,
     private val clock: () -> Instant,
+    sessionStore: TandemSessionStore = TandemSessionStore(InMemorySecretStore()),
 ) {
     /**
      * @param regionId "US" or "EU".
@@ -36,14 +39,17 @@ class TandemStack internal constructor(
     constructor(regionId: String, keychainGroup: String?, userAgent: String, pumpZoneId: String?) : this(
         region = TandemRegion.byId(regionId),
         store = platformTokenStore("tandem-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup),
-        http = HttpClient(),
+        http = com.pumpdash.core.dashboard.pumpDashHttpClient(),
         userAgent = userAgent,
         zone = pumpZoneId?.let { runCatching { TimeZone.of(it) }.getOrNull() } ?: TimeZone.currentSystemDefault(),
         clock = { Clock.System.now() },
+        sessionStore = TandemSessionStore(
+            platformSecretStore("tandem-session-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup),
+        ),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock)
+    val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock, sessionStore = sessionStore)
     val client: TandemSourceClient = TandemSourceClient(auth, http, userAgent)
     val policy: PollingPolicy = PollingPolicy()
     val provider: TandemSourceProvider = TandemSourceProvider(
@@ -63,6 +69,25 @@ class TandemStack internal constructor(
         auth.completeSignIn(flow, code)
         policy.reset()
     }
+
+    /**
+     * Sign-in that also keeps Tandem's session, so the 30-minute token renews
+     * in the background instead of asking the user to sign in again.
+     * [sessionCookies] maps each of [sessionCookieUrls] to the Cookie header
+     * the sign-in web view holds for it, read the moment the code arrives.
+     */
+    @Throws(Exception::class)
+    suspend fun completeSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>) {
+        auth.completeSignIn(flow, code)
+        auth.rememberSession(sessionCookies)
+        policy.reset()
+    }
+
+    /** Pages whose cookies the sign-in web view should hand to [completeSignIn]. */
+    fun sessionCookieUrls(): List<String> = region.sessionCookieUrls
+
+    /** Whether the token can renew without the user (a sign-in session is held). */
+    suspend fun keepsSession(): Boolean = auth.hasSession()
 
     suspend fun isSignedIn(): Boolean = auth.isSignedIn()
 

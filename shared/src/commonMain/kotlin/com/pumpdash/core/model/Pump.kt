@@ -3,8 +3,15 @@ package com.pumpdash.core.model
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
+/**
+ * Standard: a wizard bolus. Automatic: a Control-IQ correction, which skips
+ * the wizard. Combo: a standard bolus with an extended part started within
+ * two minutes of it. Override is no longer derived (the pump-logs feed has no
+ * override flag in the events PumpDash keeps) but stays decodable in saved
+ * snapshots.
+ */
 @Serializable
-enum class BolusType { Standard, Automatic, Override }
+enum class BolusType { Standard, Automatic, Override, Combo }
 
 @Serializable
 data class BolusEvent(
@@ -62,6 +69,16 @@ data class PumpStatus(
     val lastSiteChange: Instant? = null,
     val lastUploadTime: Instant? = null,
     val activeExtendedBolus: ActiveExtendedBolus? = null,
+    /**
+     * When the pump last reported, i.e. its newest IOB snapshot (event 81).
+     * Tandem's UTC time for it when known, else the pump clock. Estimates
+     * run forward from here, and "Pump data" ages are measured from it.
+     */
+    val dataTime: Instant? = null,
+    /** IOB was projected forward from [dataTime], not read off the pump. */
+    val iobEstimated: Boolean = false,
+    /** Insulin remaining was projected forward from [dataTime]. */
+    val insulinEstimated: Boolean = false,
     /** Pump-profile high glucose threshold, mg/dL. */
     val highThreshold: Int? = null,
     /** Pump-profile low glucose threshold, mg/dL. */
@@ -102,12 +119,7 @@ data class DashboardSnapshot(
     val status: ConnectionStatus = ConnectionStatus.Disconnected,
     val updatedAt: Instant? = null,
 ) {
-    /** Thresholds actually in force: pump profile wins over the defaults. */
+    /** Thresholds actually in force: sensible pump-profile values win over the defaults. */
     val ranges: GlucoseRange
-        get() = GlucoseRange(
-            urgentLow = GlucoseRange.Default.urgentLow,
-            low = pump.lowThreshold ?: GlucoseRange.Default.low,
-            high = pump.highThreshold ?: GlucoseRange.Default.high,
-            urgentHigh = GlucoseRange.Default.urgentHigh,
-        )
+        get() = GlucoseRange.forPump(pump.lowThreshold, pump.highThreshold)
 }

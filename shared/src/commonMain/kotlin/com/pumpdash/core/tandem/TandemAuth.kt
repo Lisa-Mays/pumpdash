@@ -5,12 +5,14 @@ import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.auth.TokenStore
 import com.pumpdash.core.auth.randomState
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.Parameters
 import io.ktor.http.URLBuilder
+import io.ktor.http.takeFrom
 import io.ktor.http.Url
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.sync.Mutex
@@ -124,8 +126,13 @@ class TandemAuth(
     private val clock: () -> Instant = { Clock.System.now() },
     /** Refresh this long before actual expiry. */
     private val leeway: Duration = 60.seconds,
+    /** Tandem's sign-in session, for renewing without a refresh token. Null disables silent renewal. */
+    private val sessionStore: TandemSessionStore? = null,
 ) {
     private val refreshMutex = Mutex()
+
+    /** Same engine, but redirects are inspected by hand: the code arrives in a Location header. */
+    private val noRedirect: HttpClient by lazy { http.config { followRedirects = false } }
 
     fun startSignIn(offlineAccess: Boolean = true): SignInFlow {
         val scopes = buildList {
@@ -155,7 +162,25 @@ class TandemAuth(
 
     suspend fun isSignedIn(): Boolean = store.load() != null
 
-    suspend fun signOut() = store.clear()
+    /** Forget the tokens and the sign-in session. */
+    suspend fun signOut() {
+        store.clear()
+        sessionStore?.clear()
+    }
+
+    /**
+     * Keep Tandem's sign-in session from the web view, so the token can be
+     * renewed without the user signing in again. [cookiesByUrl] maps each of
+     * [TandemRegion.sessionCookieUrls] to the Cookie header the web view
+     * holds for it. Call right after [completeSignIn].
+     */
+    suspend fun rememberSession(cookiesByUrl: Map<String, String>) {
+        val store = sessionStore ?: return
+        store.save(TandemSession.fromCookieHeaders(cookiesByUrl, clock()))
+    }
+
+    /** Whether a sign-in session is held for silent renewal. */
+    suspend fun hasSession(): Boolean = sessionStore?.load() != null
 
     /** Identity claims from the stored id token, or null when signed out. */
     suspend fun identity(): TandemIdentity? = store.load()?.idToken?.let { decodeIdentity(it) }
@@ -183,31 +208,97 @@ class TandemAuth(
         refresh(latest).accessToken
     }
 
+    /**
+     * Renewal order, as on desktop: the refresh token if Tandem ever issued
+     * one, then a silent re-authorize on the saved sign-in session (no
+     * password, no web view), then nothing: the user signs in again. A
+     * network or server failure anywhere in here propagates with the tokens
+     * kept, so polling backs off and tries later instead of signing out.
+     */
     private suspend fun refresh(set: TokenSet): TokenSet {
         val refreshToken = set.refreshToken
-        if (refreshToken == null) {
-            store.clear()
-            throw AuthRequiredException("Access token expired and Tandem issued no refresh token")
-        }
-        val fresh = try {
-            tokenRequest(
-                Parameters.build {
-                    append("grant_type", "refresh_token")
-                    append("client_id", region.clientId)
-                    append("refresh_token", refreshToken)
-                },
-            )
-        } catch (e: TandemApiException) {
-            if (e.status in 400..499) {
-                store.clear()
-                throw AuthRequiredException("Refresh rejected (${e.status})")
+        if (refreshToken != null) {
+            val fresh = try {
+                tokenRequest(
+                    Parameters.build {
+                        append("grant_type", "refresh_token")
+                        append("client_id", region.clientId)
+                        append("refresh_token", refreshToken)
+                    },
+                )
+            } catch (e: TandemApiException) {
+                if (e.status !in 400..499) throw e
+                null
             }
-            throw e
+            if (fresh != null) {
+                // Some IdPs omit the refresh token on refresh; keep the one we have.
+                val merged = if (fresh.refreshToken == null) fresh.copy(refreshToken = refreshToken) else fresh
+                store.save(merged)
+                return merged
+            }
         }
-        // Some IdPs omit the refresh token on refresh; keep the one we have.
-        val merged = if (fresh.refreshToken == null) fresh.copy(refreshToken = refreshToken) else fresh
-        store.save(merged)
-        return merged
+        silentRenew()?.let { return it }
+        store.clear()
+        sessionStore?.clear()
+        throw AuthRequiredException(
+            if (refreshToken != null) "Refresh rejected and the Tandem session has ended" else "Tandem session ended; sign in again",
+        )
+    }
+
+    /**
+     * Re-run the authorize step with the saved session cookie, the way the
+     * Source site renews in the background. Returns the new tokens, or null
+     * when there is no session or Tandem has ended it (it answers with its
+     * sign-in page, or an error that means "sign in again"). Throws on an
+     * outage, so a temporary failure never signs the user out.
+     */
+    private suspend fun silentRenew(): TokenSet? {
+        val sessions = sessionStore ?: return null
+        var session = sessions.load() ?: return null
+        val flow = startSignIn(offlineAccess = false)
+        var url = flow.authorizeUrl
+        repeat(MAX_RENEW_HOPS) {
+            val host = Url(url).host
+            val response = noRedirect.get(url) {
+                header(HttpHeaders.UserAgent, userAgent)
+                header(HttpHeaders.Accept, "text/html,application/xhtml+xml,*/*")
+                session.cookieHeader(host)?.let { header(HttpHeaders.Cookie, it) }
+            }
+            session = session.withSetCookies(host, response.headers.getAll(HttpHeaders.SetCookie).orEmpty(), clock())
+            val status = response.status.value
+            if (status == 429 || status >= 500) {
+                sessions.save(session)
+                throw TandemApiException(status, "Tandem sign-in is unavailable", retryAfterOf(response.headers[HttpHeaders.RetryAfter]))
+            }
+            val location = response.headers[HttpHeaders.Location]
+            if (status !in 300..399 || location == null) {
+                // A page instead of a redirect: the sign-in form. The session is gone.
+                return null
+            }
+            val next = URLBuilder(url).takeFrom(location).buildString()
+            when (val decision = flow.onNavigation(next)) {
+                is NavigationDecision.Complete -> {
+                    val set = try {
+                        completeSignIn(flow, decision.code)
+                    } catch (e: TandemApiException) {
+                        // A code the token endpoint refuses will not work next time either.
+                        if (e.status in 400..499) return null
+                        sessions.save(session)
+                        throw e
+                    }
+                    sessions.save(session.copy(savedAt = clock()))
+                    return set
+                }
+                is NavigationDecision.Failed -> {
+                    if (decision.error in REAUTH_ERRORS) return null
+                    sessions.save(session)
+                    throw TandemApiException(503, "Tandem sign-in is unavailable (${decision.error})")
+                }
+                is NavigationDecision.Redirect -> url = decision.url
+                NavigationDecision.Allow -> url = next
+            }
+        }
+        return null
     }
 
     private suspend fun tokenRequest(form: Parameters): TokenSet {
@@ -238,6 +329,15 @@ class TandemAuth(
 
     companion object {
         const val DEFAULT_USER_AGENT = "PumpDash/1.0"
+
+        /** Redirects followed during a silent renewal before giving up. */
+        private const val MAX_RENEW_HOPS = 5
+
+        /**
+         * Authorize errors that mean "sign in again". Anything else
+         * (server_error, temporarily_unavailable) is an outage, not a signed-out user.
+         */
+        private val REAUTH_ERRORS = setOf("login_required", "access_denied", "interaction_required", "consent_required")
 
         fun retryAfterOf(header: String?): Duration? = header?.trim()?.toLongOrNull()?.seconds
 

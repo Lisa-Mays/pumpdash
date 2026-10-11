@@ -34,7 +34,8 @@ import com.pumpdash.core.tandem.SignInFlow
 /**
  * Tandem's own sign-in page in a WebView. The password goes to Tandem and
  * nowhere else; the app only sees the authorization code on the redirect,
- * which the shared SignInFlow recognises and the view model exchanges.
+ * which the shared SignInFlow recognises and the view model exchanges, and
+ * Tandem's session cookie, which renews the token later without the user.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -56,7 +57,8 @@ fun TandemSignInScreen(vm: AppViewModel) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    // Session cookies only for this sign-in; tokens, not cookies, are what we keep.
+                    // Start clean. Tandem's session cookie is copied into the
+                    // Keystore when sign-in completes and wiped from the WebView.
                     CookieManager.getInstance().removeAllCookies(null)
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
@@ -69,7 +71,13 @@ fun TandemSignInScreen(vm: AppViewModel) {
                                     is NavigationDecision.Redirect -> { view.loadUrl(decision.url); true }
                                     is NavigationDecision.Complete -> {
                                         busy = true
-                                        vm.completeTandemSignIn(flow, decision.code) { msg -> busy = false; error = msg }
+                                        // Tandem's sign-in session, so the 30-minute token can renew in the
+                                        // background. Copied to the Keystore, then cleared from the WebView.
+                                        val cookies = CookieManager.getInstance()
+                                        val session = vm.tandemSessionCookieUrls().associateWith { cookies.getCookie(it).orEmpty() }
+                                        cookies.removeAllCookies(null)
+                                        cookies.flush()
+                                        vm.completeTandemSignIn(flow, decision.code, session) { msg -> busy = false; error = msg }
                                         true
                                     }
                                     is NavigationDecision.Failed -> {
