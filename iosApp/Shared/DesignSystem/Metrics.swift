@@ -34,6 +34,8 @@ enum Metrics {
     static let tileRadius: CGFloat = 16
     /// Chips and tags.
     static let chipRadius: CGFloat = 8
+    /// The desktop board's pills: the top and bottom bars and the chart window.
+    static let pillRadius: CGFloat = 10
     /// Hairline card edge.
     static let hairline: CGFloat = 0.5
 }

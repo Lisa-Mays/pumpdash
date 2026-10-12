@@ -18,10 +18,6 @@ struct CardEditorView: View {
         model.tandemSignedIn || model.display?.pumpConfigured == true
     }
 
-    private var reachable: Set<DashboardContent.CardID> {
-        DashboardContent.reachable(showsPump: pumpConnected)
-    }
-
     var body: some View {
         List {
             Section {
@@ -32,7 +28,7 @@ struct CardEditorView: View {
             } header: {
                 ListHeader(text: "Detail cards")
             } footer: {
-                ListFooter(text: "Drag the handles to change the order. A hidden card leaves Home, but its value stays in the overview, and tapping it there still opens the card.")
+                ListFooter(text: "Drag the handles to change the order. Hiding a card only takes it off Home: the bars keep their values, and a bar item still opens its card. Turn a card back on here at any time.")
             }
             .clinicalRow()
 
@@ -75,10 +71,7 @@ struct CardEditorView: View {
                     Text(id.title)
                         .textRole(.body, color: layout.isHidden(id) ? Palette.textSecondary : Palette.textPrimary)
                     if layout.isHidden(id) {
-                        // Without a pump, nothing in the overview opens this card, so it stays.
-                        Text(reachable.contains(id) || (id.needsPump && !pumpConnected)
-                             ? "Hidden from Home" : "Stays on Home until your pump is connected")
-                            .textRole(.caption)
+                        Text("Hidden from Home").textRole(.caption)
                     } else if id.needsPump && !pumpConnected {
                         Text("Appears once your pump is connected").textRole(.caption)
                     }

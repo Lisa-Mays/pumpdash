@@ -1,9 +1,10 @@
 import Foundation
 
-/// The user's arrangement of the detail cards below the overview: their order
-/// and which ones are hidden. The overview itself never moves or hides, so
-/// every value stays on screen; hiding a card only removes its long form, and
-/// its chip still opens it.
+/// The user's arrangement of the detail cards below the bars: their order and
+/// which ones are hidden. The bars never move or hide, so their values stay on
+/// screen; hiding a card only takes its long form off Home. A hidden card with
+/// an item in the bars still opens from it; any hidden card comes back from
+/// the Dashboard cards screen.
 ///
 /// Saved on the phone as one short line, e.g. "glucose,-average,iob,...", where
 /// a leading minus marks a hidden card. The default layout saves as "".

@@ -1,9 +1,9 @@
 import SwiftUI
 import PumpDashCore
 
-/// Home: one scrolling dashboard laid out like the desktop board in a smaller
-/// format. The compact overview stays together at the top (chips, the glucose
-/// hero, the chart, the pump row); the detail cards start right below it.
+/// Home: one scrolling dashboard laid out like the desktop board in phone
+/// form. The board stays together at the top (the top bar, the glucose
+/// reading and chart, the bottom bar); the detail cards start right below it.
 /// Tapping anything in the overview opens its card, scrolls to it and marks it
 /// briefly. Cards open and close independently, and several can stay open.
 /// The user picks the cards' order and which are shown (Edit cards); a hidden
@@ -129,10 +129,8 @@ struct HomeView: View {
             }
 
         let present = content.cards.map(\.id)
-        // Nothing in the overview opens these right now, so they stay even if hidden.
-        let pinned = Set(present).subtracting(content.reachable)
-        let shown = layout.shown(among: present, pinned: pinned).compactMap { id in content.cards.first { $0.id == id } }
-        let hiddenCount = layout.hiddenCards(among: present, pinned: pinned).count
+        let shown = layout.shown(among: present).compactMap { id in content.cards.first { $0.id == id } }
+        let hiddenCount = layout.hiddenCards(among: present).count
 
         HStack(alignment: .center) {
             Text("Details")
@@ -157,7 +155,7 @@ struct HomeView: View {
             ) { toggle(card.id) }
             // The lifted preview keeps the card's rounded corners.
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous))
-            .contextMenu { cardMenu(card.id, present: present, pinned: pinned) }
+            .contextMenu { cardMenu(card.id, present: present) }
             .id(card.id.rawValue)
         }
 
@@ -183,36 +181,35 @@ struct HomeView: View {
             .padding(.top, Spacing.xs)
     }
 
-    /// The compact instrument panel: chips, glucose, chart, pump row, kept together.
+    /// The board, as on the desktop in phone form: the top bar (IOB, last
+    /// bolus, battery, pump data), the glucose reading and chart on black, then
+    /// the bottom bar (site, sensor, carbs, insulin, average). Thin full-width
+    /// rules frame the bars. Every item opens its card; the chart's event lane
+    /// opens Events.
     private func overview(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: Metrics.tileSpacing) {
-            ChipRow(items: c.chips) { item in
-                OverviewChip(item: item, accent: accent(for: item.destination)) { open(item.destination, proxy) }
+        VStack(spacing: 0) {
+            if !c.topBar.isEmpty {
+                BarStack(items: c.topBar) { open($0, proxy) }
+                    .padding(.bottom, Spacing.xs)
+                    .barRule(.bottom)
             }
-            DataCard {
-                GlucoseHeroView(display: d) { open(.glucose, proxy) }
-            }
-            GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 180) { model.changeWindow(hours: $0) }
-            if !c.pumpChips.isEmpty {
-                ChipRow(items: c.pumpChips) { item in
-                    OverviewChip(item: item) { open(item.destination, proxy) }
-                }
-                ChipRow(items: c.pumpFacts) { item in
-                    PumpFact(item: item) { open(item.destination, proxy) }
-                }
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xs)
-                .surface(.card, radius: Metrics.tileRadius)
-            }
-        }
-    }
 
-    /// The value colour of a current chip, as on the desktop board.
-    private func accent(for id: DashboardContent.CardID) -> Color {
-        switch id {
-        case .iob: return Palette.accent
-        case .timeInRange: return Palette.zone("InRange").ink
-        default: return Palette.textPrimary
+            GlucoseHeroView(display: d) { open(.glucose, proxy) }
+                .padding(.vertical, Spacing.s)
+
+            GlucoseChartView(
+                display: d, hours: model.chartHours, chartHeight: 150, showsTitle: false,
+                onWindowChange: { model.changeWindow(hours: $0) },
+                onOpenEvents: c.card(.events) == nil ? nil : { open(.events, proxy) }
+            )
+            .padding(.bottom, Spacing.s)
+
+            if !c.bottomBar.isEmpty {
+                BarStack(items: c.bottomBar) { open($0, proxy) }
+                    .padding(.vertical, Spacing.xs)
+                    .barRule(.top)
+                    .barRule(.bottom)
+            }
         }
     }
 
@@ -270,21 +267,18 @@ struct HomeView: View {
 
     /// Long-press on a card: move it among the shown cards, hide it, or edit all.
     @ViewBuilder
-    private func cardMenu(_ id: DashboardContent.CardID, present: [DashboardContent.CardID],
-                          pinned: Set<DashboardContent.CardID>) -> some View {
+    private func cardMenu(_ id: DashboardContent.CardID, present: [DashboardContent.CardID]) -> some View {
         Button("Move up", systemImage: "arrow.up") {
-            changeLayout { $0.moveShown(id, by: -1, among: present, pinned: pinned) }
+            changeLayout { $0.moveShown(id, by: -1, among: present) }
         }
-        .disabled(!layout.canMove(id, by: -1, among: present, pinned: pinned))
+        .disabled(!layout.canMove(id, by: -1, among: present))
         Button("Move down", systemImage: "arrow.down") {
-            changeLayout { $0.moveShown(id, by: 1, among: present, pinned: pinned) }
+            changeLayout { $0.moveShown(id, by: 1, among: present) }
         }
-        .disabled(!layout.canMove(id, by: 1, among: present, pinned: pinned))
-        // A card nothing in the overview opens can't leave Home.
+        .disabled(!layout.canMove(id, by: 1, among: present))
         Button("Hide card", systemImage: "eye.slash") {
             changeLayout { $0.setHidden(id, true) }
         }
-        .disabled(pinned.contains(id))
         Divider()
         Button("Edit cards", systemImage: "slider.horizontal.3") { showsEditor = true }
     }
@@ -356,6 +350,7 @@ struct HomeView: View {
             carbsText: d.carbsText,
             carbsCoverToday: d.carbsCoverToday,
             readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
+            pumpDataAgeMinutes: Int(d.pumpDataAgeMinutes), lastBolusAgeText: d.lastBolusAgeText,
             glucoseSource: d.glucoseSource, cgmCheckedText: d.cgmCheckedText,
             checkLine: check.text, problems: model.problems, showsPump: pumpConnected
         )

@@ -35,7 +35,8 @@ struct GlucoseHeroContent: Equatable {
     /// own word, icon and fill style.
     enum Chip: Equatable {
         case none
-        /// The reading is old or the link is down. It stays on screen, marked as not live.
+        /// Not used by the hero any more (a delayed reading keeps its zone chip and
+        /// says "Delayed" on its age line); kept for any screen that wants the word.
         case notLive
         case inRange
         /// Out of range, with the shared module's word ("LOW", "URGENT HIGH").
@@ -53,13 +54,17 @@ struct GlucoseHeroContent: Equatable {
     let freshness: SourceFreshness
     /// "Last reading 120 mg/dL · 1h 1m ago" when the newest reading is too old to show, or "".
     let lastReadingLine: String
-    /// Grey value and arrow: the reading is not live, or there is none.
+    /// Grey value and arrow: only when readings have stopped (no current
+    /// value to show). A late reading keeps its zone colour and is [delayed].
     let dimmed: Bool
+    /// The reading is late or the link is down: shown in its zone colour, with
+    /// "Delayed" and a warning icon on the age line, so it never reads as live.
+    let delayed: Bool
     let zoneName: String
     let chip: Chip
     /// "Rising slightly · +5 mg/dL", "Trend unavailable", "No reading", or "".
     let trendLine: String
-    /// "CGM · 3 minutes ago", "CGM via pump · 14 minutes ago · stale", or "".
+    /// "CGM · 3 minutes ago", "Delayed · CGM via pump · 14 minutes ago", or "".
     let ageLine: String
     let ageIsWarning: Bool
     /// "Reading taken at 11:42 PM", shown on request, or "".
@@ -78,7 +83,8 @@ struct GlucoseHeroContent: Equatable {
         let anyReading = i.glucoseText != Self.noValue
         // Past the unavailable cutoff the old value is not shown as the current one.
         hasReading = anyReading && freshness != .unavailable
-        dimmed = i.readingIsStale || freshness != .fresh || !hasReading
+        delayed = hasReading && (i.readingIsStale || freshness != .fresh)
+        dimmed = !hasReading
         let shown = i.showMmol ? i.glucoseMmolText : i.glucoseText
         value = hasReading ? shown : Self.noValue
         unit = i.showMmol ? "mmol/L" : "mg/dL"
@@ -90,8 +96,6 @@ struct GlucoseHeroContent: Equatable {
 
         if !hasReading {
             chip = .none
-        } else if dimmed {
-            chip = .notLive
         } else if i.zoneName == "InRange" {
             chip = .inRange
         } else if !i.zoneLabel.isEmpty {
@@ -108,19 +112,21 @@ struct GlucoseHeroContent: Equatable {
             trendLine = anyReading ? "No recent reading" : "No reading"
         } else if hasTrend {
             trendLine = i.deltaText.isEmpty ? i.trendText : "\(i.trendText) · \(i.deltaText)"
-        } else if dimmed {
-            // The chip and the age line already say why there is no trend.
+        } else if delayed {
+            // The age line already says why there is no trend.
             trendLine = ""
         } else {
             trendLine = "Trend unavailable"
         }
 
         if hasReading && !i.readingAgeText.isEmpty {
-            ageLine = "\(source) · \(i.readingAgeText)"
+            ageLine = delayed
+                ? "Delayed · \(source) · \(Self.ageOnly(i.readingAgeText))"
+                : "\(source) · \(i.readingAgeText)"
         } else {
             ageLine = ""
         }
-        ageIsWarning = hasReading && dimmed
+        ageIsWarning = delayed
         clockLine = i.readingClockText.isEmpty ? "" : "Reading taken at \(i.readingClockText)"
         checkLine = i.cgmCheckedText.isEmpty ? "" : "Dexcom checked \(i.cgmCheckedText)"
         summary = hasReading ? i.summaryText : ""
@@ -139,7 +145,9 @@ struct GlucoseHeroContent: Equatable {
             case .none: break
             }
             if !trendLine.isEmpty { spoken.append(Self.speakable(trendLine)) }
-            if !ageLine.isEmpty { spoken.append("\(source) reading \(Self.speakable(i.readingAgeText))") }
+            if !ageLine.isEmpty {
+                spoken.append("\(delayed ? "delayed, " : "")\(source) reading \(Self.speakable(Self.ageOnly(i.readingAgeText)))")
+            }
             if !i.readingClockText.isEmpty { spoken.append("taken at \(i.readingClockText)") }
         } else if !lastReadingLine.isEmpty {
             spoken.append("Glucose, no recent reading")

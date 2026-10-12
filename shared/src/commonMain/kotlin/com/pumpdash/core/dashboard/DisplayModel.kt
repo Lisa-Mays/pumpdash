@@ -213,6 +213,14 @@ data class DisplayModel(
     val statsCoverageHours: Int = 0,
     /** Day of [lastBolusText]'s time: "Today", "Yesterday", "8/16", or "". The pump log covers a week. */
     val lastBolusDayText: String = "",
+    /**
+     * Whole minutes from [pumpDataText]'s time to the same moment the text was
+     * made, or -1 with no pump data. Lets a screen colour the age without
+     * re-reading the clock, so the colour and the words always agree.
+     */
+    val pumpDataAgeMinutes: Int = -1,
+    /** "1h ago" since [lastBolusText]'s time, or "". */
+    val lastBolusAgeText: String = "",
 ) {
     companion object {
         const val TREND_UNKNOWN = "Unknown"
@@ -407,6 +415,8 @@ object DisplayModelBuilder {
             carbsCoverToday = s.dailyCarbs != null && pump.dataTime?.let { sameDay(it, now, zone) } == true,
             statsCoverageHours = minOf(24, day.size * 5 / 60),
             lastBolusDayText = s.lastBolus?.let { dayLabel(it.timestamp, now, zone) } ?: "",
+            pumpDataAgeMinutes = dataTime?.let { maxOf(0L, (now - it).inWholeMinutes).toInt() } ?: -1,
+            lastBolusAgeText = s.lastBolus?.let { TimeFormat.timeSinceShort(it.timestamp, now) } ?: "",
         )
     }
 

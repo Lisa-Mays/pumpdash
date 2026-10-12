@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import UIKit
 import PumpDashCore
 
 /// Glucose line over the window with the range band, an event lane and the
@@ -13,9 +14,13 @@ import PumpDashCore
 struct GlucoseChartView: View {
     let display: DisplayModel
     let hours: Int
-    /// Glucose lane height: 220 on Home, taller on Trends.
+    /// Glucose lane height: shorter on Home, taller on Trends.
     var chartHeight: CGFloat = 220
+    /// "Glucose" over the panel. Off on Home, where the reading sits right above it.
+    var showsTitle = true
     let onWindowChange: (Int) -> Void
+    /// Opens the Events card from the event lane (Home only).
+    var onOpenEvents: (() -> Void)? = nil
 
     private struct Plotted: Identifiable {
         let id: Int
@@ -117,6 +122,14 @@ struct GlucoseChartView: View {
         [Double(display.urgentLowLine), lowLine, highLine, Double(display.urgentHighLine), 300.0]
     }
 
+    /// The labelled lines: all of them, less the urgent-low label when the
+    /// lane is too short to keep it clear of the low label (its line stays).
+    private var yLabelValues: Set<Double> {
+        let urgentLow = Double(display.urgentLowLine)
+        let gap = (lowLine - urgentLow) / (yTop - 40.0) * Double(chartHeight)
+        return Set(gap < 16 ? yAxisValues.filter { $0 != urgentLow } : yAxisValues)
+    }
+
     /// Every lane reserves the same width for its y-axis labels, so a time on
     /// one lane sits exactly above the same time on the others.
     @ScaledMetric(relativeTo: .caption2) private var axisLabelWidth: CGFloat = 30
@@ -150,27 +163,25 @@ struct GlucoseChartView: View {
         return "\(ChartAccessibility.label(hours: hours)): \(summary)"
     }
 
+    /// One bordered panel, as on the desktop board: the window pills (and the
+    /// title, off Home) on top, the glucose lane, the event and basal lanes,
+    /// then the colour key and what the axes measure.
     var body: some View {
-        ChartContainer("Glucose", summary: spokenOverview) {
-            SegmentedPicker(
-                title: "Chart window",
-                options: Self.windows,
-                selection: Binding(get: { hours }, set: { onWindowChange($0) })
-            )
-        } content: {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            header
             glucoseChart
             // Events have their own lane, so a marker never covers a reading near the floor.
             if !markers.isEmpty {
-                laneTitle("Events")
-                eventLane
+                eventSection
             }
             // Basal arrives bounded: from the window start to the pump's last
             // report. Past that the delivered rate is unknown, so nothing is drawn.
             if display.basalPoints.count >= 2 {
-                laneTitle("Basal")
-                basalChart
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    laneTitle("Basal")
+                    basalChart
+                }
             }
-        } footer: {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 legend
                 // The axis is always mg/dL, whatever unit the hero shows, so it is said.
@@ -178,15 +189,94 @@ struct GlucoseChartView: View {
                     .textRole(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.top, Spacing.xxs)
         }
+        // On Home, a board panel (tighter, so the plot is wider); on Trends, a card like its neighbours.
+        .padding(.horizontal, showsTitle ? Metrics.cardPadding : Spacing.s)
+        .padding(.bottom, showsTitle ? Metrics.cardPadding : Spacing.s)
+        .padding(.top, showsTitle ? Spacing.xs : Spacing.tight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(.card, radius: showsTitle ? Metrics.cardRadius : Metrics.tileRadius)
+    }
+
+    /// The title and window pills side by side where they fit, stacked where not.
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: Spacing.xs) {
+                if showsTitle {
+                    title
+                    Spacer(minLength: Spacing.xs)
+                }
+                windowPicker
+                if !showsTitle { Spacer(minLength: 0) }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if showsTitle { title.padding(.top, Spacing.xs) }
+                windowPicker
+            }
+        }
+    }
+
+    private var title: some View {
+        Text("Glucose")
+            .textRole(.label)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(spokenOverview)
+    }
+
+    private var windowPicker: some View {
+        PillPicker(
+            title: "Chart window",
+            options: Self.windows,
+            selection: Binding(get: { hours }, set: { onWindowChange($0) })
+        )
     }
 
     /// A lane's name above it, as on the desktop board.
     private func laneTitle(_ title: String) -> some View {
         Text(title)
             .textRole(.label)
-            .padding(.top, Spacing.xxs)
             .accessibilityHidden(true)
+    }
+
+    /// The event lane under its name. On Home a tap anywhere on it opens the
+    /// Events card (a plain tap, so a swipe here still scrolls the page).
+    @ViewBuilder
+    private var eventSection: some View {
+        let lane = VStack(alignment: .leading, spacing: Spacing.tight) {
+            HStack(spacing: Spacing.xxs) {
+                laneTitle("Events")
+                if onOpenEvents != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Palette.textTertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+            eventLane
+        }
+        if let onOpenEvents {
+            lane
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpenEvents)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Events")
+                .accessibilityHint("Shows the pump's events")
+                .accessibilityAddTraits(.isButton)
+        } else {
+            lane
+        }
+    }
+
+    /// Hours between time labels: at most four labels in any window, short
+    /// enough ("10 AM") that they never run into each other.
+    private var labelStrideHours: Int {
+        switch hours {
+        case ...3: return 1
+        case ...6: return 2
+        case ...12: return 3
+        default: return 6
+        }
     }
 
     /// The colours on the chart, each with its word, so colour is never the only key.
@@ -199,7 +289,10 @@ struct GlucoseChartView: View {
         return HStack(spacing: Spacing.s) {
             ForEach(items, id: \.0) { item in
                 HStack(spacing: Spacing.xxs) {
-                    Circle().fill(item.1).frame(width: 7, height: 7)
+                    // Readings are dots; basal is an area, so a square, as on the desktop.
+                    RoundedRectangle(cornerRadius: item.0 == "Basal" ? 1.5 : 3.5, style: .continuous)
+                        .fill(item.0 == "Basal" ? item.1.opacity(0.45) : item.1)
+                        .frame(width: 7, height: 7)
                     Text(item.0).textRole(.caption)
                 }
             }
@@ -217,7 +310,9 @@ struct GlucoseChartView: View {
     }
 
     private var glucoseChart: some View {
-        Chart {
+        // Worked out once per draw, not once per axis label.
+        let labelled = yLabelValues
+        return Chart {
             rangeBand
             glucoseLine
             selectionMarks
@@ -229,7 +324,7 @@ struct GlucoseChartView: View {
                 AxisGridLine()
                     .foregroundStyle(Palette.gridLine)
                 AxisValueLabel {
-                    if let v = value.as(Double.self) {
+                    if let v = value.as(Double.self), labelled.contains(v) {
                         Text(verbatim: "\(Int(v))")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(Palette.textSecondary)
@@ -239,31 +334,25 @@ struct GlucoseChartView: View {
             }
         }
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+            AxisMarks(values: .stride(by: .hour, count: labelStrideHours)) { _ in
                 AxisGridLine()
                     .foregroundStyle(Palette.gridLine)
-                AxisValueLabel(format: .dateTime.hour().minute())
+                AxisValueLabel(format: .dateTime.hour())
                     .font(.caption2)
                     .foregroundStyle(Palette.textSecondary)
             }
         }
         .frame(height: chartHeight)
-        // Inspect: press and hold, then drag. A plain swipe still scrolls the page.
+        // Inspect: press and hold, then drag. A swipe that starts moving on the
+        // chart scrolls the page (a UIKit long press, which the page's scroll
+        // view wins against until the hold registers).
         .chartOverlay { proxy in
             GeometryReader { geo in
-                Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        LongPressGesture(minimumDuration: 0.25)
-                            .sequenced(before: DragGesture(minimumDistance: 0))
-                            .onChanged { value in
-                                guard case .second(true, let drag?) = value else { return }
-                                select(at: drag.location, proxy: proxy, geometry: geo)
-                            }
-                            .onEnded { _ in selectedPointID = nil }
-                    )
-                    .accessibilityHidden(true)
+                HoldToInspect(
+                    onMove: { location in select(at: location, proxy: proxy, geometry: geo) },
+                    onEnd: { selectedPointID = nil }
+                )
+                .accessibilityHidden(true)
             }
         }
         .sensoryFeedback(.selection, trigger: selectedPointID) { _, new in new != nil }
@@ -466,5 +555,73 @@ struct GlucoseChartView: View {
         .chartXAxis(.hidden)
         .frame(height: 50)
         // The footer below names this lane and where it stops.
+    }
+}
+
+/// Press and hold, then drag: a UIKit long-press recogniser over the plot.
+/// A SwiftUI drag on the chart held the page still; this one only begins
+/// once the finger has stayed put for a quarter second, so a swipe that
+/// starts on the chart scrolls the page as usual. While inspecting, the page
+/// stops scrolling until the finger lifts.
+struct HoldToInspect: UIViewRepresentable {
+    var onMove: (CGPoint) -> Void
+    var onEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        hold.minimumPressDuration = 0.25
+        // Moving further than this before the hold registers means a scroll.
+        hold.allowableMovement = 10
+        view.addGestureRecognizer(hold)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onMove = onMove
+        context.coordinator.onEnd = onEnd
+    }
+
+    /// Removed mid-hold (the chart redraws or leaves): the page scrolls again.
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.resumeScrolling()
+    }
+
+    final class Coordinator: NSObject {
+        var onMove: (CGPoint) -> Void = { _ in }
+        var onEnd: () -> Void = {}
+        private weak var pausedScroll: UIScrollView?
+
+        deinit { pausedScroll?.isScrollEnabled = true }
+
+        @objc func changed(_ hold: UILongPressGestureRecognizer) {
+            switch hold.state {
+            case .began:
+                pauseScrolling(above: hold.view)
+                onMove(hold.location(in: hold.view))
+            case .changed:
+                onMove(hold.location(in: hold.view))
+            default:
+                // Ended, cancelled or failed: always give the page its scrolling back.
+                resumeScrolling()
+                onEnd()
+            }
+        }
+
+        private func pauseScrolling(above view: UIView?) {
+            var current = view?.superview
+            while let v = current, !(v is UIScrollView) { current = v.superview }
+            guard let scroll = current as? UIScrollView, scroll.isScrollEnabled else { return }
+            scroll.isScrollEnabled = false
+            pausedScroll = scroll
+        }
+
+        func resumeScrolling() {
+            pausedScroll?.isScrollEnabled = true
+            pausedScroll = nil
+        }
     }
 }

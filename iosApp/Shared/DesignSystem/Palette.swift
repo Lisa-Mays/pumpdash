@@ -3,8 +3,9 @@ import UIKit
 
 /// Every colour PumpDash draws with. Nothing outside this file names a hex value.
 ///
-/// Clinical futurism on dark surfaces: a near-black navy page, opaque
-/// surfaces one and two steps above it, and three accents with fixed jobs.
+/// Clinical futurism on OLED black, matching the desktop board: a true-black
+/// page, near-black opaque surfaces with thin neutral edges, and three accents
+/// with fixed jobs.
 ///   data blue      things that can be tapped, and non-glucose data (basal)
 ///   clinical teal  glucose in range
 ///   caution amber  delayed or old data, a high reading, a low battery
@@ -32,17 +33,22 @@ enum Palette {
     // MARK: surfaces
 
     /// The page behind everything, and behind the navigation and status bars.
-    static let page = dynamic(light: 0xF2F2F7, dark: 0x090D13, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x05070B)
+    static let page = dynamic(light: 0xF2F2F7, dark: 0x000000, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x000000)
     /// Primary surface: every card that holds medical data. Opaque.
-    static let card = dynamic(light: 0xFFFFFF, dark: 0x151D28, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x1A2432)
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x0B0C0F, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x111317)
     /// Elevated surface: tags, badges, meter tracks, overlays on a card.
-    static let elevated = dynamic(light: 0xF2F2F7, dark: 0x243142, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x2C3B4F)
+    static let elevated = dynamic(light: 0xF2F2F7, dark: 0x1A1C21, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x24272D)
     /// Card edge, lit from above: a little brighter at the top, fading down.
     /// This is the only "light" in the interface.
-    static let edgeHighlight = dynamic(light: 0xDADCE3, dark: 0x2A3646, lightHighContrast: 0xB8B8C0, darkHighContrast: 0x4A5A70)
-    static let edgeShade = dynamic(light: 0xE8E9EE, dark: 0x18212D, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x3A4759)
+    static let edgeHighlight = dynamic(light: 0xDADCE3, dark: 0x232428, lightHighContrast: 0xB8B8C0, darkHighContrast: 0x45484F)
+    static let edgeShade = dynamic(light: 0xE8E9EE, dark: 0x1A1B1F, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x34363C)
     /// Chart grid lines and dividers.
-    static let gridLine = dynamic(light: 0xE3E3E8, dark: 0x223041, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x3A4A60)
+    static let gridLine = dynamic(light: 0xE3E3E8, dark: 0x1C1F24, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x34373E)
+
+    /// A surface tinted toward data blue, and its edge: the IOB pill and the
+    /// selected chart window, as on the desktop board.
+    static let accentSurface = dynamic(light: 0xE6F1FA, dark: 0x0B161D, lightHighContrast: 0xD6E8F6, darkHighContrast: 0x0F1D27)
+    static let accentEdge = dynamic(light: 0x9CC6E8, dark: 0x1D4459, lightHighContrast: 0x5E9CCF, darkHighContrast: 0x2E6A8A)
 
     // MARK: text
 
@@ -54,9 +60,9 @@ enum Palette {
     // MARK: status surfaces
 
     /// Caution banner surface: the card tinted 14% toward caution amber. Opaque.
-    static let cautionSurface = dynamic(light: 0xFFF3D6, dark: 0x34322F, lightHighContrast: 0xFFE9B3, darkHighContrast: 0x3C3934)
+    static let cautionSurface = dynamic(light: 0xFFF3D6, dark: 0x2B241A, lightHighContrast: 0xFFE9B3, darkHighContrast: 0x312C25)
     /// Critical banner surface: the card tinted 14% toward critical red. Opaque.
-    static let criticalSurface = dynamic(light: 0xFDE7E9, dark: 0x332631, lightHighContrast: 0xFAD3D7, darkHighContrast: 0x3B2C38)
+    static let criticalSurface = dynamic(light: 0xFDE7E9, dark: 0x2A191D, lightHighContrast: 0xFAD3D7, darkHighContrast: 0x302428)
 
     // MARK: chart
 
@@ -96,7 +102,7 @@ enum Palette {
         }
     }
 
-    private static let onSolidDark = dynamic(light: 0xFFFFFF, dark: 0x090D13)
+    private static let onSolidDark = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
     /// Critical red.
     static let urgentLow = zoneColors(light: (0xB8121F, 0xA10F1B), dark: 0xE66C75, darkHC: 0xF08A92, lightHC: 0x7F0A14, urgent: true)
