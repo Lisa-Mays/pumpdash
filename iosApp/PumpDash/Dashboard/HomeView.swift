@@ -52,21 +52,28 @@ struct HomeView: View {
         !pumpConnected && !model.dexcomConfigured
     }
 
-    /// Anything that needs the user first, then glucose, then pump.
+    /// Anything that needs the user first; then glucose with insulin on board and
+    /// the pump's report time; then the pump consumables; then the chart and the day.
     @ViewBuilder
     private func dashboard(_ d: DisplayModel) -> some View {
         banners
         if nothingConnected {
             setupCards
         }
+        let pump = PumpStatusContent(PumpStatusContent.Input(d))
         DataCard {
             GlucoseHeroView(display: d)
+            if pumpConnected {
+                Divider().overlay(Palette.gridLine)
+                PumpStripView(content: pump)
+            }
         }
-        GlucoseChartView(display: d, hours: model.chartHours) { model.changeWindow(hours: $0) }
-        DayStatsCard(display: d)
         if pumpConnected {
             PumpCardsView(display: d, onOpen: openPump)
         }
+        GlucoseChartView(display: d, hours: model.chartHours) { model.changeWindow(hours: $0) }
+        // Insulin on board is in the glucose card, so the day grid leaves it out.
+        DayStatsCard(display: d, excluding: [.iob])
         if !nothingConnected {
             setupCards
         }

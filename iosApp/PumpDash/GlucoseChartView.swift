@@ -30,8 +30,10 @@ struct GlucoseChartView: View {
         let id: Int
         let date: Date
         let type: String
-        let offset: CGFloat
         let label: String
+        /// Event-lane row from EventLaneLayout; 0 is the top row.
+        let row: Int
+        let showsLabel: Bool
     }
 
     private struct Step: Identifiable {
@@ -59,19 +61,28 @@ struct GlucoseChartView: View {
         return out
     }
 
+    /// Markers at their own times, placed in rows so none covers another
+    /// (the shared module's fan offsets only separate markers within one slot).
     private var markers: [Marker] {
-        var out: [Marker] = []
-        for (i, m) in display.chartMarkers.enumerated() {
-            out.append(Marker(
-                id: i,
-                date: Self.date(m.epochSeconds),
-                type: m.type,
-                offset: CGFloat(m.fan) * 12,
-                label: m.label
-            ))
+        let source = display.chartMarkers
+        guard !source.isEmpty else { return [] }
+        let start = Double(display.chartStartEpochSeconds)
+        let span = max(60, Double(display.chartEndEpochSeconds) - start)
+        let width = Double(plotWidth)
+        let xs = source.map { (Double($0.epochSeconds) - start) / span * width }
+        let labelWidths = source.map { showMarkerLabels ? Double($0.label.count) * Double(labelCharWidth) : 0 }
+        let placed = EventLaneLayout.place(
+            x: xs, labelWidths: labelWidths, plotWidth: width,
+            glyphWidth: Double(markerGlyphWidth), gap: 2, maxRows: Self.markerRows
+        )
+        return source.enumerated().map { i, m in
+            Marker(id: i, date: Self.date(m.epochSeconds), type: m.type, label: m.label,
+                   row: placed[i].row, showsLabel: placed[i].showsLabel)
         }
-        return out
     }
+
+    /// The event lane grows to at most this many rows of markers.
+    private static let markerRows = 4
 
     private var steps: [Step] {
         var out: [Step] = []
@@ -106,6 +117,15 @@ struct GlucoseChartView: View {
     /// Every lane reserves the same width for its y-axis labels, so a time on
     /// one lane sits exactly above the same time on the others.
     @ScaledMetric(relativeTo: .caption2) private var axisLabelWidth: CGFloat = 30
+
+    /// Event-lane geometry, scaled with Dynamic Type: a symbol's width, a row's
+    /// height, and an estimate of one label character's width.
+    @ScaledMetric(relativeTo: .caption) private var markerGlyphWidth: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var markerRowHeight: CGFloat = 20
+    @ScaledMetric(relativeTo: .caption2) private var labelCharWidth: CGFloat = 6.4
+
+    /// The plot's width, measured from the glucose lane (the card width less the y-axis labels).
+    @State private var plotWidth: CGFloat = 300
 
     /// Marker labels are readable at 3 and 6 hours; wider windows show symbols only.
     private var showMarkerLabels: Bool { hours <= 6 }
@@ -193,6 +213,14 @@ struct GlucoseChartView: View {
             }
         }
         .frame(height: chartHeight)
+        // The plot width the event lane lays its markers out against.
+        .background {
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { plotWidth = max(1, g.size.width - axisLabelWidth - 6) }
+                    .onChange(of: g.size.width) { _, w in plotWidth = max(1, w - axisLabelWidth - 6) }
+            }
+        }
         // VoiceOver: the overview is on the heading above; here each reading is read
         // with its time, value and zone in words, and the system audio graph stays intact.
     }
@@ -248,30 +276,31 @@ struct GlucoseChartView: View {
     /// Event markers in their own lane: monochrome symbols, one per event
     /// type (the same as History), fanned out where they share a slot.
     private var eventLane: some View {
-        Chart {
-            ForEach(markers) { m in
+        let placed = markers
+        let rows = max(1, (placed.map(\.row).max() ?? 0) + 1)
+        return Chart {
+            ForEach(placed) { m in
                 PointMark(
                     x: .value("Time", m.date),
-                    y: .value("Lane", 0.0)
+                    y: .value("Row", Double(-m.row))
                 )
                 .symbol {
                     EventMarkerGlyph(type: m.type)
                         .font(.caption)
-                        .offset(x: m.offset)
                 }
-                .annotation(position: .top, spacing: Spacing.tight) {
-                    if showMarkerLabels {
+                // Beside the symbol, and only where it fits without covering another marker.
+                .annotation(position: .trailing, alignment: .leading, spacing: Spacing.tight) {
+                    if m.showsLabel {
                         Text(m.label)
                             .font(.caption2)
                             .foregroundStyle(Palette.textSecondary)
                             .fixedSize()
-                            .offset(x: m.offset)
                     }
                 }
             }
         }
         .chartXScale(domain: domain)
-        .chartYScale(domain: -1.0...1.0)
+        .chartYScale(domain: (-Double(rows) + 0.5)...0.5)
         .chartXAxis(.hidden)
         .chartYAxis {
             AxisMarks(position: .trailing, values: [0.0]) { _ in
@@ -280,7 +309,7 @@ struct GlucoseChartView: View {
                 }
             }
         }
-        .frame(height: showMarkerLabels ? 40 : 24)
+        .frame(height: CGFloat(rows) * markerRowHeight)
         // Every event is listed, with its exact time, in History.
         .accessibilityHidden(true)
     }
