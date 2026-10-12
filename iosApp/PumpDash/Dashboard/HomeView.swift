@@ -1,38 +1,71 @@
 import SwiftUI
 import PumpDashCore
 
-/// Home: current glucose, the chart, the day's metrics and the pump summary.
-/// No app name and no large title: the reading leads. The bar carries only
-/// data freshness (centre) and Settings.
+/// Home: one scrolling dashboard laid out like the desktop board in a smaller
+/// format. The compact overview stays together at the top (chips, the glucose
+/// hero, the chart, the pump row); the detail cards start right below it.
+/// Tapping anything in the overview opens its card, scrolls to it and marks it
+/// briefly. Cards open and close independently, and several can stay open.
+/// The bar carries only the app's check line (centre) and Settings.
 struct HomeView: View {
-    /// Selects the Pump tab; the summary card opens it.
-    let openPump: () -> Void
-
     @EnvironmentObject private var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Same key Settings writes; observed, so the Glucose card follows the unit at once.
+    @AppStorage("units.mmol") private var showMmol = false
+
+    /// Cards the user has open. Kept across refreshes; never cleared by data arriving.
+    @State private var expanded: Set<DashboardContent.CardID> = []
+    /// The card an overview element just brought the user to.
+    @State private var highlighted: DashboardContent.CardID?
+    /// The overview has scrolled out of view: show the return-to-top button.
+    @State private var showsReturn = false
+
+    private static let overviewID = "overview"
+    private static let space = "dashboard"
+
+    private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Metrics.cardSpacing) {
-                if let d = model.display {
-                    dashboard(d)
-                } else {
-                    LoadingStateView(message: "Starting")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: Metrics.cardSpacing) {
+                    if let d = model.display {
+                        dashboard(d, proxy: proxy)
+                    } else {
+                        LoadingStateView(message: "Starting")
+                    }
+                }
+                .padding(.horizontal, Metrics.pageInset)
+                .padding(.bottom, Spacing.xxl * 2)
+            }
+            // A margin the scroll view knows about, so a card brought to the top
+            // lands just below the bar instead of flush against its edge.
+            .contentMargins(.top, Spacing.xs, for: .scrollContent)
+            .coordinateSpace(.named(Self.space))
+            .onPreferenceChange(OverviewBottomKey.self) { bottom in
+                MainActor.assumeIsolated {
+                    let show = bottom < 0
+                    if show != showsReturn {
+                        withAnimation(motion) { showsReturn = show }
+                    }
                 }
             }
-            .padding(.horizontal, Metrics.pageInset)
-            .padding(.top, Spacing.xs)
-            .padding(.bottom, Spacing.xl)
+            .overlay(alignment: .bottomTrailing) {
+                if showsReturn {
+                    returnButton(proxy)
+                        .transition(.opacity)
+                }
+            }
+            .background(Palette.page)
+            .refreshable { await model.refresh(force: true) }
         }
-        .background(Palette.page)
-        .refreshable { await model.refresh(force: true) }
         // "Home" is never drawn (the principal item takes the title's place);
-        // it names the screen for VoiceOver, matching its tab.
+        // it names the screen for VoiceOver.
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                FreshnessLine(display: model.display, refreshing: model.refreshing,
-                              sourceName: model.dexcomConfigured ? "Dexcom" : "Tandem")
+                FreshnessLine(display: model.display, refreshing: model.refreshing, sourceName: sourceName)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 SettingsButton()
@@ -41,39 +74,53 @@ struct HomeView: View {
         .modifier(CompactBarEdge())
     }
 
+    private var sourceName: String { model.dexcomConfigured ? "Dexcom" : "Tandem" }
+
     private var pumpConnected: Bool {
         guard let d = model.display else { return model.tandemSignedIn }
         return d.pumpConfigured || model.tandemSignedIn
     }
 
     /// With nothing connected yet, setup leads; once anything is live, the data
-    /// leads and setup for the other source waits below it.
+    /// leads and setup for the other source waits at the end.
     private var nothingConnected: Bool {
         !pumpConnected && !model.dexcomConfigured
     }
 
-    /// Anything that needs the user first; then glucose with insulin on board and
-    /// the pump's report time; then the pump consumables; then the chart and the day.
+    // MARK: the dashboard
+
     @ViewBuilder
-    private func dashboard(_ d: DisplayModel) -> some View {
+    private func dashboard(_ d: DisplayModel, proxy: ScrollViewProxy) -> some View {
+        let content = DashboardContent(input(d))
         banners
         if nothingConnected {
             setupCards
         }
-        let pump = PumpStatusContent(PumpStatusContent.Input(d))
-        DataCard {
-            GlucoseHeroView(display: d)
-            if pumpConnected {
-                Divider().overlay(Palette.gridLine)
-                PumpStripView(content: pump)
+
+        overview(d, content, proxy: proxy)
+            .id(Self.overviewID)
+            .background {
+                GeometryReader { g in
+                    Color.clear.preference(key: OverviewBottomKey.self,
+                                           value: g.frame(in: .named(Self.space)).maxY)
+                }
             }
+
+        Text("Details")
+            .textRole(.label)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, Spacing.xs)
+            .accessibilityAddTraits(.isHeader)
+
+        ForEach(content.cards) { card in
+            DetailCardView(
+                card: card,
+                expanded: expanded.contains(card.id),
+                highlighted: highlighted == card.id
+            ) { toggle(card.id) }
+            .id(card.id.rawValue)
         }
-        if pumpConnected {
-            PumpCardsView(display: d, onOpen: openPump)
-        }
-        GlucoseChartView(display: d, hours: model.chartHours) { model.changeWindow(hours: $0) }
-        // Insulin on board is in the glucose card, so the day grid leaves it out.
-        DayStatsCard(display: d, excluding: [.iob])
+
         if !nothingConnected {
             setupCards
         }
@@ -84,6 +131,116 @@ struct HomeView: View {
             .padding(.horizontal, Spacing.m)
             .padding(.top, Spacing.xs)
     }
+
+    /// The compact instrument panel: chips, glucose, chart, pump row, kept together.
+    private func overview(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: Metrics.tileSpacing) {
+            ChipRow(items: c.chips) { item in
+                OverviewChip(item: item, accent: accent(for: item.destination)) { open(item.destination, proxy) }
+            }
+            DataCard {
+                GlucoseHeroView(display: d) { open(.glucose, proxy) }
+            }
+            GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 180) { model.changeWindow(hours: $0) }
+            if !c.pumpChips.isEmpty {
+                ChipRow(items: c.pumpChips) { item in
+                    OverviewChip(item: item) { open(item.destination, proxy) }
+                }
+                ChipRow(items: c.pumpFacts) { item in
+                    PumpFact(item: item) { open(item.destination, proxy) }
+                }
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
+                .surface(.card, radius: Metrics.tileRadius)
+            }
+        }
+    }
+
+    /// The value colour of a current chip, as on the desktop board.
+    private func accent(for id: DashboardContent.CardID) -> Color {
+        switch id {
+        case .iob: return Palette.accent
+        case .timeInRange: return Palette.zone("InRange").ink
+        default: return Palette.textPrimary
+        }
+    }
+
+    // MARK: navigation within the page
+
+    /// Opens a card (never closing another), brings its heading into view and marks it briefly.
+    private func open(_ id: DashboardContent.CardID, _ proxy: ScrollViewProxy) {
+        withAnimation(motion) {
+            expanded.insert(id)
+            highlighted = id
+            // The card's top does not move when it opens (it grows downward),
+            // so anchoring to its top lands correctly whatever its new height.
+            proxy.scrollTo(id.rawValue, anchor: .top)
+        }
+        Task { @MainActor in
+            // Only the highlight fades on a timer; the scroll above needs none.
+            try? await Task.sleep(for: .seconds(1.6))
+            if highlighted == id {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.6)) { highlighted = nil }
+            }
+        }
+    }
+
+    private func toggle(_ id: DashboardContent.CardID) {
+        withAnimation(motion) {
+            if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        }
+    }
+
+    private func returnButton(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            withAnimation(motion) { proxy.scrollTo(Self.overviewID, anchor: .top) }
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Palette.textPrimary)
+                .frame(width: 44, height: 44)
+                // Floating navigation control: the one material on this screen, never behind data.
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.edgeHighlight, lineWidth: Metrics.hairline))
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, Metrics.pageInset)
+        .padding(.bottom, Spacing.m)
+        .accessibilityLabel("Back to top")
+        .accessibilityHint("Scrolls to the glucose overview")
+    }
+
+    // MARK: input
+
+    private func input(_ d: DisplayModel) -> DashboardContent.Input {
+        let check = CheckStatusContent(.init(
+            checkedText: d.checkedText, checkedClockText: d.checkedClockText,
+            checkFreshness: d.checkFreshness, refreshing: model.refreshing, sourceName: sourceName
+        ))
+        return DashboardContent.Input(
+            hero: GlucoseHeroContent(GlucoseHeroContent.Input(d, showMmol: showMmol)),
+            day: DayStatsContent(DayStatsContent.Input(d)),
+            pump: PumpStatusContent(PumpStatusContent.Input(d)),
+            pumpInput: PumpStatusContent.Input(d),
+            history: HistoryContent(HistoryContent.Input(d)),
+            readings: d.chartPoints.map {
+                DashboardContent.Reading(
+                    epochSeconds: $0.epochSeconds, value: $0.value, zoneName: $0.zoneName,
+                    timeText: Date(timeIntervalSince1970: TimeInterval($0.epochSeconds)).formatted(date: .omitted, time: .shortened)
+                )
+            },
+            lowLine: Int(d.lowLine), highLine: Int(d.highLine),
+            urgentLowLine: Int(d.urgentLowLine), urgentHighLine: Int(d.urgentHighLine),
+            statsCoverageHours: Int(d.statsCoverageHours),
+            carbsText: d.carbsText,
+            carbsCoverToday: d.carbsCoverToday,
+            readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
+            glucoseSource: d.glucoseSource, cgmCheckedText: d.cgmCheckedText,
+            checkLine: check.text, problems: model.problems, showsPump: pumpConnected
+        )
+    }
+
+    // MARK: banners and setup
 
     @ViewBuilder
     private var banners: some View {
@@ -119,6 +276,12 @@ struct HomeView: View {
             ) { model.showDexcomSignIn = true }
         }
     }
+}
+
+/// Where the overview's bottom edge is, in the dashboard scroll view.
+private struct OverviewBottomKey: PreferenceKey {
+    static let defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// The one Tandem setup card, used on Home, Pump and History.

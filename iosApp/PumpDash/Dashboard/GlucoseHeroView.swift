@@ -1,9 +1,10 @@
 import SwiftUI
 import PumpDashCore
 
-/// The central instrument: current glucose, its trend, its zone in words, and
-/// how old the reading is. Tap for the exact reading time and the longer
-/// trend sentence. What it says is decided in GlucoseHeroContent.
+/// The central instrument, as on the desktop board: current glucose and its
+/// trend, its zone in words, how old the reading is, and the shared module's
+/// sentence about the recent pattern. Tapping opens the Glucose detail card.
+/// What it says is decided in GlucoseHeroContent.
 ///
 /// A thin status rail on the leading edge carries the zone colour while the
 /// reading is live, and turns neutral grey once it is not, so an old reading
@@ -11,31 +12,15 @@ import PumpDashCore
 /// it never replaces it.
 struct GlucoseHeroView: View {
     let display: DisplayModel
+    /// Opens the Glucose detail card.
+    let onOpen: () -> Void
 
     /// Same key Settings writes; observed, so switching units updates at once.
     @AppStorage("units.mmol") private var showMmol = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showDetails = false
 
     private var content: GlucoseHeroContent {
-        GlucoseHeroContent(GlucoseHeroContent.Input(
-            glucoseText: display.glucoseText,
-            glucoseMmolText: display.glucoseMmolText,
-            zoneName: display.zoneName,
-            zoneLabel: display.zoneLabel,
-            trendLevel: display.trendLevel,
-            trendArrow: display.trendArrow,
-            trendText: display.trendText,
-            deltaText: display.deltaText,
-            readingAgeText: display.readingAgeText,
-            readingClockText: display.readingClockText,
-            readingIsStale: display.readingIsStale,
-            glucoseSource: display.glucoseSource,
-            summaryText: display.summaryText,
-            showMmol: showMmol,
-            cgmFreshness: display.cgmFreshness,
-            cgmCheckedText: display.cgmCheckedText
-        ))
+        GlucoseHeroContent(GlucoseHeroContent.Input(display, showMmol: showMmol))
     }
 
     /// Zone colour while live; secondary once the reading is old or missing.
@@ -51,25 +36,19 @@ struct GlucoseHeroView: View {
 
     private static let railWidth: CGFloat = 3
 
-    private func hasDetails(_ c: GlucoseHeroContent) -> Bool {
-        !c.clockLine.isEmpty || !c.checkLine.isEmpty || !c.summary.isEmpty
-    }
-
     private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
 
     var body: some View {
         let c = content
-        Button {
-            guard hasDetails(c) else { return }
-            withAnimation(motion) { showDetails.toggle() }
-        } label: {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
                 reading(c)
                 status(c)
                 age(c)
-                if showDetails && hasDetails(c) {
-                    details(c)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                if !c.summary.isEmpty {
+                    Text(c.summary)
+                        .textRole(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -91,8 +70,7 @@ struct GlucoseHeroView: View {
         // A Button is already one VoiceOver element; its label is replaced, its action kept.
         .accessibilityLabel(c.spokenLabel)
         .accessibilityValue(c.spokenSummary)
-        .accessibilityHint(hasDetails(c) ? "Shows or hides the reading time and recent trend." : "")
-        .accessibilityRemoveTraits(hasDetails(c) ? [] : .isButton)
+        .accessibilityHint("Shows glucose details")
     }
 
     // MARK: value, arrow, unit
@@ -153,62 +131,45 @@ struct GlucoseHeroView: View {
     private func age(_ c: GlucoseHeroContent) -> some View {
         if !c.lastReadingLine.isEmpty {
             // Unavailable: a muted explanation in place of a current value.
-            HStack(spacing: Spacing.xxs) {
-                Image(systemName: "clock")
-                    .imageScale(.small)
-                Text(c.lastReadingLine)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Spacing.xs)
-                if hasDetails(c) {
-                    Image(systemName: "chevron.down")
-                        .imageScale(.small)
-                        .rotationEffect(.degrees(showDetails ? 180 : 0))
-                        .foregroundStyle(Palette.textTertiary)
-                }
-            }
-            .textRole(.caption)
+            Label(c.lastReadingLine, systemImage: "clock")
+                .textRole(.caption)
+                .fixedSize(horizontal: false, vertical: true)
         } else if !c.ageLine.isEmpty {
-            HStack(spacing: Spacing.xxs) {
-                Image(systemName: c.ageIsWarning ? "exclamationmark.triangle.fill" : "sensor.tag.radiowaves.forward")
-                    .imageScale(.small)
-                Text(c.ageLine)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Spacing.xs)
-                if hasDetails(c) {
-                    Image(systemName: "chevron.down")
-                        .imageScale(.small)
-                        .rotationEffect(.degrees(showDetails ? 180 : 0))
-                        .foregroundStyle(Palette.textTertiary)
-                }
-            }
-            .textRole(.caption, color: c.ageIsWarning ? Palette.caution : Palette.textSecondary)
+            Label(c.ageLine, systemImage: c.ageIsWarning ? "exclamationmark.triangle.fill" : "sensor.tag.radiowaves.forward")
+                .textRole(.caption, color: c.ageIsWarning ? Palette.caution : Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    // MARK: on request
-
-    private func details(_ c: GlucoseHeroContent) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Divider().overlay(Palette.gridLine)
-            if !c.clockLine.isEmpty {
-                Label(c.clockLine, systemImage: "clock")
-            }
-            if !c.checkLine.isEmpty {
-                Label(c.checkLine, systemImage: "arrow.clockwise")
-            }
-            if !c.summary.isEmpty {
-                Label(c.summary, systemImage: "text.alignleft")
-            }
-        }
-        .textRole(.caption)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// The hero never flickers when pressed: the chevron turning and the details
-/// appearing are the feedback, and the glucose number stays perfectly still.
+/// The hero never flickers when pressed: the glucose number stays perfectly
+/// still, and arriving at the Glucose card is the feedback.
 private struct SteadyPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+    }
+}
+
+extension GlucoseHeroContent.Input {
+    /// The glucose fields of a DisplayModel, as they come, with the unit preference.
+    init(_ d: DisplayModel, showMmol: Bool) {
+        self.init(
+            glucoseText: d.glucoseText,
+            glucoseMmolText: d.glucoseMmolText,
+            zoneName: d.zoneName,
+            zoneLabel: d.zoneLabel,
+            trendLevel: d.trendLevel,
+            trendArrow: d.trendArrow,
+            trendText: d.trendText,
+            deltaText: d.deltaText,
+            readingAgeText: d.readingAgeText,
+            readingClockText: d.readingClockText,
+            readingIsStale: d.readingIsStale,
+            glucoseSource: d.glucoseSource,
+            summaryText: d.summaryText,
+            showMmol: showMmol,
+            cgmFreshness: d.cgmFreshness,
+            cgmCheckedText: d.cgmCheckedText
+        )
     }
 }
