@@ -19,6 +19,8 @@ struct GlucoseChartView: View {
 
     private struct Plotted: Identifiable {
         let id: Int
+        /// The reading's own time, so inspection stays on it when the window moves.
+        let epochSeconds: Int64
         let date: Date
         let value: Double
         let segment: Int
@@ -51,6 +53,7 @@ struct GlucoseChartView: View {
         for (i, p) in display.chartPoints.enumerated() {
             out.append(Plotted(
                 id: i,
+                epochSeconds: p.epochSeconds,
                 date: Self.date(p.epochSeconds),
                 value: p.value,
                 segment: Int(p.segment),
@@ -158,19 +161,50 @@ struct GlucoseChartView: View {
             glucoseChart
             // Events have their own lane, so a marker never covers a reading near the floor.
             if !markers.isEmpty {
+                laneTitle("Events")
                 eventLane
             }
             // Basal arrives bounded: from the window start to the pump's last
             // report. Past that the delivered rate is unknown, so nothing is drawn.
             if display.basalPoints.count >= 2 {
+                laneTitle("Basal")
                 basalChart
             }
         } footer: {
-            // The axis is always mg/dL, whatever unit the hero shows, so it is said.
-            Text(footerText)
-                .textRole(.caption)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                legend
+                // The axis is always mg/dL, whatever unit the hero shows, so it is said.
+                Text(footerText)
+                    .textRole(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    /// A lane's name above it, as on the desktop board.
+    private func laneTitle(_ title: String) -> some View {
+        Text(title)
+            .textRole(.label)
+            .padding(.top, Spacing.xxs)
+            .accessibilityHidden(true)
+    }
+
+    /// The colours on the chart, each with its word, so colour is never the only key.
+    private var legend: some View {
+        let items: [(String, Color)] = [
+            ("In range", Theme.zoneFill("InRange")),
+            ("High", Theme.zoneFill("High")),
+            ("Low", Theme.zoneFill("Low")),
+        ] + (display.basalPoints.count >= 2 ? [("Basal", Palette.basal)] : [])
+        return HStack(spacing: Spacing.s) {
+            ForEach(items, id: \.0) { item in
+                HStack(spacing: Spacing.xxs) {
+                    Circle().fill(item.1).frame(width: 7, height: 7)
+                    Text(item.0).textRole(.caption)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     /// "Glucose, mg/dL", then the basal lane and where it stops (the pump's last report).
@@ -186,6 +220,7 @@ struct GlucoseChartView: View {
         Chart {
             rangeBand
             glucoseLine
+            selectionMarks
         }
         .chartXScale(domain: domain)
         .chartYScale(domain: 40.0...yTop)
@@ -213,6 +248,25 @@ struct GlucoseChartView: View {
             }
         }
         .frame(height: chartHeight)
+        // Inspect: press and hold, then drag. A plain swipe still scrolls the page.
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        LongPressGesture(minimumDuration: 0.25)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { value in
+                                guard case .second(true, let drag?) = value else { return }
+                                select(at: drag.location, proxy: proxy, geometry: geo)
+                            }
+                            .onEnded { _ in selectedPointID = nil }
+                    )
+                    .accessibilityHidden(true)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selectedPointID) { _, new in new != nil }
         // The plot width the event lane lays its markers out against.
         .background {
             GeometryReader { g in
@@ -223,6 +277,65 @@ struct GlucoseChartView: View {
         }
         // VoiceOver: the overview is on the heading above; here each reading is read
         // with its time, value and zone in words, and the system audio graph stays intact.
+    }
+
+    // MARK: inspection
+
+    /// The reading under the finger while inspecting, or nil.
+    @State private var selectedPointID: Int64?
+
+    private var selectedPoint: Plotted? {
+        guard let id = selectedPointID else { return nil }
+        return plotted.first { $0.epochSeconds == id }
+    }
+
+    /// Snaps to the nearest actual reading within five minutes of the finger,
+    /// never an in-between value; further than that from any reading, nothing is shown.
+    private func select(at location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy) {
+        guard let plot = proxy.plotFrame else { return }
+        let x = location.x - geometry[plot].origin.x
+        guard let date: Date = proxy.value(atX: x) else { return }
+        let nearest = plotted.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+        if let nearest, abs(nearest.date.timeIntervalSince(date)) <= 5 * 60 {
+            if selectedPointID != nearest.epochSeconds { selectedPointID = nearest.epochSeconds }
+        } else if selectedPointID != nil {
+            selectedPointID = nil
+        }
+    }
+
+    @ChartContentBuilder
+    private var selectionMarks: some ChartContent {
+        if let p = selectedPoint {
+            RuleMark(x: .value("Selected", p.date))
+                .foregroundStyle(Palette.textSecondary)
+                .lineStyle(StrokeStyle(lineWidth: 1))
+                .annotation(position: .top, spacing: 0,
+                            overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+                    readout(p)
+                }
+                .accessibilityHidden(true)
+            PointMark(x: .value("Time", p.date), y: .value("mg/dL", p.value))
+                .symbolSize(80)
+                .foregroundStyle(p.color)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// "131 mg/dL", then "9:40 PM · In range": the reading's own value, time and zone.
+    private func readout(_ p: Plotted) -> some View {
+        let word = ChartAccessibility.zoneWord(p.zoneName)
+        let when = p.date.formatted(date: .omitted, time: .shortened)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "\(Int(p.value.rounded())) mg/dL")
+                .textRole(.metricInline)
+                .fontWeight(.semibold)
+            Text(word.isEmpty ? when : "\(when) · \(word.prefix(1).uppercased() + word.dropFirst())")
+                .textRole(.caption)
+        }
+        .padding(.horizontal, Spacing.xs)
+        .padding(.vertical, Spacing.xxs)
+        .background(Palette.elevated, in: RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous))
+        .fixedSize()
     }
 
     @ChartContentBuilder

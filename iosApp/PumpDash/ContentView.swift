@@ -16,7 +16,7 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack {
-                HomeView(openPump: { tab = .pump })
+                HomeView()
             }
             .tabItem { Label("Home", systemImage: "house") }
             .tag(AppTab.home)

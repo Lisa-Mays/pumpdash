@@ -1,0 +1,508 @@
+import Foundation
+
+/// The single-screen dashboard, laid out like the desktop board in a smaller
+/// format: four chips (IOB, average, carbs, time in range), the glucose hero
+/// and chart, then the pump row (bolus, insulin, battery chips and the
+/// charged, sensor, site and pump-data facts). Every one of them opens its
+/// detail card in the eleven cards below.
+///
+/// Plain Swift, built only from the other content types and DisplayModel
+/// values as they come, so it can be checked against real shared-module
+/// output. Nothing here measures, converts or calculates; every value, age,
+/// tier and estimate mark is one the shared module or the existing content
+/// rules already decided.
+struct DashboardContent: Equatable {
+
+    /// Stable destination for every overview element. Raw values are view IDs; keep them stable.
+    enum CardID: String, CaseIterable, Hashable {
+        case glucose, timeInRange, average, iob, carbs, reservoir, bolus, battery, sensor, site, sync
+    }
+
+    /// How a value is drawn. Colour is never the only signal: every non-normal tone comes with words.
+    enum Tone: Equatable {
+        case normal
+        /// Missing, last known, or a calculation at its floor.
+        case muted
+        case caution
+        case critical
+    }
+
+    /// One reading for the glucose card's recent list, with its clock time formatted by the view.
+    struct Reading: Equatable {
+        var epochSeconds: Int64
+        /// Whole mg/dL as plotted.
+        var value: Double
+        var zoneName: String
+        var timeText: String
+    }
+
+    struct Input: Equatable {
+        var hero: GlucoseHeroContent
+        var day: DayStatsContent
+        var pump: PumpStatusContent
+        var pumpInput: PumpStatusContent.Input
+        var history: HistoryContent
+        /// The chart window's readings, oldest first.
+        var readings: [Reading]
+        var lowLine: Int
+        var highLine: Int
+        var urgentLowLine: Int
+        var urgentHighLine: Int
+        var statsCoverageHours: Int
+        /// The shared module's carbs text ("45 g" or "---").
+        var carbsText: String
+        /// The pump has reported since midnight; otherwise today's carbs are unknown.
+        var carbsCoverToday: Bool
+        var readingAgeText: String
+        var readingClockText: String
+        var glucoseSource: String
+        var cgmCheckedText: String
+        /// The app's check line, as the navigation bar shows it ("Checked 2m ago").
+        var checkLine: String
+        var problems: [String]
+        /// Tandem is connected: the pump chips, strip and cards are shown.
+        var showsPump: Bool
+    }
+
+    /// A tappable element of the overview: a chip, or a fact in the pump row.
+    struct OverviewItem: Equatable, Identifiable {
+        /// Unique per element (two elements can open the same card).
+        let id: String
+        /// The card it opens.
+        let destination: CardID
+        let label: String
+        let value: String
+        let unit: String?
+        let badge: String?
+        let detail: String?
+        let tone: Tone
+        let levelWord: String?
+        /// "Insulin on board, 2.35 units, estimated, pump data 26 minutes ago".
+        let spoken: String
+    }
+
+    struct Row: Equatable, Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        var tone: Tone = .normal
+    }
+
+    struct ListItem: Equatable, Identifiable {
+        let id: String
+        let symbol: String?
+        let title: String
+        let detail: String
+        let time: String
+        var tone: Tone = .normal
+        let spoken: String
+    }
+
+    struct ListSection: Equatable, Identifiable {
+        var id: String { title }
+        let title: String
+        let items: [ListItem]
+        /// Said when [items] is empty.
+        let empty: String
+    }
+
+    struct Card: Equatable, Identifiable {
+        let id: CardID
+        let title: String
+        let symbol: String
+        let value: String
+        let unit: String?
+        let badge: String?
+        let tone: Tone
+        let levelWord: String?
+        /// Glucose only: the hero's status chip (its own word, icon and fill), and the zone for the value's colour.
+        var glucoseChip: GlucoseHeroContent.Chip? = nil
+        var zoneName: String? = nil
+        /// Collapsed and expanded: where the value comes from, or why there is none.
+        let summary: String
+        /// The source time of the value ("Pump report at 9:30 PM"), or nil.
+        let timestamp: String?
+        /// Expanded only.
+        let rows: [Row]
+        let lists: [ListSection]
+        let note: String?
+        /// The collapsed card, for VoiceOver.
+        let spoken: String
+    }
+
+    static let noValue = "---"
+
+    /// Top row: IOB, average, carbs, time in range (IOB and carbs only with a pump).
+    let chips: [OverviewItem]
+    /// Pump row chips: last bolus, insulin remaining, battery.
+    let pumpChips: [OverviewItem]
+    /// Pump row facts: charged, sensor, site, pump data.
+    let pumpFacts: [OverviewItem]
+    let cards: [Card]
+
+    func card(_ id: CardID) -> Card? { cards.first { $0.id == id } }
+
+    init(_ i: Input) {
+        let p = i.pump
+        let pin = i.pumpInput
+        func pumpItem(_ id: String) -> PumpStatusContent.Item {
+            p.groups.flatMap(\.items).first { $0.id == id }!
+        }
+        func metric(_ kind: DayStatsContent.Metric.Kind) -> DayStatsContent.Metric {
+            i.day.metrics.first { $0.kind == kind }!
+        }
+        /// A pump value's tone: muted when missing, last known, or limited; else its tier.
+        func tone(_ item: PumpStatusContent.Item) -> Tone {
+            if item.valueIsMuted || p.isStale { return .muted }
+            switch item.level {
+            case .ok: return .normal
+            case .warn: return .caution
+            case .danger: return .critical
+            }
+        }
+        func metricTone(_ m: DayStatsContent.Metric) -> Tone {
+            m.valueIsMuted ? .muted : .normal
+        }
+        func clockOrDash(_ s: String) -> String { s.isEmpty ? Self.noValue : s }
+        let pumpAsOf: String? = pin.pumpDataTimeIsUpload
+            ? "Report time unknown"
+            : (pin.pumpDataClockText.isEmpty ? nil : "Pump report at \(pin.pumpDataClockText)")
+
+        // MARK: overview chips
+
+        let iobM = metric(.iob), tirM = metric(.timeInRange), avgM = metric(.average), carbsM = metric(.carbs)
+        let iobItem = pumpItem("iob")
+        func chip(_ id: CardID, _ label: String, _ m: DayStatsContent.Metric, detail: String?, spokenLabel: String) -> OverviewItem {
+            var spoken = "\(spokenLabel), \(m.spokenValue)"
+            if m.badge != nil { spoken += ", estimated" }
+            return OverviewItem(id: id.rawValue, destination: id, label: label, value: m.value, unit: m.unit, badge: m.badge,
+                                detail: detail, tone: metricTone(m), levelWord: nil, spoken: spoken)
+        }
+        let pumpAge = pin.pumpDataText == Self.noValue ? nil : pin.pumpDataText
+        let iobDetail: String
+        if i.pumpInput.iobWithheld && pin.iobText != Self.noValue {
+            iobDetail = "Too old to estimate"
+        } else if let pumpAge {
+            iobDetail = p.isStale ? "Delayed · pump \(pumpAge)" : "Pump \(pumpAge)"
+        } else {
+            iobDetail = "No pump data"
+        }
+        var chips: [OverviewItem] = []
+        if i.showsPump {
+            let base = chip(.iob, "IOB", iobM, detail: iobDetail, spokenLabel: "Insulin on board")
+            // The pump's report age rides with IOB, and turns amber once it is late.
+            chips.append(OverviewItem(id: "iob", destination: .iob, label: base.label, value: base.value, unit: base.unit, badge: base.badge,
+                                      detail: iobDetail, tone: base.tone, levelWord: nil,
+                                      spoken: "Insulin on board, \(iobItem.available ? DayStatsContent.speakable(iobItem.value) : "not available")"
+                                        + (iobItem.estimated ? ", estimated" : "")
+                                        + ", \(DayStatsContent.speakable(iobDetail).lowercased())"))
+        }
+        let range = "\(i.lowLine)–\(i.highLine)"
+        chips.append(chip(.average, "Avg", avgM,
+                          detail: avgM.available ? (i.statsCoverageHours < DayStatsContent.fullCoverageHours ? "\(i.statsCoverageHours) h" : "24 h") : "Not enough data",
+                          spokenLabel: "24-hour average glucose"))
+        if i.showsPump {
+            chips.append(chip(.carbs, "Carbs", carbsM,
+                              detail: carbsM.available ? "Today" : (i.carbsText != Self.noValue && !i.carbsCoverToday ? "No data today" : "No pump data"),
+                              spokenLabel: "Carbs today"))
+        }
+        chips.append(chip(.timeInRange, "TIR", tirM, detail: tirM.available ? range : "Not enough data",
+                          spokenLabel: "Time in range"))
+        self.chips = chips
+
+        // MARK: overview pump strip
+
+        let reservoir = pumpItem("reservoir"), battery = pumpItem("battery"), bolus = pumpItem("bolus")
+        let sensor = pumpItem("sensor"), site = pumpItem("site")
+        func tile(_ key: String, _ id: CardID, _ label: String, _ item: PumpStatusContent.Item, value: String? = nil, detail: String? = nil) -> OverviewItem {
+            let shown = value ?? item.value
+            let split = DayStatsContent.split(shown)
+            var spoken = "\(label), \(item.available ? DayStatsContent.speakable(shown) : "not available")"
+            if item.estimated { spoken += ", estimated" }
+            if let w = item.levelWord { spoken += ", \(w.lowercased())" }
+            if let detail { spoken += ", \(DayStatsContent.speakable(detail))" }
+            if p.isStale && item.available { spoken += ", last known" }
+            return OverviewItem(id: key, destination: id, label: label, value: item.available ? split.value : Self.noValue,
+                                unit: item.available ? split.unit : nil, badge: item.estimated ? "Est." : nil,
+                                detail: detail, tone: tone(item), levelWord: item.levelWord, spoken: spoken)
+        }
+        // "4.5 u · 45 g · 8:00 AM": the amount leads, the rest is the tile's line.
+        let bolusParts = pin.lastBolusText.components(separatedBy: " · ")
+        let bolusAmount = bolus.available ? bolusParts.first : nil
+        let bolusWhen = bolus.available
+            ? ([pin.lastBolusDayText == "Today" ? nil : pin.lastBolusDayText, bolusParts.last]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " "))
+            : nil
+        var pumpChips: [OverviewItem] = []
+        var pumpFacts: [OverviewItem] = []
+        if i.showsPump {
+            pumpChips.append(tile("bolus", .bolus, "Bolus", bolus, value: bolusAmount, detail: bolusWhen))
+            pumpChips.append(tile("insulin", .reservoir, "Insulin", reservoir,
+                                  detail: reservoir.available && reservoir.detail != nil ? reservoir.detail : nil))
+            pumpChips.append(tile("battery", .battery, "Battery", battery))
+            let chargedKnown = pin.lastChargeText != Self.noValue && battery.available
+            pumpFacts.append(OverviewItem(
+                id: "charged", destination: .battery, label: "Charged",
+                value: chargedKnown ? pin.lastChargeText : Self.noValue, unit: nil, badge: nil, detail: nil,
+                tone: !chargedKnown || p.isStale ? .muted : .normal, levelWord: nil,
+                spoken: "Battery charged, \(chargedKnown ? DayStatsContent.speakable(pin.lastChargeText) : "not available")"))
+            pumpFacts.append(tile("sensor", .sensor, "Sensor", sensor))
+            pumpFacts.append(tile("site", .site, "Site", site))
+            let syncTone: Tone = !p.hasData ? .muted : (p.strip.updatedWord == nil ? .normal : (p.strip.updatedCritical ? .critical : .caution))
+            pumpFacts.append(OverviewItem(id: "pumpdata", destination: .sync, label: "Pump data", value: p.strip.updatedValue,
+                                          unit: nil, badge: nil, detail: p.strip.updatedWord, tone: syncTone,
+                                          levelWord: nil, spoken: p.strip.updatedSpoken))
+        }
+        self.pumpChips = pumpChips
+        self.pumpFacts = pumpFacts
+
+        // MARK: detail cards
+
+        var cards: [Card] = []
+        let h = i.hero
+
+        // 1. Glucose
+        let glucoseTone: Tone = h.hasReading ? (h.dimmed ? .muted : .normal) : .muted
+        let glucoseSummary = !h.lastReadingLine.isEmpty
+            ? h.lastReadingLine
+            : [h.trendLine, h.ageLine].filter { !$0.isEmpty }.joined(separator: " · ")
+        let recent = i.readings.suffix(6).reversed().enumerated().map { n, r -> ListItem in
+            let word = ChartAccessibility.zoneWord(r.zoneName)
+            let value = "\(Int(r.value.rounded())) mg/dL"
+            return ListItem(id: "reading-\(r.epochSeconds)-\(n)", symbol: nil, title: value,
+                            detail: word.isEmpty ? "" : word.prefix(1).uppercased() + word.dropFirst(),
+                            time: r.timeText,
+                            spoken: "\(ChartAccessibility.pointValue(r.value, zoneName: r.zoneName)), at \(r.timeText)")
+        }
+        var glucoseRows: [Row] = []
+        if !h.trendLine.isEmpty && h.hasReading { glucoseRows.append(Row(id: "trend", label: "Trend", value: h.trendLine)) }
+        if !i.readingAgeText.isEmpty {
+            glucoseRows.append(Row(id: "age", label: "Reading age", value: i.readingAgeText,
+                                   tone: h.dimmed ? .caution : .normal))
+        }
+        if !i.readingAgeText.isEmpty {
+            glucoseRows.append(Row(id: "source", label: "Source",
+                                   value: i.glucoseSource == "Pump" ? "CGM via pump upload" : "Dexcom Share"))
+        }
+        if !i.cgmCheckedText.isEmpty { glucoseRows.append(Row(id: "checked", label: "Dexcom checked", value: i.cgmCheckedText)) }
+        if !h.summary.isEmpty { glucoseRows.append(Row(id: "pattern", label: "Recent pattern", value: h.summary)) }
+        cards.append(Card(
+            id: .glucose, title: "Glucose", symbol: "drop.fill",
+            value: h.value, unit: h.hasReading ? h.unit : nil, badge: nil, tone: glucoseTone, levelWord: nil,
+            glucoseChip: h.hasReading ? h.chip : nil, zoneName: h.hasReading && !h.dimmed ? h.zoneName : nil,
+            summary: glucoseSummary.isEmpty ? "No reading" : glucoseSummary,
+            timestamp: h.clockLine.isEmpty ? nil : h.clockLine,
+            rows: glucoseRows,
+            lists: [ListSection(title: "Recent readings", items: Array(recent), empty: "No readings in the chart window")],
+            note: "Recent readings are listed in mg/dL, as recorded.",
+            spoken: [h.spokenLabel, h.spokenSummary].filter { !$0.isEmpty }.joined(separator: ", ")
+        ))
+
+        // 2. Time in range
+        let zones = GlucoseZoneRows.rows(urgentLow: i.urgentLowLine, low: i.lowLine, high: i.highLine, urgentHigh: i.urgentHighLine)
+        cards.append(Card(
+            id: .timeInRange, title: "Time in range", symbol: "target",
+            value: tirM.value, unit: tirM.unit, badge: nil, tone: metricTone(tirM), levelWord: nil,
+            summary: tirM.subtitle, timestamp: nil,
+            rows: [
+                Row(id: "target", label: "Target range", value: "\(i.lowLine)–\(i.highLine) mg/dL"),
+                Row(id: "period", label: "Period", value: "Last 24 hours"),
+                Row(id: "coverage", label: "Readings", value: "\(i.statsCoverageHours) h of the last 24"),
+            ],
+            lists: [ListSection(title: "Zones", items: zones.map {
+                ListItem(id: "zone-\($0.id)", symbol: nil, title: $0.title, detail: "", time: "\($0.range) mg/dL",
+                         spoken: "\($0.spoken) milligrams per deciliter")
+            }, empty: "")],
+            note: "Low and high come from your pump profile when it reports them.",
+            spoken: "Time in range, \(tirM.spokenValue)"
+        ))
+
+        // 3. Average
+        cards.append(Card(
+            id: .average, title: "Average glucose", symbol: "chart.bar.xaxis",
+            value: avgM.value, unit: avgM.unit, badge: nil, tone: metricTone(avgM), levelWord: nil,
+            summary: avgM.subtitle, timestamp: nil,
+            rows: [
+                Row(id: "period", label: "Period", value: "Last 24 hours"),
+                Row(id: "coverage", label: "Readings", value: "\(i.statsCoverageHours) h of the last 24"),
+                Row(id: "tir", label: "Time in range", value: tirM.available ? "\(tirM.value)%" : Self.noValue,
+                    tone: tirM.available ? .normal : .muted),
+            ],
+            lists: [], note: nil,
+            spoken: "24-hour average glucose, \(avgM.spokenValue)"
+        ))
+
+        if i.showsPump {
+            // 4. IOB
+            let basal = pumpItem("basal"), controlIq = pumpItem("controliq"), extended = pumpItem("extended")
+            var iobRows: [Row] = [
+                Row(id: "basis", label: "Basis",
+                    value: iobM.available ? (iobItem.estimated ? "Estimated from the pump's last report" : "Reported by the pump") : Self.noValue,
+                    tone: iobM.available ? .normal : .muted),
+                Row(id: "basal", label: "Basal rate", value: basal.value, tone: tone(basal)),
+                Row(id: "controliq", label: "Control-IQ",
+                    value: [controlIq.value, controlIq.detail].compactMap { $0 }.joined(separator: " · "), tone: tone(controlIq)),
+                Row(id: "extended", label: "Extended bolus", value: extended.value, tone: tone(extended)),
+            ]
+            if bolus.available {
+                // With its day: the pump log covers a week, so a clock time alone could read as today.
+                let day = pin.lastBolusDayText.isEmpty ? "" : "\(pin.lastBolusDayText) · "
+                iobRows.append(Row(id: "bolus", label: "Last bolus", value: day + pin.lastBolusText, tone: tone(bolus)))
+            }
+            cards.append(Card(
+                id: .iob, title: "Insulin on board", symbol: "drop.circle",
+                value: iobM.value, unit: iobM.unit, badge: iobM.badge, tone: metricTone(iobM), levelWord: nil,
+                summary: iobM.subtitle, timestamp: iobM.available ? pumpAsOf : nil,
+                rows: iobRows, lists: [], note: p.staleNotice,
+                spoken: "Insulin on board, \(iobM.spokenValue)"
+            ))
+
+            // 5. Carbs
+            let meals = i.history.days.first { $0.title == "Today" }?.rows.filter { $0.symbol == HistoryContent.symbol(for: "Food") } ?? []
+            cards.append(Card(
+                id: .carbs, title: "Carbs today", symbol: "fork.knife",
+                value: carbsM.value, unit: carbsM.unit, badge: nil, tone: metricTone(carbsM), levelWord: nil,
+                summary: carbsM.subtitle, timestamp: carbsM.available ? pumpAsOf : nil,
+                rows: [],
+                lists: [ListSection(title: "Meals logged today", items: meals.map {
+                    ListItem(id: $0.id, symbol: $0.symbol, title: $0.title, detail: $0.detail, time: $0.time, spoken: $0.spoken)
+                }, empty: p.hasData ? "No meal boluses in today's pump log" : "No pump data")],
+                note: "Carbs entered with a bolus on the pump, up to its last report.",
+                spoken: "Carbs today, \(carbsM.spokenValue)"
+            ))
+
+            // 6. Reservoir
+            let upload = pumpItem("upload")
+            cards.append(Card(
+                id: .reservoir, title: "Insulin remaining", symbol: "cross.vial",
+                value: DayStatsContent.split(reservoir.value).value, unit: reservoir.available ? DayStatsContent.split(reservoir.value).unit : nil,
+                badge: reservoir.estimated ? "Est." : nil, tone: tone(reservoir), levelWord: reservoir.levelWord,
+                summary: reservoir.detail ?? p.freshness, timestamp: reservoir.available ? pumpAsOf : nil,
+                rows: [
+                    Row(id: "upload", label: "Last upload",
+                        value: [upload.value, upload.detail].compactMap { $0 }.joined(separator: " · "), tone: tone(upload)),
+                    Row(id: "freshness", label: "Pump data", value: p.freshness, tone: p.isStale ? .caution : .normal),
+                ],
+                lists: [],
+                note: "Calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."
+                    + (reservoir.estimated ? " Projected forward at the basal rate since the pump's last report." : ""),
+                spoken: reservoir.spoken
+            ))
+
+            // 7. Bolus, with the pump's log of the last 24 hours
+            var logSections: [ListSection] = []
+            if let running = i.history.running {
+                logSections.append(ListSection(title: "Now", items: [ListItem(id: running.id, symbol: running.symbol, title: running.title,
+                    detail: running.detail, time: running.time, spoken: running.spoken)], empty: ""))
+            }
+            for d in i.history.days {
+                logSections.append(ListSection(title: d.title, items: d.rows.map {
+                    ListItem(id: $0.id, symbol: $0.symbol, title: $0.title, detail: $0.detail, time: $0.time, spoken: $0.spoken)
+                }, empty: ""))
+            }
+            if logSections.isEmpty {
+                logSections.append(ListSection(title: "Pump log", items: [],
+                                               empty: p.hasData ? "No events in the pump's log for the last 24 hours" : "No pump data"))
+            }
+            var bolusRows: [Row] = []
+            if bolus.available {
+                bolusRows.append(Row(id: "amount", label: "Delivered", value: pin.lastBolusText))
+                if !pin.lastBolusType.isEmpty { bolusRows.append(Row(id: "type", label: "Type", value: pin.lastBolusType)) }
+                if !pin.lastBolusDayText.isEmpty { bolusRows.append(Row(id: "day", label: "Day", value: pin.lastBolusDayText)) }
+            }
+            cards.append(Card(
+                id: .bolus, title: "Last bolus", symbol: "syringe",
+                value: bolusAmount.map { DayStatsContent.split($0).value } ?? Self.noValue,
+                unit: bolusAmount.flatMap { DayStatsContent.split($0).unit },
+                badge: nil, tone: tone(bolus), levelWord: nil,
+                summary: bolus.available ? (bolusWhen ?? "") : "No bolus in the pump log",
+                timestamp: nil, rows: bolusRows, lists: logSections,
+                note: i.history.staleNotice ?? i.history.footer,
+                spoken: bolus.spoken
+            ))
+
+            // 8. Battery
+            cards.append(Card(
+                id: .battery, title: "Battery", symbol: "battery.75percent",
+                value: DayStatsContent.split(battery.value).value, unit: battery.available ? DayStatsContent.split(battery.value).unit : nil,
+                badge: nil, tone: tone(battery), levelWord: battery.levelWord,
+                summary: battery.detail ?? (battery.available ? p.freshness : "No pump data"),
+                timestamp: battery.available ? pumpAsOf : nil,
+                rows: [
+                    Row(id: "charge", label: "Last charged", value: pin.lastChargeText, tone: pin.lastChargeText == Self.noValue ? .muted : .normal),
+                    Row(id: "upload", label: "Last upload",
+                        value: [upload.value, upload.detail].compactMap { $0 }.joined(separator: " · "), tone: tone(upload)),
+                ],
+                lists: [], note: nil, spoken: battery.spoken
+            ))
+
+            // 9. Sensor
+            cards.append(Card(
+                id: .sensor, title: "Sensor", symbol: "sensor.tag.radiowaves.forward",
+                value: sensor.value, unit: nil, badge: nil, tone: tone(sensor), levelWord: nil,
+                summary: sensor.available ? "Session started \(sensor.value)" : "No sensor session in the pump log",
+                timestamp: nil,
+                rows: [
+                    Row(id: "reading", label: "Last CGM reading",
+                        value: [i.readingAgeText, i.readingClockText].filter { !$0.isEmpty }.joined(separator: " · ").isEmpty
+                            ? Self.noValue
+                            : [i.readingAgeText, i.readingClockText].filter { !$0.isEmpty }.joined(separator: " · "),
+                        tone: h.dimmed ? .caution : .normal),
+                ] + (i.readingAgeText.isEmpty ? [] : [
+                    Row(id: "source", label: "Source", value: i.glucoseSource == "Pump" ? "CGM via pump upload" : "Dexcom Share"),
+                ]),
+                lists: [],
+                note: "The session start comes from the pump's log; \"---\" means it is not known or no session is running.",
+                spoken: "Sensor started, \(sensor.available ? DayStatsContent.speakable(sensor.value) : "not available")"
+            ))
+
+            // 10. Site
+            let siteChanges = i.history.days.flatMap { d in
+                d.rows.filter { $0.symbol == HistoryContent.symbol(for: "SiteChange") }.map {
+                    ListItem(id: $0.id, symbol: $0.symbol, title: $0.title, detail: d.title, time: $0.time, spoken: "\($0.spoken)")
+                }
+            }
+            cards.append(Card(
+                id: .site, title: "Infusion site", symbol: "bandage",
+                value: site.value, unit: nil, badge: nil, tone: tone(site), levelWord: nil,
+                summary: site.available ? "Changed \(site.value)" : "No site change in the pump log",
+                timestamp: nil, rows: [],
+                lists: [ListSection(title: "Site changes, last 24 hours", items: siteChanges, empty: "None in the last 24 hours")],
+                note: "A change made since the pump's last report shows after its next upload.",
+                spoken: "Infusion site changed, \(site.available ? DayStatsContent.speakable(site.value) : "not available")"
+            ))
+        }
+
+        // 11. Data synchronization
+        var syncRows: [Row] = []
+        if i.showsPump {
+            let upload = pumpItem("upload")
+            syncRows.append(Row(id: "report", label: "Pump report", value: clockOrDash(pin.pumpDataTimeIsUpload ? "Time unknown" : pin.pumpDataClockText),
+                                tone: p.isStale ? .caution : .normal))
+            syncRows.append(Row(id: "upload", label: "Last pump upload",
+                                value: [upload.value, upload.detail].compactMap { $0 }.joined(separator: " · "), tone: tone(upload)))
+            syncRows.append(Row(id: "tandem", label: "Tandem checked", value: clockOrDash(pin.pumpCheckedText)))
+        }
+        syncRows.append(Row(id: "cgm", label: "Last CGM reading",
+                            value: clockOrDash([i.readingAgeText, i.readingClockText].filter { !$0.isEmpty }.joined(separator: " · ")),
+                            tone: h.dimmed ? .caution : .normal))
+        syncRows.append(Row(id: "dexcom", label: "Dexcom checked", value: clockOrDash(i.cgmCheckedText)))
+        syncRows.append(Row(id: "app", label: "Dashboard", value: i.checkLine))
+        let problems = ListSection(title: "Problems", items: i.problems.enumerated().map { n, text in
+            ListItem(id: "problem-\(n)", symbol: "exclamationmark.triangle", title: text, detail: "", time: "", tone: .critical, spoken: text)
+        }, empty: "None")
+        let syncTone: Tone = !i.showsPump ? .normal
+            : (!p.hasData ? .muted : (p.strip.updatedWord == nil ? .normal : (p.strip.updatedCritical ? .critical : .caution)))
+        cards.append(Card(
+            id: .sync, title: "Data synchronization", symbol: "arrow.triangle.2.circlepath",
+            value: i.showsPump ? p.strip.updatedValue : i.checkLine, unit: nil, badge: nil, tone: syncTone,
+            levelWord: i.showsPump ? p.strip.updatedWord : nil,
+            summary: i.showsPump ? p.freshness : i.checkLine, timestamp: i.showsPump ? pumpAsOf : nil,
+            rows: syncRows, lists: [problems],
+            note: i.showsPump ? "The pump uploads to Tandem about once an hour; Dexcom shares a reading every five minutes." : nil,
+            spoken: i.showsPump ? "Data synchronization, \(p.strip.updatedSpoken)" : "Data synchronization, \(i.checkLine)"
+        ))
+
+        self.cards = cards
+    }
+}
