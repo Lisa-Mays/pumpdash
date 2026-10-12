@@ -71,6 +71,7 @@ struct SettingsView: View {
                         }
                     }
                     .onChange(of: showMmol) { _, v in PumpDashConfig.setShowMmol(v) }
+                    NavigationLink("Dashboard cards") { CardEditorView() }
                 } header: {
                     ListHeader(text: "Display")
                 }

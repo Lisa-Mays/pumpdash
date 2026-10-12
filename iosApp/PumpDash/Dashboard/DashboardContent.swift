@@ -139,6 +139,16 @@ struct DashboardContent: Equatable {
     /// Pump row facts: charged, sensor, site, pump data.
     let pumpFacts: [OverviewItem]
     let cards: [Card]
+    /// Cards something in the overview opens. A card outside this set stays
+    /// on Home even if the user hid it, so it is never out of reach.
+    let reachable: Set<CardID>
+
+    /// The same set, known before any data: everything with a pump, and
+    /// without one only the cards the glucose chips open (Data synchronization's
+    /// only entry is the pump-data fact).
+    static func reachable(showsPump: Bool) -> Set<CardID> {
+        showsPump ? Set(CardID.allCases) : [.glucose, .average, .timeInRange]
+    }
 
     func card(_ id: CardID) -> Card? { cards.first { $0.id == id } }
 
@@ -255,6 +265,8 @@ struct DashboardContent: Equatable {
         }
         self.pumpChips = pumpChips
         self.pumpFacts = pumpFacts
+        // Glucose opens from the hero; every other card from its chip or fact.
+        self.reachable = Set([CardID.glucose] + (chips + pumpChips + pumpFacts).map(\.destination))
 
         // MARK: detail cards
 
@@ -287,7 +299,7 @@ struct DashboardContent: Equatable {
         if !i.cgmCheckedText.isEmpty { glucoseRows.append(Row(id: "checked", label: "Dexcom checked", value: i.cgmCheckedText)) }
         if !h.summary.isEmpty { glucoseRows.append(Row(id: "pattern", label: "Recent pattern", value: h.summary)) }
         cards.append(Card(
-            id: .glucose, title: "Glucose", symbol: "drop.fill",
+            id: .glucose, title: CardID.glucose.title, symbol: CardID.glucose.symbol,
             value: h.value, unit: h.hasReading ? h.unit : nil, badge: nil, tone: glucoseTone, levelWord: nil,
             glucoseChip: h.hasReading ? h.chip : nil, zoneName: h.hasReading && !h.dimmed ? h.zoneName : nil,
             summary: glucoseSummary.isEmpty ? "No reading" : glucoseSummary,
@@ -301,7 +313,7 @@ struct DashboardContent: Equatable {
         // 2. Time in range
         let zones = GlucoseZoneRows.rows(urgentLow: i.urgentLowLine, low: i.lowLine, high: i.highLine, urgentHigh: i.urgentHighLine)
         cards.append(Card(
-            id: .timeInRange, title: "Time in range", symbol: "target",
+            id: .timeInRange, title: CardID.timeInRange.title, symbol: CardID.timeInRange.symbol,
             value: tirM.value, unit: tirM.unit, badge: nil, tone: metricTone(tirM), levelWord: nil,
             summary: tirM.subtitle, timestamp: nil,
             rows: [
@@ -319,7 +331,7 @@ struct DashboardContent: Equatable {
 
         // 3. Average
         cards.append(Card(
-            id: .average, title: "Average glucose", symbol: "chart.bar.xaxis",
+            id: .average, title: CardID.average.title, symbol: CardID.average.symbol,
             value: avgM.value, unit: avgM.unit, badge: nil, tone: metricTone(avgM), levelWord: nil,
             summary: avgM.subtitle, timestamp: nil,
             rows: [
@@ -350,7 +362,7 @@ struct DashboardContent: Equatable {
                 iobRows.append(Row(id: "bolus", label: "Last bolus", value: day + pin.lastBolusText, tone: tone(bolus)))
             }
             cards.append(Card(
-                id: .iob, title: "Insulin on board", symbol: "drop.circle",
+                id: .iob, title: CardID.iob.title, symbol: CardID.iob.symbol,
                 value: iobM.value, unit: iobM.unit, badge: iobM.badge, tone: metricTone(iobM), levelWord: nil,
                 summary: iobM.subtitle, timestamp: iobM.available ? pumpAsOf : nil,
                 rows: iobRows, lists: [], note: p.staleNotice,
@@ -360,7 +372,7 @@ struct DashboardContent: Equatable {
             // 5. Carbs
             let meals = i.history.days.first { $0.title == "Today" }?.rows.filter { $0.symbol == HistoryContent.symbol(for: "Food") } ?? []
             cards.append(Card(
-                id: .carbs, title: "Carbs today", symbol: "fork.knife",
+                id: .carbs, title: CardID.carbs.title, symbol: CardID.carbs.symbol,
                 value: carbsM.value, unit: carbsM.unit, badge: nil, tone: metricTone(carbsM), levelWord: nil,
                 summary: carbsM.subtitle, timestamp: carbsM.available ? pumpAsOf : nil,
                 rows: [],
@@ -374,7 +386,7 @@ struct DashboardContent: Equatable {
             // 6. Reservoir
             let upload = pumpItem("upload")
             cards.append(Card(
-                id: .reservoir, title: "Insulin remaining", symbol: "cross.vial",
+                id: .reservoir, title: CardID.reservoir.title, symbol: CardID.reservoir.symbol,
                 value: DayStatsContent.split(reservoir.value).value, unit: reservoir.available ? DayStatsContent.split(reservoir.value).unit : nil,
                 badge: reservoir.estimated ? "Est." : nil, tone: tone(reservoir), levelWord: reservoir.levelWord,
                 summary: reservoir.detail ?? p.freshness, timestamp: reservoir.available ? pumpAsOf : nil,
@@ -411,7 +423,7 @@ struct DashboardContent: Equatable {
                 if !pin.lastBolusDayText.isEmpty { bolusRows.append(Row(id: "day", label: "Day", value: pin.lastBolusDayText)) }
             }
             cards.append(Card(
-                id: .bolus, title: "Last bolus", symbol: "syringe",
+                id: .bolus, title: CardID.bolus.title, symbol: CardID.bolus.symbol,
                 value: bolusAmount.map { DayStatsContent.split($0).value } ?? Self.noValue,
                 unit: bolusAmount.flatMap { DayStatsContent.split($0).unit },
                 badge: nil, tone: tone(bolus), levelWord: nil,
@@ -423,7 +435,7 @@ struct DashboardContent: Equatable {
 
             // 8. Battery
             cards.append(Card(
-                id: .battery, title: "Battery", symbol: "battery.75percent",
+                id: .battery, title: CardID.battery.title, symbol: CardID.battery.symbol,
                 value: DayStatsContent.split(battery.value).value, unit: battery.available ? DayStatsContent.split(battery.value).unit : nil,
                 badge: nil, tone: tone(battery), levelWord: battery.levelWord,
                 summary: battery.detail ?? (battery.available ? p.freshness : "No pump data"),
@@ -438,7 +450,7 @@ struct DashboardContent: Equatable {
 
             // 9. Sensor
             cards.append(Card(
-                id: .sensor, title: "Sensor", symbol: "sensor.tag.radiowaves.forward",
+                id: .sensor, title: CardID.sensor.title, symbol: CardID.sensor.symbol,
                 value: sensor.value, unit: nil, badge: nil, tone: tone(sensor), levelWord: nil,
                 summary: sensor.available ? "Session started \(sensor.value)" : "No sensor session in the pump log",
                 timestamp: nil,
@@ -463,7 +475,7 @@ struct DashboardContent: Equatable {
                 }
             }
             cards.append(Card(
-                id: .site, title: "Infusion site", symbol: "bandage",
+                id: .site, title: CardID.site.title, symbol: CardID.site.symbol,
                 value: site.value, unit: nil, badge: nil, tone: tone(site), levelWord: nil,
                 summary: site.available ? "Changed \(site.value)" : "No site change in the pump log",
                 timestamp: nil, rows: [],
@@ -494,7 +506,7 @@ struct DashboardContent: Equatable {
         let syncTone: Tone = !i.showsPump ? .normal
             : (!p.hasData ? .muted : (p.strip.updatedWord == nil ? .normal : (p.strip.updatedCritical ? .critical : .caution)))
         cards.append(Card(
-            id: .sync, title: "Data synchronization", symbol: "arrow.triangle.2.circlepath",
+            id: .sync, title: CardID.sync.title, symbol: CardID.sync.symbol,
             value: i.showsPump ? p.strip.updatedValue : i.checkLine, unit: nil, badge: nil, tone: syncTone,
             levelWord: i.showsPump ? p.strip.updatedWord : nil,
             summary: i.showsPump ? p.freshness : i.checkLine, timestamp: i.showsPump ? pumpAsOf : nil,
@@ -504,5 +516,48 @@ struct DashboardContent: Equatable {
         ))
 
         self.cards = cards
+    }
+}
+
+extension DashboardContent.CardID {
+    /// The card's heading, the same on Home and in Edit cards.
+    var title: String {
+        switch self {
+        case .glucose: return "Glucose"
+        case .timeInRange: return "Time in range"
+        case .average: return "Average glucose"
+        case .iob: return "Insulin on board"
+        case .carbs: return "Carbs today"
+        case .reservoir: return "Insulin remaining"
+        case .bolus: return "Last bolus"
+        case .battery: return "Battery"
+        case .sensor: return "Sensor"
+        case .site: return "Infusion site"
+        case .sync: return "Data synchronization"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .glucose: return "drop.fill"
+        case .timeInRange: return "target"
+        case .average: return "chart.bar.xaxis"
+        case .iob: return "drop.circle"
+        case .carbs: return "fork.knife"
+        case .reservoir: return "cross.vial"
+        case .bolus: return "syringe"
+        case .battery: return "battery.75percent"
+        case .sensor: return "sensor.tag.radiowaves.forward"
+        case .site: return "bandage"
+        case .sync: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    /// Filled from the pump, so on Home only once a pump is connected.
+    var needsPump: Bool {
+        switch self {
+        case .iob, .carbs, .reservoir, .bolus, .battery, .sensor, .site: return true
+        case .glucose, .timeInRange, .average, .sync: return false
+        }
     }
 }

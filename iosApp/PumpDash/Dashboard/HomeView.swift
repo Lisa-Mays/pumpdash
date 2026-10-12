@@ -6,6 +6,8 @@ import PumpDashCore
 /// hero, the chart, the pump row); the detail cards start right below it.
 /// Tapping anything in the overview opens its card, scrolls to it and marks it
 /// briefly. Cards open and close independently, and several can stay open.
+/// The user picks the cards' order and which are shown (Edit cards); a hidden
+/// card still opens from the overview, in a sheet. The overview never changes.
 /// The bar carries only the app's check line (centre) and Settings.
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
@@ -19,11 +21,19 @@ struct HomeView: View {
     @State private var highlighted: DashboardContent.CardID?
     /// The overview has scrolled out of view: show the return-to-top button.
     @State private var showsReturn = false
+    /// The user's card order and hidden cards, saved on the phone.
+    @AppStorage(CardLayout.storageKey) private var cardsStored = ""
+    @State private var showsEditor = false
+    /// A hidden card opened from the overview, shown in a sheet.
+    @State private var sheetCard: DashboardContent.CardID?
+    /// Set by "Show on Home" in that sheet: open the card on Home once the sheet is gone.
+    @State private var revealAfterSheet: DashboardContent.CardID?
 
     private static let overviewID = "overview"
     private static let space = "dashboard"
 
     private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
+    private var layout: CardLayout { CardLayout(stored: cardsStored) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -58,6 +68,18 @@ struct HomeView: View {
             }
             .background(Palette.page)
             .refreshable { await model.refresh(force: true) }
+            .sheet(item: $sheetCard, onDismiss: {
+                if let id = revealAfterSheet {
+                    revealAfterSheet = nil
+                    open(id, proxy)
+                }
+            }) { id in
+                hiddenCardSheet(id)
+            }
+        }
+        .sheet(isPresented: $showsEditor) {
+            NavigationStack { CardEditorView(showsDone: true) }
+                .environmentObject(model)
         }
         // "Home" is never drawn (the principal item takes the title's place);
         // it names the screen for VoiceOver.
@@ -106,19 +128,48 @@ struct HomeView: View {
                 }
             }
 
-        Text("Details")
-            .textRole(.label)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, Spacing.xs)
-            .accessibilityAddTraits(.isHeader)
+        let present = content.cards.map(\.id)
+        // Nothing in the overview opens these right now, so they stay even if hidden.
+        let pinned = Set(present).subtracting(content.reachable)
+        let shown = layout.shown(among: present, pinned: pinned).compactMap { id in content.cards.first { $0.id == id } }
+        let hiddenCount = layout.hiddenCards(among: present, pinned: pinned).count
 
-        ForEach(content.cards) { card in
+        HStack(alignment: .center) {
+            Text("Details")
+                .textRole(.label)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { showsEditor = true } label: {
+                Text("Edit")
+                    .font(.subheadline.weight(.medium))
+                    // The whole 44-point square is the target, not just the word.
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .tint(Palette.accent)
+        }
+
+        ForEach(shown) { card in
             DetailCardView(
                 card: card,
                 expanded: expanded.contains(card.id),
                 highlighted: highlighted == card.id
             ) { toggle(card.id) }
+            // The lifted preview keeps the card's rounded corners.
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous))
+            .contextMenu { cardMenu(card.id, present: present, pinned: pinned) }
             .id(card.id.rawValue)
+        }
+
+        if hiddenCount > 0 {
+            Button { showsEditor = true } label: {
+                Label(hiddenCount == 1 ? "1 card hidden · Edit cards" : "\(hiddenCount) cards hidden · Edit cards",
+                      systemImage: "eye.slash")
+                    .textRole(.callout, color: Palette.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
 
         if !nothingConnected {
@@ -168,7 +219,12 @@ struct HomeView: View {
     // MARK: navigation within the page
 
     /// Opens a card (never closing another), brings its heading into view and marks it briefly.
+    /// A card the user hid opens in a sheet instead, so a chip never leads nowhere.
     private func open(_ id: DashboardContent.CardID, _ proxy: ScrollViewProxy) {
+        if layout.isHidden(id) {
+            sheetCard = id
+            return
+        }
         withAnimation(motion) {
             expanded.insert(id)
             highlighted = id
@@ -208,6 +264,71 @@ struct HomeView: View {
         .padding(.bottom, Spacing.m)
         .accessibilityLabel("Back to top")
         .accessibilityHint("Scrolls to the glucose overview")
+    }
+
+    // MARK: card layout
+
+    /// Long-press on a card: move it among the shown cards, hide it, or edit all.
+    @ViewBuilder
+    private func cardMenu(_ id: DashboardContent.CardID, present: [DashboardContent.CardID],
+                          pinned: Set<DashboardContent.CardID>) -> some View {
+        Button("Move up", systemImage: "arrow.up") {
+            changeLayout { $0.moveShown(id, by: -1, among: present, pinned: pinned) }
+        }
+        .disabled(!layout.canMove(id, by: -1, among: present, pinned: pinned))
+        Button("Move down", systemImage: "arrow.down") {
+            changeLayout { $0.moveShown(id, by: 1, among: present, pinned: pinned) }
+        }
+        .disabled(!layout.canMove(id, by: 1, among: present, pinned: pinned))
+        // A card nothing in the overview opens can't leave Home.
+        Button("Hide card", systemImage: "eye.slash") {
+            changeLayout { $0.setHidden(id, true) }
+        }
+        .disabled(pinned.contains(id))
+        Divider()
+        Button("Edit cards", systemImage: "slider.horizontal.3") { showsEditor = true }
+    }
+
+    private func changeLayout(_ edit: (inout CardLayout) -> Void) {
+        var next = layout
+        edit(&next)
+        withAnimation(motion) { cardsStored = next.stored }
+    }
+
+    /// A hidden card, opened from its overview chip: the full card, always expanded.
+    private func hiddenCardSheet(_ id: DashboardContent.CardID) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Metrics.cardSpacing) {
+                    if let d = model.display, let card = DashboardContent(input(d)).cards.first(where: { $0.id == id }) {
+                        DetailCardView(card: card, expanded: true, highlighted: false, collapsible: false) {}
+                    } else {
+                        Text("No data for this card yet.")
+                            .textRole(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Button("Show on Home") {
+                        changeLayout { $0.setHidden(id, false) }
+                        revealAfterSheet = id
+                        sheetCard = nil
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(Palette.accent)
+                }
+                .padding(.horizontal, Metrics.pageInset)
+                .padding(.vertical, Spacing.s)
+            }
+            .background(Palette.page)
+            .navigationTitle("Hidden from Home")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { sheetCard = nil } }
+            }
+        }
+        .tint(Palette.accent)
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Palette.page)
     }
 
     // MARK: input
@@ -276,6 +397,11 @@ struct HomeView: View {
             ) { model.showDexcomSignIn = true }
         }
     }
+}
+
+/// Lets a card be the item of a sheet.
+extension DashboardContent.CardID: Identifiable {
+    var id: String { rawValue }
 }
 
 /// Where the overview's bottom edge is, in the dashboard scroll view.
