@@ -1,9 +1,11 @@
 import SwiftUI
 import PumpDashCore
 
-/// Home pump summary: how old the pump data is, battery, reservoir and
-/// Control-IQ, plus a running extended bolus. Tapping opens the Pump tab with
-/// every pump value. What it says is decided in PumpStatusContent.
+/// Home pump card: how old the pump data is, then reservoir, battery and site
+/// change, with Control-IQ and a running extended bolus on smaller lines.
+/// Insulin on board and the pump's report time sit in the glucose card above.
+/// Tapping opens the Pump tab with every pump value. What it says is decided
+/// in PumpStatusContent.
 struct PumpCardsView: View {
     let display: DisplayModel
     /// Selects the Pump tab.
@@ -26,6 +28,11 @@ struct PumpCardsView: View {
                             SummaryColumn(item: item, muted: c.isStale)
                         }
                     }
+                }
+                if let control = c.controlNote {
+                    Label(control, systemImage: "point.3.filled.connected.trianglepath.dotted")
+                        .textRole(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let note = c.summaryNote {
                     Label(note, systemImage: "timer")

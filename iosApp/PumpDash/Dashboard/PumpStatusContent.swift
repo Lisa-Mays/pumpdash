@@ -98,8 +98,27 @@ struct PumpStatusContent: Equatable {
     let timeLines: [String]
     /// The freshness line and the time lines, for VoiceOver.
     let spokenFreshness: String
-    /// Home summary: battery, reservoir, Control-IQ.
+    /// Home's pump row under the glucose: insulin on board and when the pump last reported.
+    struct Strip: Equatable {
+        /// The same item the Pump screen shows (estimate mark, withheld reason).
+        let iob: Item
+        /// "26m ago", or "---" with no pump data.
+        let updatedValue: String
+        /// "9:30 PM", "8/16 9:30 PM", "Report time unknown", "No pump data yet", or nil.
+        let updatedDetail: String?
+        /// nil while fresh; "Delayed" or "Very delayed" once the pump data is not current.
+        let updatedWord: String?
+        /// The very-delayed tier (the shared module's Danger).
+        let updatedCritical: Bool
+        let updatedSpoken: String
+    }
+
+    /// Home pump card: reservoir, battery, site changed.
     let summary: [Item]
+    /// Home pump card, under the summary: "Control-IQ On · Sleep", or nil without it.
+    let controlNote: String?
+    /// Home's pump row in the glucose card.
+    let strip: Strip
     /// Shown on Home only while an extended bolus is running.
     let summaryNote: String?
     /// Pump screen: Device, Insulin delivery, Consumables.
@@ -197,7 +216,38 @@ struct PumpStatusContent: Equatable {
         let site = item("site", "bandage", "Site changed", i.siteAgeText, spokenLabel: "Infusion site changed")
         let sensor = item("sensor", "sensor.tag.radiowaves.forward", "Sensor started", i.cgmSessionAgeText)
 
-        summary = [battery, reservoir, controlIq]
+        // The consumables to watch, on Home; everything else is on the Pump screen.
+        summary = [reservoir, battery, site]
+        controlNote = controlIq.available
+            ? ["Control-IQ \(controlIq.value)", controlIq.detail].compactMap { $0 }.joined(separator: " · ")
+            : nil
+
+        // The pump's report age, said in words once it is not current.
+        let updatedWord: String?
+        if !hasData || !isStale {
+            updatedWord = nil
+        } else if freshnessLevel == .danger {
+            updatedWord = "Very delayed"
+        } else {
+            updatedWord = "Delayed"
+        }
+        let updatedDetail: String?
+        if !hasData {
+            updatedDetail = "No pump data yet"
+        } else if i.pumpDataTimeIsUpload {
+            updatedDetail = "Report time unknown"
+        } else {
+            updatedDetail = i.pumpDataClockText.isEmpty ? nil : i.pumpDataClockText
+        }
+        var updatedSpoken = "Pump updated, \(hasData ? DayStatsContent.speakable(i.pumpDataText) : "not available")"
+        if let updatedWord { updatedSpoken += ", \(updatedWord.lowercased())" }
+        if let updatedDetail {
+            updatedSpoken += hasData && !i.pumpDataTimeIsUpload ? ", at \(updatedDetail)" : ", \(updatedDetail.lowercased())"
+        }
+        strip = Strip(iob: iob, updatedValue: hasData ? i.pumpDataText : Self.noValue,
+                      updatedDetail: updatedDetail, updatedWord: updatedWord,
+                      updatedCritical: hasData && isStale && freshnessLevel == .danger,
+                      updatedSpoken: updatedSpoken)
         if i.extendedBolusText.isEmpty {
             summaryNote = nil
         } else {
@@ -243,6 +293,6 @@ struct PumpStatusContent: Equatable {
         // Everything Home shows, in the order it shows it.
         let note = summaryNote.map { "extended bolus running, \(DayStatsContent.speakable($0))" }
         spokenSummary = (["Pump", DayStatsContent.speakable(freshness)] + summary.map(\.spoken)
-            + [note, staleNotice].compactMap { $0 }).joined(separator: ", ")
+            + [controlNote, note, staleNotice].compactMap { $0 }).joined(separator: ", ")
     }
 }
