@@ -29,14 +29,18 @@ struct DexcomSignInView: View {
                         Text("Japan").tag("JP")
                     }
                 } header: {
-                    Text("Dexcom Share")
+                    ListHeader(text: "Dexcom Share")
                 } footer: {
-                    Text("Use the Dexcom account that owns the sensor, with Share turned on in the Dexcom app. PumpDash reads the same feed as Dexcom Follow, once per reading.")
+                    ListFooter(text: "Use the Dexcom account that owns the sensor, with Share turned on in the Dexcom app. PumpDash reads the same feed as Dexcom Follow, once per reading.")
                 }
+                .clinicalRow()
                 if let error {
                     Section {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .textRole(.callout, color: Palette.critical)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .listRowBackground(Palette.criticalSurface)
                 }
                 Section {
                     Button {
@@ -49,13 +53,16 @@ struct DexcomSignInView: View {
                     }
                     .disabled(busy || username.isEmpty || password.isEmpty)
                 }
+                .clinicalRow()
             }
+            .clinicalList()
             .navigationTitle("Add Dexcom")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
+        .tint(Palette.accent)
     }
 
     private func save() async {

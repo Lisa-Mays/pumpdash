@@ -24,13 +24,16 @@ final class AppModel: ObservableObject {
     @Published var chartHours = 3
 
     let stack: PumpDashStack
+    /// The Tandem region the stack was built for; a change in Settings applies on restart.
+    let tandemRegionInUse: String
 
     private var minuteTimer: Timer?
     private var inFlight = false
 
     init() {
+        tandemRegionInUse = PumpDashConfig.tandemRegion
         stack = PumpDashStack(
-            regionId: PumpDashConfig.tandemRegion,
+            regionId: tandemRegionInUse,
             keychainGroup: PumpDashConfig.keychainGroup,
             appGroup: PumpDashConfig.appGroup,
             userAgent: PumpDashConfig.userAgent,
@@ -77,13 +80,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Re-renders "x minutes ago" every minute without touching the network.
+    /// Re-renders "x minutes ago" every minute without touching the network,
+    /// over the chart window the user picked.
     private func startMinuteTimer() {
         minuteTimer?.invalidate()
         minuteTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.display = self.stack.display()
+                self.display = self.stack.display(windowHours: Int32(self.chartHours))
             }
         }
     }
@@ -105,15 +109,21 @@ final class AppModel: ObservableObject {
 
     func changeWindow(hours: Int) {
         chartHours = hours
+        // Redraw at once from the history already held (no network), so the chart
+        // never sits on the old window under the new selection while Dexcom answers.
+        display = stack.display(windowHours: Int32(hours))
         Task {
-            if let model = try? await stack.displayWindow(hours: Int32(hours)) {
+            if let model = try? await stack.displayWindow(hours: Int32(hours)), chartHours == hours {
+                // A slower answer for a window the user has since left is dropped.
                 display = model
             }
         }
     }
 
+    /// Refreshes hand back the 3-hour view; keep the window the user picked
+    /// (rebuilt from history already held, no network).
     private func apply(_ model: DisplayModel) {
-        display = model
+        display = chartHours == 3 ? model : stack.display(windowHours: Int32(chartHours))
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
         dexcomNeedsSignIn = stack.dexcomNeedsSignIn

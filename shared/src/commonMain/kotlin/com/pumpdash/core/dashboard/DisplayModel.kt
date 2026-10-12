@@ -16,7 +16,10 @@ import com.pumpdash.core.model.DashboardSnapshot
 import com.pumpdash.core.model.GlucoseZone
 import com.pumpdash.core.model.StatusLevel
 import com.pumpdash.core.model.UserMode
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
+import kotlinx.datetime.toLocalDateTime
 import kotlin.experimental.ExperimentalObjCName
 import kotlin.math.roundToInt
 import kotlin.native.ObjCName
@@ -117,9 +120,16 @@ data class DisplayModel(
     /** "26m ago" or "---": age of the pump's newest report, which every pump number comes from. */
     val pumpDataText: String,
     val pumpDataLevel: String,
-    /** Pump values are last known, not current: old, or the live link is down. Dim them. */
+    /**
+     * Legacy: true when the pump data is old OR the CGM link is down, so fresh
+     * pump data dims whenever Dexcom fails. New screens use [pumpFreshness].
+     */
     val pumpIsStale: Boolean,
-    /** "IOB and insulin estimated between hourly pump uploads · pump data from 10/4 4:00 PM", or "". */
+    /**
+     * Legacy: "IOB and insulin estimated between hourly pump uploads · pump data from
+     * 10/4 4:00 PM · not current", where "not current" follows [pumpIsStale]. New
+     * screens build their lines from [pumpDataClockText], [lastUploadClockText] and the flags.
+     */
     val pumpNoteText: String,
     /** "2d 4h ago" or "---". */
     val siteAgeText: String,
@@ -134,16 +144,97 @@ data class DisplayModel(
     val connection: String,
     /** A problem only the user can fix, e.g. "Dexcom sign-in rejected", or "". */
     val alertText: String,
-    /** "Updated 2 minutes ago" or "". */
+    /**
+     * Legacy: "Updated 2 minutes ago" since the snapshot was rebuilt, which happens
+     * on every refresh, answered or not. Not a data time; new screens use [checkedText].
+     */
     val updatedText: String,
     val snapshotIsStale: Boolean,
     val updatedEpochSeconds: Long,
     /** Health-app boilerplate, always shown somewhere. */
     val disclaimer: String,
-)
+
+    // --- presentation flags (each mirrors a value above; nothing new is computed) ---
+    /** IOB was projected forward from the pump's last report, the same flag [pumpNoteText] words. */
+    val iobIsEstimated: Boolean = false,
+    /** Insulin remaining was projected forward from the pump's last report, as [pumpNoteText] says. */
+    val insulinIsEstimated: Boolean = false,
+    /**
+     * Name of the trend level behind [trendArrow] ("RisingSlightly"), or "Unknown"
+     * exactly when the arrow is "?". Lets each UI pick its own glyph without
+     * matching arrow characters.
+     */
+    val trendLevel: String = TREND_UNKNOWN,
+    /**
+     * Pump events of the last 24 hours (the pump log's own window), newest
+     * first, each at its own time. [chartMarkers] are grouped into slots for
+     * drawing, so their times are slot means; a list must use these instead.
+     */
+    val eventLog: List<EventRow> = emptyList(),
+
+    // --- freshness, per source (see Freshness). Each mirrors values above; nothing is recomputed. ---
+    /** "Fresh" / "Delayed" / "Unavailable" for the current glucose reading, by CGM cadence. */
+    val cgmFreshness: String = Freshness.UNAVAILABLE,
+    /** "Fresh" / "Delayed" / "Unavailable" for the pump values, by the pump's own report time only. */
+    val pumpFreshness: String = Freshness.UNAVAILABLE,
+    /**
+     * "Fresh" / "Delayed" / "Unavailable" for the app's last successful check of
+     * its most frequent source: Dexcom when it is set up, else Tandem, each on its own schedule.
+     */
+    val checkFreshness: String = Freshness.UNAVAILABLE,
+    /** When the pump values are from: "9:30 PM", "10/4 9:30 PM" on another day, or "". */
+    val pumpDataClockText: String = "",
+    /** No status record in the pump log: [pumpDataText] is the upload time, and the values' own time is unknown. */
+    val pumpDataTimeIsUpload: Boolean = false,
+    /** When the pump last uploaded to Tandem: "9:32 PM", "10/4 9:32 PM", or "". */
+    val lastUploadClockText: String = "",
+    /** "just now" / "2m ago" since that check ([checkFreshness]), or "" before one. */
+    val checkedText: String = "",
+    /** "9:41 PM" for [checkedText], or "". */
+    val checkedClockText: String = "",
+    /** "just now" / "2m ago" since Dexcom last answered, or "". */
+    val cgmCheckedText: String = "",
+    /** "just now" / "2m ago" since Tandem last answered, or "". */
+    val pumpCheckedText: String = "",
+    /** The estimated IOB is from a report too old to project; [iobText] is kept but should not be shown. */
+    val iobWithheld: Boolean = false,
+    /**
+     * Insulin remaining is a calculation (cartridge fill minus delivery logged
+     * since, then projected forward at the basal rate), floored at zero and
+     * rounded to 0.1 u, and it came out as 0.0. Not a reading of an empty
+     * cartridge: PumpDash never receives one.
+     */
+    val insulinAtFloor: Boolean = false,
+    /** The calculation is above zero but under 0.5 u, which [insulinText] rounds to "0 u". */
+    val insulinRoundsToZero: Boolean = false,
+    /** The pump has reported since local midnight, so [carbsText] covers today; otherwise today is unknown, not zero. */
+    val carbsCoverToday: Boolean = false,
+    /** Hours of the last 24 covered by glucose readings (5-minute samples), 0 to 24. */
+    val statsCoverageHours: Int = 0,
+    /** Day of [lastBolusText]'s time: "Today", "Yesterday", "8/16", or "". The pump log covers a week. */
+    val lastBolusDayText: String = "",
+) {
+    companion object {
+        const val TREND_UNKNOWN = "Unknown"
+    }
+}
 
 /** Swift sees [zone] as `zoneName`, as on [DisplayModel]. */
 data class ChartPoint(val epochSeconds: Long, val value: Double, @ObjCName("zoneName") val zone: String, val segment: Int = 0)
+
+/**
+ * One pump event for a chronological list. [type] is the ChartEventType name;
+ * [timeText] is "8:05 AM"; [dayText] is "Today", "Yesterday" or "8/16";
+ * [unitsText] is "3 u" or ""; [carbsText] is "30 g" or "".
+ */
+data class EventRow(
+    val epochSeconds: Long,
+    val type: String,
+    val timeText: String,
+    val dayText: String,
+    val unitsText: String,
+    val carbsText: String,
+)
 
 /** [fan] is the marker's place in its slot, centred on 0: -0.5 and 0.5 for a pair. Multiply by a glyph width. */
 data class ChartMarker(val epochSeconds: Long, val type: String, val label: String, val fan: Double = 0.0)
@@ -160,6 +251,12 @@ object DisplayModelBuilder {
         windowHours: Int = 3,
         pumpConfigured: Boolean = false,
         alert: String = "",
+        /** When Dexcom last answered a check, or null. */
+        cgmCheckedAt: Instant? = null,
+        /** When Tandem last answered a check, or null. */
+        pumpCheckedAt: Instant? = null,
+        /** Dexcom is set up, so the app's check line follows it rather than Tandem. */
+        cgmConfigured: Boolean = false,
     ): DisplayModel {
         val s = snapshot ?: DashboardSnapshot()
         val ranges = s.ranges
@@ -180,8 +277,6 @@ object DisplayModelBuilder {
             readingStale -> "${age.elapsed} · stale"
             else -> age.elapsed
         }
-        val summary = if (current != null && trend != null && !dim)
-            Summary.describe(s.history, current, s.iob, trend, now) ?: "" else ""
         val previous = current?.let { Trend.previousReading(s.history, it) }
         val delta = if (current != null && previous != null && current.timestamp - previous.timestamp <= 15.minutes)
             current.value - previous.value else null
@@ -189,6 +284,16 @@ object DisplayModelBuilder {
         val tir = GlucoseMath.timeInRange(day, ranges)
         val dataTime = GlucoseMath.pumpDataTime(pump)
         val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now)
+        // Each source judged on its own cadence; the pump never by the CGM link.
+        val pumpFresh = Freshness.pump(pump.dataTime, pump.lastUploadTime, now)
+        // The check line follows the source that refreshes most often, on its own schedule:
+        // a slower source answering must not make a failing faster one look current.
+        val checkedAt = if (cgmConfigured) cgmCheckedAt else pumpCheckedAt
+        val checkLimit = if (cgmConfigured) Freshness.CGM_CHECK_DELAYED_AFTER else Freshness.PUMP_CHECK_DELAYED_AFTER
+        // The sentence names IOB only from current pump data, and says it is an estimate.
+        val summaryIob = if (pumpFresh == Freshness.FRESH) s.iob else null
+        val summary = if (current != null && trend != null && !dim)
+            Summary.describe(s.history, current, summaryIob, trend, now, iobEstimated = pump.iobEstimated) ?: "" else ""
 
         val (domainStart, domainEnd) = ChartData.xDomain(window.lastOrNull()?.timestamp, now, windowHours)
         val xMax = maxOf(now, window.lastOrNull()?.timestamp ?: now)
@@ -273,7 +378,54 @@ object DisplayModelBuilder {
             snapshotIsStale = s.updatedAt?.let { now - it > DashboardEngine.SNAPSHOT_STALE } ?: true,
             updatedEpochSeconds = s.updatedAt?.epochSeconds ?: 0L,
             disclaimer = DISCLAIMER,
+            iobIsEstimated = pump.iobEstimated,
+            insulinIsEstimated = pump.insulinEstimated,
+            trendLevel = if (trend != null && !readingStale) trend.level.name else DisplayModel.TREND_UNKNOWN,
+            eventLog = pump.chartEvents.sortedByDescending { it.t }.map { e ->
+                EventRow(
+                    epochSeconds = e.t.epochSeconds,
+                    type = e.type.name,
+                    timeText = TimeFormat.clock(e.t, zone),
+                    dayText = dayLabel(e.t, now, zone),
+                    unitsText = e.units?.let { "${fmt2(it)} u" } ?: "",
+                    carbsText = e.carbs?.let { "$it g" } ?: "",
+                )
+            },
+            cgmFreshness = Freshness.cgm(current?.timestamp, connected, now),
+            pumpFreshness = pumpFresh,
+            checkFreshness = Freshness.check(checkedAt, checkLimit, now),
+            pumpDataClockText = dataTime?.let { clockOrDate(it, now, zone) } ?: "",
+            pumpDataTimeIsUpload = pump.dataTime == null && pump.lastUploadTime != null,
+            lastUploadClockText = pump.lastUploadTime?.let { clockOrDate(it, now, zone) } ?: "",
+            checkedText = checkedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            checkedClockText = checkedAt?.let { TimeFormat.clock(it, zone) } ?: "",
+            cgmCheckedText = cgmCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            pumpCheckedText = pumpCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            iobWithheld = s.iob != null && Freshness.withholdsIob(pump.iobEstimated, pump.dataTime, now),
+            insulinAtFloor = pump.insulinRemaining == 0.0,
+            insulinRoundsToZero = pump.insulinRemaining?.let { it > 0.0 && it.roundToInt() == 0 } ?: false,
+            carbsCoverToday = s.dailyCarbs != null && pump.dataTime?.let { sameDay(it, now, zone) } == true,
+            statsCoverageHours = minOf(24, day.size * 5 / 60),
+            lastBolusDayText = s.lastBolus?.let { dayLabel(it.timestamp, now, zone) } ?: "",
         )
+    }
+
+    /** "9:30 PM" on the same day as [now], else "10/4 9:30 PM", in the phone's time zone. */
+    private fun clockOrDate(t: Instant, now: Instant, zone: TimeZone): String =
+        if (sameDay(t, now, zone)) TimeFormat.clock(t, zone) else TimeFormat.full(t, zone)
+
+    private fun sameDay(t: Instant, now: Instant, zone: TimeZone): Boolean =
+        t.toLocalDateTime(zone).date == now.toLocalDateTime(zone).date
+
+    /** "Today", "Yesterday", or "8/16", in the phone's time zone. */
+    private fun dayLabel(t: Instant, now: Instant, zone: TimeZone): String {
+        val day = t.toLocalDateTime(zone).date
+        val today = now.toLocalDateTime(zone).date
+        return when (day) {
+            today -> "Today"
+            today.minus(1, DateTimeUnit.DAY) -> "Yesterday"
+            else -> "${day.monthNumber}/${day.day}"
+        }
     }
 
     /** Where the pump numbers come from, said once under the pump values. */

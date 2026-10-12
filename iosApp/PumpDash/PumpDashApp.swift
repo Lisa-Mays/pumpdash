@@ -9,6 +9,11 @@ struct PumpDashApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
+                // Clinical dark look on every screen: deep navy surfaces, light text.
+                // Delete this line to follow the phone's Light/Dark setting instead.
+                .preferredColorScheme(.dark)
+                // Data blue for everything tappable, tabs included.
+                .tint(Palette.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.becameActive() }

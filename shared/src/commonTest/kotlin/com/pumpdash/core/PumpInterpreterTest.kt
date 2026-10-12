@@ -115,6 +115,66 @@ class PumpInterpreterTest {
     }
 
     @Test
+    fun insulinRemainingIsACalculationThatFloorsAtZero() {
+        // PumpDash never receives a reservoir reading: the number is the fill
+        // minus logged delivery. When logged delivery reaches the fill, the
+        // result is floored at 0.0, which is a calculation limit, not a reading.
+        val t = LocalDateTime(2026, 10, 1, 8, 0, 0)
+        fun at(d: Duration) = (t.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+        val over = extract(
+            raw(33, t, 1, null, "insulinVolume" to 10),
+            raw(81, at(1.hours), 2, null, "dailyTotalBasal" to 4.0, "iob" to 0.5),
+            raw(20, at(2.hours), 3, null, "bolusId" to 1, "insulinDelivered" to 8.0, "completionStatus" to 3),
+            raw(81, at(3.hours), 4, null, "dailyTotalBasal" to 5.0, "iob" to 2.0),
+        )
+        assertEquals(0.0, over.insulinRemaining)
+    }
+
+    @Test
+    fun insulinRemainingIsMissingWithoutAFillNotZero() {
+        val t = LocalDateTime(2026, 10, 1, 8, 0, 0)
+        fun at(d: Duration) = (t.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+        val noFill = extract(
+            raw(81, t, 1, null, "dailyTotalBasal" to 4.0, "iob" to 0.5),
+            raw(20, at(1.hours), 2, null, "bolusId" to 1, "insulinDelivered" to 3.0, "completionStatus" to 3),
+        )
+        assertNull(noFill.insulinRemaining)
+        assertNull(PumpEstimator.interpretation(noFill, zone, now).status.insulinRemaining)
+    }
+
+    @Test
+    fun aMissingDeliveryFieldCountsAsNothingDeliveredNeverAsEmpty() {
+        // The parse fallbacks under-count delivery, so they can only raise the result.
+        val t = LocalDateTime(2026, 10, 1, 8, 0, 0)
+        fun at(d: Duration) = (t.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)
+        val s = extract(
+            raw(33, t, 1, null, "insulinVolume" to 200),
+            raw(20, at(1.hours), 2, null, "bolusId" to 1, "completionStatus" to 3),
+            raw(81, at(2.hours), 3, null, "iob" to 0.5),
+        )
+        assertEquals(200.0, s.insulinRemaining)
+    }
+
+    @Test
+    fun insulinProjectionAlsoFloorsAtZeroAndIsMarkedEstimated() {
+        val out = estimate(state(insulin = 2.0, basal = 1.0, lastEvent = local(-(3.hours))))
+        assertEquals(0.0, out.insulinRemaining)
+        assertTrue(out.insulinEstimated)
+        // While suspended nothing is projected: the value is the calculation as of the report.
+        val suspended = estimate(state(insulin = 2.0, basal = 0.0, lastEvent = local(-(3.hours))))
+        assertEquals(2.0, suspended.insulinRemaining)
+        assertFalse(suspended.insulinEstimated)
+    }
+
+    @Test
+    fun iobIsAlwaysAnEstimateWhenThePumpReportedOne() {
+        assertTrue(estimate(state(iob = 0.8, lastEvent = local(-(1.minutes)))).iobEstimated)
+        val none = estimate(state(iob = null))
+        assertNull(none.iob)
+        assertFalse(none.iobEstimated)
+    }
+
+    @Test
     fun carbsBucketedByDayFromWizardMessages() {
         val today = LocalDateTime(2026, 10, 3, 9, 0, 0)
         fun at(d: Duration) = (today.toInstant(TimeZone.UTC) + d).toLocalDateTime(TimeZone.UTC)

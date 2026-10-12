@@ -76,6 +76,15 @@ class PumpDashStack internal constructor(
     private var backgroundJob: Job? = null
     private var listener: ((DisplayModel) -> Unit)? = null
 
+    /**
+     * When each source last answered a check. Recorded for display only and
+     * kept in memory: polling, storage and the snapshot are untouched. The
+     * snapshot's own time moves on every refresh, answered or not, so it
+     * cannot say when data was last actually checked.
+     */
+    private var cgmCheckedAt: Instant? = null
+    private var pumpCheckedAt: Instant? = null
+
     /** Last refresh problems, one line each, newest first. Empty when all is well. */
     var problems: List<String> = emptyList()
         private set
@@ -125,6 +134,7 @@ class PumpDashStack internal constructor(
         dexcom?.stop()
         dexcom = null
         dexcomCreds = null
+        cgmCheckedAt = null
         dexcomLoaded = true
         dexcomNeedsSignIn = false
     }
@@ -165,6 +175,7 @@ class PumpDashStack internal constructor(
             if (dex != null && ((forceDexcom && dex.policy.mayForcePoll(now)) || dex.policy.mayPoll(now))) {
                 try {
                     dex.poll()
+                    cgmCheckedAt = clock()
                     dexcomNeedsSignIn = false
                 } catch (e: DexcomAuthException) {
                     dexcomNeedsSignIn = true
@@ -177,6 +188,7 @@ class PumpDashStack internal constructor(
                 try {
                     val state = if (tandem.provider.cachedState() == null) tandem.provider.connect()!! else tandem.provider.poll()
                     lastPump = tandem.provider.interpretation(state)
+                    pumpCheckedAt = clock()
                     tandemNeedsSignIn = false
                 } catch (e: AuthRequiredException) {
                     tandemNeedsSignIn = true
@@ -194,14 +206,25 @@ class PumpDashStack internal constructor(
     }
 
     /** Current display without any network; re-formats "x minutes ago" against the clock. */
-    fun display(): DisplayModel = DisplayModelBuilder.build(
+    fun display(): DisplayModel = display(windowHours = 3)
+
+    /**
+     * [display] over the chart window the user picked. No network: only the
+     * history already held is drawn, so the minute tick and background
+     * refreshes can keep the chosen window instead of snapping back to 3 hours.
+     * Swift sees it as `display(windowHours:)`.
+     */
+    fun display(windowHours: Int): DisplayModel = DisplayModelBuilder.build(
         snapshot = snapshot,
         trend = engine.lastTrend,
         now = clock(),
         zone = TimeZone.currentSystemDefault(),
-        windowHours = 3,
+        windowHours = windowHours,
         pumpConfigured = lastPump != null || snapshot?.pump?.lastUploadTime != null,
         alert = alertText(),
+        cgmCheckedAt = cgmCheckedAt,
+        pumpCheckedAt = pumpCheckedAt,
+        cgmConfigured = dexcom != null,
     )
 
     /** Why a feed stopped, when it is something only the user can fix. */
@@ -217,7 +240,10 @@ class PumpDashStack internal constructor(
             runCatching { dex.historyState(hours) }
             lock.withLock { rebuild(clock()) }
         }
-        return DisplayModelBuilder.build(snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null, alertText())
+        return DisplayModelBuilder.build(
+            snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null, alertText(),
+            cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = dexcom != null,
+        )
     }
 
     /** Epoch seconds when the next poll of either source is due, or 0 if nothing is scheduled. */

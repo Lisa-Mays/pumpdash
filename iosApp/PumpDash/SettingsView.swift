@@ -7,13 +7,25 @@ struct SettingsView: View {
     @State private var showMmol = PumpDashConfig.showMmol
     @State private var tandemRegion = PumpDashConfig.tandemRegion
 
+    private static let units: [SegmentOption<Bool>] = [
+        SegmentOption(value: false, label: "mg/dL", spoken: "milligrams per deciliter"),
+        SegmentOption(value: true, label: "mmol/L", spoken: "millimoles per liter"),
+    ]
+
+    private var unitsPicker: some View {
+        SegmentedPicker(title: "Units", options: Self.units, selection: $showMmol)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Tandem") {
+                Section {
                     if model.tandemSignedIn {
-                        LabeledContent("Signed in as", value: model.tandemEmail ?? "Tandem account")
+                        LabeledContent("Signed in as") {
+                            Text(model.tandemEmail ?? "Tandem account").textRole(.callout)
+                        }
                         Button("Sign out", role: .destructive) { model.signOutTandem() }
+                            .foregroundStyle(Palette.critical)
                     } else {
                         Button("Sign in with Tandem") { dismiss(); model.showTandemSignIn = true }
                     }
@@ -22,44 +34,75 @@ struct SettingsView: View {
                         Text("Europe").tag("EU")
                     }
                     .onChange(of: tandemRegion) { _, v in model.setTandemRegion(v) }
-                    if tandemRegion != PumpDashConfig.tandemRegion {
-                        Text("Region changes apply after the app restarts.").font(.footnote).foregroundStyle(.secondary)
+                    // Compared with the region the app is running on, not the saved setting
+                    // (which changes as soon as the picker does).
+                    if tandemRegion != model.tandemRegionInUse {
+                        Text("Region changes apply after the app restarts.")
+                            .textRole(.caption)
                     }
+                } header: {
+                    ListHeader(text: "Tandem")
                 }
+                .clinicalRow()
 
-                Section("Dexcom") {
+                Section {
                     if model.dexcomConfigured {
-                        LabeledContent("Account", value: model.dexcomUsername ?? "Dexcom Share")
+                        LabeledContent("Account") {
+                            Text(model.dexcomUsername ?? "Dexcom Share").textRole(.callout)
+                        }
                         Button("Update password") { dismiss(); model.showDexcomSignIn = true }
                         Button("Remove", role: .destructive) { model.removeDexcom() }
+                            .foregroundStyle(Palette.critical)
                     } else {
                         Button("Add Dexcom Share") { dismiss(); model.showDexcomSignIn = true }
                     }
+                } header: {
+                    ListHeader(text: "Dexcom")
                 }
+                .clinicalRow()
 
-                Section("Display") {
-                    Toggle("Show mmol/L", isOn: $showMmol)
-                        .onChange(of: showMmol) { _, v in PumpDashConfig.setShowMmol(v) }
+                Section {
+                    // Beside its label where it fits, under it at large text sizes.
+                    ViewThatFits(in: .horizontal) {
+                        LabeledContent("Units") { unitsPicker }
+                        VStack(alignment: .leading, spacing: Spacing.xs) {
+                            Text("Units").accessibilityHidden(true)
+                            unitsPicker
+                        }
+                    }
+                    .onChange(of: showMmol) { _, v in PumpDashConfig.setShowMmol(v) }
+                } header: {
+                    ListHeader(text: "Display")
                 }
+                .clinicalRow()
 
-                Section("Polling") {
-                    LabeledContent("Next check", value: model.nextPollDate().formatted(date: .omitted, time: .shortened))
-                    Text("PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                Section {
+                    LabeledContent("Next check") {
+                        Text(model.nextPollDate().formatted(date: .omitted, time: .shortened))
+                            .textRole(.metricInline, color: Palette.textSecondary)
+                    }
+                } header: {
+                    ListHeader(text: "Polling")
+                } footer: {
+                    ListFooter(text: "PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.")
                 }
+                .clinicalRow()
 
-                Section("About") {
+                Section {
                     Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .textRole(.caption)
+                } header: {
+                    ListHeader(text: "About")
                 }
+                .clinicalRow()
             }
+            .clinicalList()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .tint(Palette.accent)
     }
 }
