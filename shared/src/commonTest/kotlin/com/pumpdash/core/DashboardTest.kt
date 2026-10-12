@@ -5,6 +5,7 @@ import com.pumpdash.core.auth.InMemoryTokenStore
 import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.dashboard.DashboardEngine
 import com.pumpdash.core.dashboard.DisplayModelBuilder
+import com.pumpdash.core.dashboard.Freshness
 import com.pumpdash.core.dashboard.InMemorySnapshotStore
 import com.pumpdash.core.dashboard.PumpDashStack
 import com.pumpdash.core.dexcom.DexcomAuthException
@@ -276,6 +277,91 @@ class DashboardTest {
     }
 
     @Test
+    fun estimatedFlagsMirrorThePumpStatusAndThePumpNote() {
+        val feed = readings(100, 104, 108)
+        val now = feed.last().timestamp + 2.minutes
+        for (iobEst in listOf(false, true)) {
+            for (insulinEst in listOf(false, true)) {
+                val pump = PumpStatus(
+                    insulinRemaining = 120.0, dataTime = now - 20.minutes,
+                    iobEstimated = iobEst, insulinEstimated = insulinEst,
+                )
+                val snap = DashboardSnapshot(feed.last(), feed, pump = pump, iob = 1.5, status = ConnectionStatus.Connected, updatedAt = now)
+                val d = DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true)
+                assertEquals(iobEst, d.iobIsEstimated, "iob flag for iob=$iobEst insulin=$insulinEst")
+                assertEquals(insulinEst, d.insulinIsEstimated, "insulin flag for iob=$iobEst insulin=$insulinEst")
+                // The flags and the sentence under the pump values never disagree.
+                assertEquals(iobEst, d.pumpNoteText.contains("IOB"), d.pumpNoteText)
+                assertEquals(insulinEst, d.pumpNoteText.contains("nsulin estimated"), d.pumpNoteText)
+                // Values themselves are untouched by the flags.
+                assertEquals("1.5 u", d.iobText)
+                assertEquals("120 u", d.insulinText)
+            }
+        }
+    }
+
+    @Test
+    fun trendLevelIsUnknownExactlyWhenTheArrowIs() {
+        val engine = DashboardEngine()
+        val feed = ramp(100, 11, count = 8)
+        val fresh = feed.last().timestamp + 2.minutes
+        val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Connected), null, fresh, true, false)
+        val live = DisplayModelBuilder.build(snap, engine.lastTrend, fresh, zone, 3, false)
+        assertEquals(engine.lastTrend!!.level.name, live.trendLevel)
+        assertEquals(engine.lastTrend!!.arrow, live.trendArrow)
+        assertTrue(live.trendArrow != "?")
+
+        val stale = DisplayModelBuilder.build(snap, engine.lastTrend, feed.last().timestamp + 25.minutes, zone, 3, false)
+        assertEquals("?", stale.trendArrow)
+        assertEquals("Unknown", stale.trendLevel)
+
+        val empty = DisplayModelBuilder.build(null, null, T0, zone, 3, false)
+        assertEquals("?", empty.trendArrow)
+        assertEquals("Unknown", empty.trendLevel)
+        assertFalse(empty.iobIsEstimated)
+        assertFalse(empty.insulinIsEstimated)
+    }
+
+    @Test
+    fun eventLogListsPumpEventsAtTheirOwnTimesNewestFirst() {
+        val ny = TimeZone.of("America/New_York")
+        val now = Instant.parse("2026-08-17T13:00:00Z") // 9:00 AM in New York
+        val events = listOf(
+            com.pumpdash.core.model.ChartEventMarker(now - 60.minutes, com.pumpdash.core.model.ChartEventType.Food, 3.0, 30),
+            com.pumpdash.core.model.ChartEventMarker(now - 59.minutes, com.pumpdash.core.model.ChartEventType.Correction, 1.25),
+            com.pumpdash.core.model.ChartEventMarker(now - 14.hours, com.pumpdash.core.model.ChartEventType.SiteChange),
+            com.pumpdash.core.model.ChartEventMarker(now - 2.hours, com.pumpdash.core.model.ChartEventType.AutoCorrection, 0.6),
+            com.pumpdash.core.model.ChartEventMarker(now - 3.hours, com.pumpdash.core.model.ChartEventType.Suspend),
+        )
+        val snap = DashboardSnapshot(pump = PumpStatus(chartEvents = events, dataTime = now - 10.minutes), updatedAt = now)
+        val d = DisplayModelBuilder.build(snap, null, now, ny, 3, pumpConfigured = true)
+        assertEquals(listOf("Correction", "Food", "AutoCorrection", "Suspend", "SiteChange"), d.eventLog.map { it.type })
+        // Exact times, unlike the chart's slots, which put the first two at one shared time.
+        assertEquals(listOf("8:01 AM", "8:00 AM", "7:00 AM", "6:00 AM", "7:00 PM"), d.eventLog.map { it.timeText })
+        assertEquals((now - 59.minutes).epochSeconds, d.eventLog.first().epochSeconds)
+        assertEquals(listOf("Today", "Today", "Today", "Today", "Yesterday"), d.eventLog.map { it.dayText })
+        assertEquals(listOf("1.25 u", "3 u", "0.6 u", "", ""), d.eventLog.map { it.unitsText })
+        assertEquals(listOf("", "30 g", "", "", ""), d.eventLog.map { it.carbsText })
+        // The chart groups the meal and the correction a minute apart into one slot at their mean time;
+        // the event log keeps each at its real time.
+        val slotted = d.chartMarkers.filter { it.type == "Food" || it.type == "Correction" }.map { it.epochSeconds }.distinct()
+        assertEquals(1, slotted.size)
+        assertTrue(slotted.single() != d.eventLog[0].epochSeconds && slotted.single() != d.eventLog[1].epochSeconds)
+        // Nothing from the pump: nothing listed.
+        assertTrue(DisplayModelBuilder.build(null, null, now, ny, 3, false).eventLog.isEmpty())
+    }
+
+    @Test
+    fun eventLogLabelsOlderDaysByDate() {
+        val utc = TimeZone.of("UTC")
+        val now = Instant.parse("2026-08-17T01:00:00Z")
+        val snap = DashboardSnapshot(pump = PumpStatus(chartEvents = listOf(
+            com.pumpdash.core.model.ChartEventMarker(Instant.parse("2026-08-15T23:30:00Z"), com.pumpdash.core.model.ChartEventType.SiteChange),
+        )))
+        assertEquals("8/15", DisplayModelBuilder.build(snap, null, now, utc, 3, true).eventLog.single().dayText)
+    }
+
+    @Test
     fun fmt2TrimsSensibly() {
         assertEquals("4", DisplayModelBuilder.fmt2(4.0))
         assertEquals("2.5", DisplayModelBuilder.fmt2(2.5))
@@ -364,6 +450,33 @@ class DashboardTest {
     }
 
     @Test
+    fun displayKeepsTheChosenWindowWithoutTouchingTheNetwork() = runTest {
+        val now = T0
+        val fake = Fake()
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
+        val (stack, _) = stack(fake, { now })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        stack.refresh(force = true)
+        val before = fake.paths.size
+
+        val three = stack.display()
+        val day = stack.display(windowHours = 24)
+        assertEquals(3, three.windowHours)
+        assertEquals(24, day.windowHours)
+        assertEquals((now - 3.hours).epochSeconds, three.chartStartEpochSeconds)
+        assertEquals((now - 24.hours).epochSeconds, day.chartStartEpochSeconds)
+        // Only the window differs: every reading and pump value is the same text.
+        assertEquals(three.glucoseText, day.glucoseText)
+        assertEquals(three.readingAgeText, day.readingAgeText)
+        assertEquals(three.averageText, day.averageText)
+        assertEquals(three.pumpDataText, day.pumpDataText)
+        assertEquals(three.pumpConfigured, day.pumpConfigured)
+        assertEquals(three.chartPoints, stack.display(windowHours = 3).chartPoints)
+        // No request of any kind.
+        assertEquals(before, fake.paths.size)
+    }
+
+    @Test
     fun openingTheAppForcesBothSourcesUnlessJustPolled() = runTest {
         var now = T0
         val fake = Fake()
@@ -401,6 +514,38 @@ class DashboardTest {
         assertFalse(stack.tandemNeedsSignIn)
         assertTrue(stack.problems.isEmpty(), stack.problems.toString())
         assertTrue(stack.tandem.keepsSession())
+    }
+
+    @Test
+    fun checkTimesMoveOnlyWhenASourceAnswers() = runTest {
+        var now = T0
+        val fake = Fake()
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 1.minutes)}","Value":120,"Trend":"Flat"}]"""
+        val (stack, _) = stack(fake, { now })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        val first = stack.refresh(force = true)
+        assertEquals("just now", first.cgmCheckedText)
+        assertEquals("just now", first.pumpCheckedText)
+        assertEquals(Freshness.FRESH, first.checkFreshness)
+
+        // Twenty minutes on, Dexcom answers with garbage: the refresh runs and the
+        // snapshot says "just now", but the Dexcom check time does not move, and
+        // Tandem answering does not make the line look current.
+        now += 20.minutes
+        fake.dexcomReadings = "not json"
+        val second = stack.refresh(force = true)
+        assertEquals("Updated just now", second.updatedText)
+        assertEquals("20m ago", second.cgmCheckedText)
+        assertEquals("just now", second.pumpCheckedText)
+        assertEquals("20m ago", second.checkedText)
+        assertEquals(Freshness.DELAYED, second.checkFreshness)
+        assertTrue(stack.problems.any { it.startsWith("Dexcom") }, stack.problems.toString())
+
+        // Without any refresh the ages keep counting.
+        now += 16.minutes
+        val idle = stack.display()
+        assertEquals("36m ago", idle.checkedText)
+        assertEquals("16m ago", idle.pumpCheckedText)
     }
 
     @Test

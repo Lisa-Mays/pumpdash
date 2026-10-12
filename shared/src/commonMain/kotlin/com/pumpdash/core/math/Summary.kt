@@ -52,6 +52,8 @@ object Summary {
         iob: Double?,
         trend: ComputedTrend?,
         now: Instant,
+        /** [iob] was projected forward from the pump's last report: say so beside it. */
+        iobEstimated: Boolean = false,
     ): String? {
         if (current == null) return null
 
@@ -68,7 +70,7 @@ object Summary {
         if (recent.size < MIN_READINGS) return null
 
         if (trend.level != TrendLevel.Steady) {
-            return movingSentence(recent, current, iob, trend)
+            return movingSentence(recent, current, iob, trend, iobEstimated)
         }
         return steadySentence(recent, current)
     }
@@ -78,6 +80,7 @@ object Summary {
         current: GlucoseReading,
         iob: Double?,
         trend: ComputedTrend,
+        iobEstimated: Boolean,
     ): String {
         val dir = if (trend.level.magnitude > 0) 1 else -1
         // Measure the move from where it started, not from a fixed 30 minutes
@@ -96,7 +99,7 @@ object Summary {
 
         if (dir > 0) return "${trend.description}$deltaText"
 
-        val iobText = if (iob != null && iob >= 0.5) " • ${iob.trimZeros()} U IOB" else ""
+        val iobText = if (iob != null && iob >= 0.5) " • ${iob.trimZeros()} u IOB${if (iobEstimated) " (est.)" else ""}" else ""
         return "${trend.description}$deltaText$iobText"
     }
 

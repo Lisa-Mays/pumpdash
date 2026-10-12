@@ -99,7 +99,7 @@ class SummaryTest {
     @Test
     fun iobIsAddedOnlyToAFall() {
         assertEquals(
-            "Falling over the last 30 minutes • -60 mg/dL • 1.5 U IOB",
+            "Falling over the last 30 minutes • -60 mg/dL • 1.5 u IOB",
             Summary.describe(fall, fall.last(), 1.5, falling, T0),
         )
     }
@@ -107,7 +107,7 @@ class SummaryTest {
     @Test
     fun wholeNumberIobDropsTheTrailingZero() {
         assertEquals(
-            "Falling over the last 30 minutes • -60 mg/dL • 2 U IOB",
+            "Falling over the last 30 minutes • -60 mg/dL • 2 u IOB",
             Summary.describe(fall, fall.last(), 2.0, falling, T0),
         )
     }

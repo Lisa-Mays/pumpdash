@@ -1,0 +1,159 @@
+import SwiftUI
+import UIKit
+
+/// Every colour PumpDash draws with. Nothing outside this file names a hex value.
+///
+/// Clinical futurism on dark surfaces: a near-black navy page, opaque
+/// surfaces one and two steps above it, and three accents with fixed jobs.
+///   data blue      things that can be tapped, and non-glucose data (basal)
+///   clinical teal  glucose in range
+///   caution amber  delayed or old data, a high reading, a low battery
+///   critical red   urgent low, a very low battery or reservoir, failures
+/// Glucose zones keep their meaning; their colours are derived from these
+/// accents and separated for red-green colour vision, and urgent zones also
+/// differ by shape (a solid chip), never by colour alone.
+///
+/// The app runs in dark mode. Light values are kept so it still renders if
+/// that is ever turned off. Increase Contrast gets its own variants. Data never
+/// sits on a material, blur or gradient fill: only navigation does.
+enum Palette {
+
+    // MARK: brand tokens
+
+    /// Data blue: interactive tint, selection, basal.
+    static let accent = dynamic(light: 0x0A6FC2, dark: 0x40A9F5, lightHighContrast: 0x075A9E, darkHighContrast: 0x6BBDF8)
+    /// Clinical teal.
+    static let teal = dynamic(light: 0x0B7564, dark: 0x35BFA4, lightHighContrast: 0x075A4D, darkHighContrast: 0x5ED3BB)
+    /// Caution amber: old or delayed data, warnings that are not glucose zones.
+    static let caution = dynamic(light: 0x8A5800, dark: 0xF0B65B, lightHighContrast: 0x6B4400, darkHighContrast: 0xF6C97D)
+    /// Critical red: failures and danger tiers that are not glucose zones.
+    static let critical = dynamic(light: 0xA10F1B, dark: 0xE66C75, lightHighContrast: 0x7F0A14, darkHighContrast: 0xF08A92)
+
+    // MARK: surfaces
+
+    /// The page behind everything, and behind the navigation and status bars.
+    static let page = dynamic(light: 0xF2F2F7, dark: 0x090D13, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x05070B)
+    /// Primary surface: every card that holds medical data. Opaque.
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x151D28, lightHighContrast: 0xFFFFFF, darkHighContrast: 0x1A2432)
+    /// Elevated surface: tags, badges, meter tracks, overlays on a card.
+    static let elevated = dynamic(light: 0xF2F2F7, dark: 0x243142, lightHighContrast: 0xE5E5EA, darkHighContrast: 0x2C3B4F)
+    /// Card edge, lit from above: a little brighter at the top, fading down.
+    /// This is the only "light" in the interface.
+    static let edgeHighlight = dynamic(light: 0xDADCE3, dark: 0x2A3646, lightHighContrast: 0xB8B8C0, darkHighContrast: 0x4A5A70)
+    static let edgeShade = dynamic(light: 0xE8E9EE, dark: 0x18212D, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x3A4759)
+    /// Chart grid lines and dividers.
+    static let gridLine = dynamic(light: 0xE3E3E8, dark: 0x223041, lightHighContrast: 0xC6C6CC, darkHighContrast: 0x3A4A60)
+
+    // MARK: text
+
+    static let textPrimary = dynamic(light: 0x111418, dark: 0xF1F5F9, lightHighContrast: 0x000000, darkHighContrast: 0xFFFFFF)
+    static let textSecondary = dynamic(light: 0x5A6472, dark: 0x95A4B7, lightHighContrast: 0x3E4651, darkHighContrast: 0xB4C1D1)
+    /// Decorative only (chevrons, separators): never the only carrier of meaning.
+    static let textTertiary = dynamic(light: 0x8A93A0, dark: 0x6E7D90, lightHighContrast: 0x6B7380, darkHighContrast: 0x8D9BAE)
+
+    // MARK: status surfaces
+
+    /// Caution banner surface: the card tinted 14% toward caution amber. Opaque.
+    static let cautionSurface = dynamic(light: 0xFFF3D6, dark: 0x34322F, lightHighContrast: 0xFFE9B3, darkHighContrast: 0x3C3934)
+    /// Critical banner surface: the card tinted 14% toward critical red. Opaque.
+    static let criticalSurface = dynamic(light: 0xFDE7E9, dark: 0x332631, lightHighContrast: 0xFAD3D7, darkHighContrast: 0x3B2C38)
+
+    // MARK: chart
+
+    /// Basal lane: data blue, as non-glucose data.
+    static let basal = accent
+    /// Event markers on the chart and in History: monochrome, told apart by symbol.
+    static let marker = textSecondary
+    /// The glucose line between zone-coloured points.
+    static let glucoseLine = dynamic(light: 0x5A6472, dark: 0x8C9BAE, lightHighContrast: 0x3E4651, darkHighContrast: 0xB4C1D1)
+
+    // MARK: glucose zones
+
+    /// The colours for one glucose zone.
+    struct Zone {
+        /// Chart points, bars, chip tint.
+        let fill: Color
+        /// Text in the zone's colour (the big number, the zone word).
+        let ink: Color
+        /// Background of a solid chip, used for urgent zones.
+        let solid: Color
+        /// Text on [solid].
+        let onSolid: Color
+        /// Urgent zones get a solid chip rather than a tinted one, so they
+        /// differ by shape and fill as well as by hue.
+        let isUrgent: Bool
+    }
+
+    /// Zone by the name the shared module sends ("UrgentLow" ... "UrgentHigh", or "Unknown").
+    static func zone(_ name: String) -> Zone {
+        switch name {
+        case "UrgentLow": return urgentLow
+        case "Low": return low
+        case "InRange": return inRange
+        case "High": return high
+        case "UrgentHigh": return urgentHigh
+        default: return unknown
+        }
+    }
+
+    private static let onSolidDark = dynamic(light: 0xFFFFFF, dark: 0x090D13)
+
+    /// Critical red.
+    static let urgentLow = zoneColors(light: (0xB8121F, 0xA10F1B), dark: 0xE66C75, darkHC: 0xF08A92, lightHC: 0x7F0A14, urgent: true)
+    /// A lighter red: the same family as urgent low, clearly apart from it.
+    static let low = zoneColors(light: (0xE0353B, 0xC42127), dark: 0xF59AA0, darkHC: 0xF9B5B9, lightHC: 0x9A1218, urgent: false)
+    /// Clinical teal.
+    static let inRange = zoneColors(light: (0x12957F, 0x0B7564), dark: 0x35BFA4, darkHC: 0x5ED3BB, lightHC: 0x075A4D, urgent: false)
+    /// Caution amber.
+    static let high = zoneColors(light: (0xE9A800, 0x8A5800), dark: 0xF0B65B, darkHC: 0xF6C97D, lightHC: 0x6B4400, urgent: false)
+    /// Deep orange: apart from amber in lightness as well as hue.
+    static let urgentHigh = zoneColors(light: (0xD46A00, 0xA04E00), dark: 0xE8792F, darkHC: 0xF08F4C, lightHC: 0x7D3C00, urgent: true)
+
+    /// No reading, or a zone name this build does not know.
+    static let unknown = Zone(fill: textSecondary, ink: textSecondary, solid: elevated, onSolid: textPrimary, isUrgent: false)
+
+    private static func zoneColors(light: (fill: UInt32, ink: UInt32), dark: UInt32, darkHC: UInt32, lightHC: UInt32, urgent: Bool) -> Zone {
+        Zone(
+            fill: dynamic(light: light.fill, dark: dark, lightHighContrast: light.ink, darkHighContrast: darkHC),
+            ink: dynamic(light: light.ink, dark: dark, lightHighContrast: lightHC, darkHighContrast: darkHC),
+            solid: dynamic(light: light.ink, dark: dark, lightHighContrast: lightHC, darkHighContrast: darkHC),
+            onSolid: onSolidDark,
+            isUrgent: urgent
+        )
+    }
+
+    // MARK: device and data-age levels
+
+    /// Level by the name the shared module sends ("Ok", "Warn", "Danger").
+    static func level(_ name: String) -> Color {
+        switch name {
+        case "Danger": return critical
+        case "Warn": return caution
+        default: return textPrimary
+        }
+    }
+
+    // MARK: construction
+
+    /// A colour that follows light/dark mode and Increase Contrast.
+    static func dynamic(light: UInt32, dark: UInt32, lightHighContrast: UInt32? = nil, darkHighContrast: UInt32? = nil) -> Color {
+        Color(uiColor: UIColor { traits in
+            let highContrast = traits.accessibilityContrast == .high
+            if traits.userInterfaceStyle == .dark {
+                return UIColor(rgb: highContrast ? (darkHighContrast ?? dark) : dark)
+            }
+            return UIColor(rgb: highContrast ? (lightHighContrast ?? light) : light)
+        })
+    }
+}
+
+private extension UIColor {
+    convenience init(rgb: UInt32) {
+        self.init(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+}

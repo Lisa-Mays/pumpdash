@@ -33,10 +33,12 @@ struct TandemSignInView: View {
             .overlay {
                 if busy {
                     ZStack {
-                        Color.black.opacity(0.2).ignoresSafeArea()
+                        Palette.page.opacity(0.6).ignoresSafeArea()
                         ProgressView("Finishing sign-in")
-                            .padding()
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .tint(Palette.accent)
+                            .textRole(.callout, color: Palette.textPrimary)
+                            .padding(Spacing.m)
+                            .surface(.elevated, radius: Metrics.tileRadius)
                     }
                 }
             }

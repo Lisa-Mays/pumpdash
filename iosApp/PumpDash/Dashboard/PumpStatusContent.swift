@@ -1,0 +1,248 @@
+import Foundation
+
+/// What the pump summary and the Pump screen say, decided from DisplayModel
+/// values.
+///
+/// Plain Swift with no SwiftUI or Kotlin types, so the rules can be checked
+/// against real shared-module output without a device. Every value is the
+/// shared module's text as it comes; every Ok/Warn/Danger tier is the shared
+/// module's, and so is the freshness, judged by the pump's own report time.
+/// Missing arrives as "---" and stays "---"; a real zero ("0 u/h") is shown
+/// as a value. Insulin remaining is a calculation, never a cartridge reading:
+/// a zero is the calculation's floor and is said so, not shown as empty.
+/// Nothing is computed.
+struct PumpStatusContent: Equatable {
+
+    struct Input: Equatable {
+        var batteryText: String
+        var batteryLevel: String
+        var lastChargeText: String
+        var insulinText: String
+        var insulinLevel: String
+        var insulinIsEstimated: Bool
+        var iobText: String
+        var iobIsEstimated: Bool
+        var basalText: String
+        var controlIqText: String
+        var userModeText: String
+        var lastBolusText: String
+        var lastBolusType: String
+        var extendedBolusText: String
+        var siteAgeText: String
+        var cgmSessionAgeText: String
+        var lastUploadText: String
+        var lastUploadLevel: String
+        var pumpDataText: String
+        var pumpDataLevel: String
+        /// The shared module's pump freshness: "Fresh", "Delayed" or "Unavailable".
+        var pumpFreshness: String
+        /// "9:30 PM", "10/4 9:30 PM", or "".
+        var pumpDataClockText: String
+        /// The log has no report time; the age shown is the upload's.
+        var pumpDataTimeIsUpload: Bool
+        /// "9:32 PM", "10/4 9:32 PM", or "".
+        var lastUploadClockText: String
+        /// "2m ago" since Tandem last answered, or "".
+        var pumpCheckedText: String
+        var iobWithheld: Bool
+        var insulinAtFloor: Bool
+        var insulinRoundsToZero: Bool
+        /// "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time.
+        var lastBolusDayText: String
+    }
+
+    /// The shared module's StatusLevel names.
+    enum Level: String, Equatable {
+        case ok = "Ok", warn = "Warn", danger = "Danger"
+        init(shared name: String) { self = Level(rawValue: name) ?? .ok }
+    }
+
+    struct Item: Equatable, Identifiable {
+        let id: String
+        let symbol: String
+        let label: String
+        /// The shared module's text, or "---".
+        let value: String
+        let available: Bool
+        /// Drawn in secondary text: missing, or a value whose meaning is limited (a calculation at its floor).
+        let valueIsMuted: Bool
+        /// Secondary fact about the value ("Charged 3h ago", "Sleep"), or why it is not available.
+        let detail: String?
+        let level: Level
+        /// The tier in words, so colour is never the only signal.
+        let levelWord: String?
+        /// Projected forward from the pump's last report rather than reported.
+        let estimated: Bool
+        let spoken: String
+    }
+
+    struct ItemGroup: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let items: [Item]
+        let footer: String
+    }
+
+    static let noValue = "---"
+
+    /// "Pump data 26m ago", "Delayed · pump data 2h ago", "Report time unknown · uploaded 5m ago", or "No pump data yet".
+    let freshness: String
+    let freshnessState: SourceFreshness
+    let freshnessLevel: Level
+    let hasData: Bool
+    /// The pump values are last known, not current.
+    let isStale: Bool
+    let staleNotice: String?
+    /// When the values are from, when the pump last uploaded, when the app last
+    /// checked Tandem, and what is estimated. One fact per line.
+    let timeLines: [String]
+    /// The freshness line and the time lines, for VoiceOver.
+    let spokenFreshness: String
+    /// Home summary: battery, reservoir, Control-IQ.
+    let summary: [Item]
+    /// Shown on Home only while an extended bolus is running.
+    let summaryNote: String?
+    /// Pump screen: Device, Insulin delivery, Consumables.
+    let groups: [ItemGroup]
+    let spokenSummary: String
+
+    init(_ i: Input) {
+        hasData = i.pumpDataText != Self.noValue
+        freshnessState = hasData ? SourceFreshness(shared: i.pumpFreshness) : .unavailable
+        isStale = freshnessState == .delayed
+        freshnessLevel = Level(shared: i.pumpDataLevel)
+        if !hasData {
+            freshness = "No pump data yet"
+        } else if i.pumpDataTimeIsUpload {
+            freshness = "Report time unknown · uploaded \(i.pumpDataText)"
+        } else if isStale {
+            freshness = "Delayed · pump data \(i.pumpDataText)"
+        } else {
+            freshness = "Pump data \(i.pumpDataText)"
+        }
+        if hasData && i.pumpDataTimeIsUpload {
+            staleNotice = "The pump log has no report time, so these values carry the last upload time and may be older."
+        } else if isStale {
+            staleNotice = "These are the last values the pump uploaded, not current readings."
+        } else {
+            staleNotice = nil
+        }
+
+        func item(
+            _ id: String, _ symbol: String, _ label: String, _ value: String,
+            detail: String? = nil, level: String = "Ok", words: (warn: String, danger: String)? = nil,
+            estimated: Bool = false, spokenLabel: String? = nil,
+            withheld: Bool = false, unavailableReason: String? = nil,
+            noTier: Bool = false, muted: Bool = false
+        ) -> Item {
+            let available = value != Self.noValue && !withheld
+            let shownValue = available ? value : Self.noValue
+            // No tier, no estimate mark and no detail on a missing value; only why it is missing.
+            let tier = available && !noTier ? Level(shared: level) : .ok
+            let word: String?
+            switch tier {
+            case .ok: word = nil
+            case .warn: word = words?.warn
+            case .danger: word = words?.danger
+            }
+            let shownDetail = available ? detail : unavailableReason
+            var spoken = "\(spokenLabel ?? label), \(available ? DayStatsContent.speakable(shownValue) : "not available")"
+            if available && estimated { spoken += ", estimated" }
+            if let word { spoken += ", \(word.lowercased())" }
+            if let shownDetail { spoken += ", \(DayStatsContent.speakable(shownDetail))" }
+            return Item(id: id, symbol: symbol, label: label, value: shownValue, available: available,
+                        valueIsMuted: !available || muted, detail: shownDetail, level: tier, levelWord: word,
+                        estimated: available && estimated, spoken: spoken)
+        }
+
+        let low = (warn: "Low", danger: "Very low")
+        let battery = item("battery", "battery.75percent", "Battery", i.batteryText,
+                           detail: i.lastChargeText == Self.noValue ? nil : "Charged \(i.lastChargeText)",
+                           level: i.batteryLevel, words: low)
+        // A calculation at its floor says the logged delivery reached the fill,
+        // not that the cartridge is empty: no tier, muted, and said in words.
+        let reservoirDetail: String?
+        if i.insulinAtFloor {
+            reservoirDetail = "Calculated, not measured"
+        } else if i.insulinRoundsToZero {
+            reservoirDetail = "Under 0.5 u, calculated"
+        } else {
+            reservoirDetail = nil
+        }
+        let reservoir = item("reservoir", "cross.vial", "Reservoir", i.insulinText,
+                             detail: reservoirDetail, level: i.insulinLevel, words: low,
+                             estimated: i.insulinIsEstimated, spokenLabel: "Reservoir, insulin remaining",
+                             noTier: i.insulinAtFloor, muted: i.insulinAtFloor)
+        let controlIq = item("controliq", "point.3.filled.connected.trianglepath.dotted", "Control-IQ", i.controlIqText,
+                             detail: i.userModeText == Self.noValue ? nil : i.userModeText)
+        let upload = item("upload", "icloud.and.arrow.up", "Last upload", i.lastUploadText,
+                          detail: i.lastUploadClockText.isEmpty ? nil : "At \(i.lastUploadClockText)",
+                          level: i.lastUploadLevel, words: (warn: "Delayed", danger: "Very delayed"))
+        let checked = item("checked", "arrow.clockwise", "Tandem checked",
+                           i.pumpCheckedText.isEmpty ? Self.noValue : i.pumpCheckedText,
+                           unavailableReason: "Not checked yet")
+        let iobWithheld = i.iobWithheld && i.iobText != Self.noValue
+        let iob = item("iob", "drop.circle", "Insulin on board", i.iobText, estimated: i.iobIsEstimated,
+                       withheld: iobWithheld,
+                       unavailableReason: iobWithheld ? "Pump data too old to estimate" : nil)
+        let basal = item("basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText)
+        // The pump log covers a week: the clock time alone could read as today.
+        let bolusDetail = [i.lastBolusDayText, i.lastBolusType].filter { !$0.isEmpty }.joined(separator: " · ")
+        let lastBolus = item("bolus", "syringe", "Last bolus", i.lastBolusText,
+                             detail: bolusDetail.isEmpty ? nil : bolusDetail)
+        // "" from the shared module means no running extended bolus in the pump
+        // data; with no pump data at all it is unknown, not "none".
+        let extendedValue = !i.extendedBolusText.isEmpty ? i.extendedBolusText : (hasData ? "None reported" : Self.noValue)
+        let extended = item("extended", "timer", "Extended bolus", extendedValue)
+        let site = item("site", "bandage", "Site changed", i.siteAgeText, spokenLabel: "Infusion site changed")
+        let sensor = item("sensor", "sensor.tag.radiowaves.forward", "Sensor started", i.cgmSessionAgeText)
+
+        summary = [battery, reservoir, controlIq]
+        if i.extendedBolusText.isEmpty {
+            summaryNote = nil
+        } else {
+            summaryNote = isStale ? "\(i.extendedBolusText), as of the last pump data" : i.extendedBolusText
+        }
+
+        var lines: [String] = []
+        if hasData {
+            if i.pumpDataTimeIsUpload {
+                lines.append("Report time unknown")
+            } else if !i.pumpDataClockText.isEmpty {
+                lines.append("Pump report at \(i.pumpDataClockText)")
+            }
+            if !i.lastUploadClockText.isEmpty { lines.append("Uploaded to Tandem at \(i.lastUploadClockText)") }
+        }
+        if !i.pumpCheckedText.isEmpty { lines.append("Tandem checked \(i.pumpCheckedText)") }
+        let estimatedNames = [iob.estimated ? "IOB" : nil, reservoir.estimated ? "reservoir" : nil].compactMap { $0 }
+        if !estimatedNames.isEmpty {
+            lines.append("\(estimatedNames.joined(separator: " and ")) estimated from that report")
+        }
+        timeLines = lines
+        spokenFreshness = ([freshness] + lines).map { DayStatsContent.speakable($0) }.joined(separator: ", ")
+
+        let asOf: String
+        if !hasData {
+            asOf = "No pump data yet."
+        } else if i.pumpDataTimeIsUpload {
+            asOf = "Report time unknown; last upload \(i.pumpDataText)."
+        } else if isStale {
+            asOf = "Delayed: last pump data \(i.pumpDataText)."
+        } else {
+            asOf = "As of pump data \(i.pumpDataText)."
+        }
+        groups = [
+            ItemGroup(id: "device", title: "Device", items: [battery, reservoir, upload, checked],
+                  footer: "\(asOf) The pump uploads about once an hour. The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."),
+            ItemGroup(id: "delivery", title: "Insulin delivery", items: [iob, basal, controlIq, lastBolus, extended],
+                  footer: asOf),
+            ItemGroup(id: "consumables", title: "Consumables", items: [site, sensor],
+                  footer: hasData ? "\(asOf) A change made since then shows after the next upload." : asOf),
+        ]
+
+        // Everything Home shows, in the order it shows it.
+        let note = summaryNote.map { "extended bolus running, \(DayStatsContent.speakable($0))" }
+        spokenSummary = (["Pump", DayStatsContent.speakable(freshness)] + summary.map(\.spoken)
+            + [note, staleNotice].compactMap { $0 }).joined(separator: ", ")
+    }
+}

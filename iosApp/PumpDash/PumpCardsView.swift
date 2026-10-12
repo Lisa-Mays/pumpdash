@@ -1,73 +1,157 @@
 import SwiftUI
 import PumpDashCore
 
-/// Pump status as a grid of small cards. Every value is pre-formatted and
-/// pre-tiered by the shared module; this only lays it out.
+/// Home pump summary: how old the pump data is, battery, reservoir and
+/// Control-IQ, plus a running extended bolus. Tapping opens the Pump tab with
+/// every pump value. What it says is decided in PumpStatusContent.
 struct PumpCardsView: View {
     let display: DisplayModel
-
-    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+    /// Selects the Pump tab.
+    let onOpen: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Pump").font(.headline)
-                Spacer()
-                // Every pump number comes from its newest report, so its age is shown as prominently as the values.
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("PUMP DATA").font(.caption2.weight(.medium)).tracking(0.6)
-                        .foregroundStyle(.secondary)
-                    Text(display.pumpDataText).font(.body.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.levelColor(display.pumpDataLevel))
+        let c = PumpStatusContent(PumpStatusContent.Input(display))
+        Button(action: onOpen) {
+            DataCard {
+                header(c)
+                Divider().overlay(Palette.gridLine)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: Spacing.s) {
+                        ForEach(c.summary) { item in
+                            SummaryColumn(item: item, muted: c.isStale)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Spacing.s) {
+                        ForEach(c.summary) { item in
+                            SummaryColumn(item: item, muted: c.isStale)
+                        }
+                    }
+                }
+                if let note = c.summaryNote {
+                    Label(note, systemImage: "timer")
+                        .textRole(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let notice = c.staleNotice {
+                    Label(notice, systemImage: "clock.badge.exclamationmark")
+                        .textRole(.caption, color: Palette.caution)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            LazyVGrid(columns: columns, spacing: 10) {
-                card("Insulin", display.insulinText, "drop.fill", level: display.insulinLevel)
-                card("Battery", display.batteryText, "battery.75percent", level: display.batteryLevel)
-                card("IOB", display.iobText, "clock.arrow.circlepath")
-                card("Basal", display.basalText, "waveform.path.ecg")
-                card("Control-IQ", display.controlIqText, "cpu", sub: display.userModeText == "---" ? nil : display.userModeText)
-                card("Last bolus", display.lastBolusText, "syringe", sub: display.lastBolusType.isEmpty ? nil : display.lastBolusType)
-                card("Site", display.siteAgeText, "bandage")
-                card("Sensor", display.cgmSessionAgeText, "sensor.tag.radiowaves.forward")
-            }
-            // Last-known values are dimmed when old or when the link is down.
-            .opacity(display.pumpIsStale ? 0.55 : 1)
-            if !display.extendedBolusText.isEmpty {
-                Label(display.extendedBolusText, systemImage: "timer")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if !display.pumpNoteText.isEmpty {
-                Text(display.pumpNoteText)
-                    .font(.footnote)
-                    .foregroundStyle(display.pumpIsStale ? Color.orange : Color.secondary)
-            }
+            .contentShape(Rectangle())
         }
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .buttonStyle(.plain)
+        // A Button is already one VoiceOver element; only its label is replaced.
+        .accessibilityLabel(c.spokenSummary)
+        .accessibilityHint("Opens the Pump tab.")
     }
 
-    private func card(_ label: String, _ value: String, _ symbol: String, level: String = "Ok", sub: String? = nil) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.title3)
-                .foregroundStyle(Theme.levelColor(level))
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.caption).foregroundStyle(.secondary)
-                Text(value)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.levelColor(level))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                if let sub {
-                    Text(sub).font(.caption2).foregroundStyle(.secondary)
+    private func header(_ c: PumpStatusContent) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+            Text("Pump")
+                .textRole(.title)
+            Spacer(minLength: Spacing.xs)
+            FreshnessTag(content: c)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.textTertiary)
+        }
+    }
+}
+
+/// Pump data freshness, from PumpStatusContent, in the shared freshness look.
+struct FreshnessTag: View {
+    let content: PumpStatusContent
+    /// Trailing in the Home header, leading on the Pump screen.
+    var alignment: TextAlignment = .trailing
+
+    private var kind: FreshnessLabel.Kind {
+        if !content.hasData { return .unavailable }
+        switch content.freshnessLevel {
+        case .danger: return .late(critical: true)
+        case .warn: return .late(critical: false)
+        case .ok: return content.isStale ? .stale : .current
+        }
+    }
+
+    var body: some View {
+        FreshnessLabel(text: content.freshness, kind: kind, alignment: alignment)
+    }
+}
+
+/// One summary value: icon and label, the value, then its tier in words and
+/// a secondary fact. Last-known values are secondary, never faded.
+private struct SummaryColumn: View {
+    let item: PumpStatusContent.Item
+    let muted: Bool
+
+    private var valueColor: Color {
+        if item.valueIsMuted || muted { return Palette.textSecondary }
+        return item.level == .ok ? Palette.textPrimary : Palette.level(item.level.rawValue)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
+            Label {
+                Text(item.label)
+            } icon: {
+                Image(systemName: item.symbol)
+            }
+            .textRole(.caption)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xxs) {
+                Text(item.value)
+                    .textRole(.metricCompact, color: valueColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                if item.estimated {
+                    TagBadge(text: "Est.")
                 }
             }
-            Spacer(minLength: 0)
+            if let word = item.levelWord {
+                LevelTag(word: word, level: item.level)
+            }
+            if let detail = item.detail {
+                Text(detail)
+                    .textRole(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension PumpStatusContent.Input {
+    /// The pump fields of a DisplayModel, as they come.
+    init(_ d: DisplayModel) {
+        self.init(
+            batteryText: d.batteryText,
+            batteryLevel: d.batteryLevel,
+            lastChargeText: d.lastChargeText,
+            insulinText: d.insulinText,
+            insulinLevel: d.insulinLevel,
+            insulinIsEstimated: d.insulinIsEstimated,
+            iobText: d.iobText,
+            iobIsEstimated: d.iobIsEstimated,
+            basalText: d.basalText,
+            controlIqText: d.controlIqText,
+            userModeText: d.userModeText,
+            lastBolusText: d.lastBolusText,
+            lastBolusType: d.lastBolusType,
+            extendedBolusText: d.extendedBolusText,
+            siteAgeText: d.siteAgeText,
+            cgmSessionAgeText: d.cgmSessionAgeText,
+            lastUploadText: d.lastUploadText,
+            lastUploadLevel: d.lastUploadLevel,
+            pumpDataText: d.pumpDataText,
+            pumpDataLevel: d.pumpDataLevel,
+            pumpFreshness: d.pumpFreshness,
+            pumpDataClockText: d.pumpDataClockText,
+            pumpDataTimeIsUpload: d.pumpDataTimeIsUpload,
+            lastUploadClockText: d.lastUploadClockText,
+            pumpCheckedText: d.pumpCheckedText,
+            iobWithheld: d.iobWithheld,
+            insulinAtFloor: d.insulinAtFloor,
+            insulinRoundsToZero: d.insulinRoundsToZero,
+            lastBolusDayText: d.lastBolusDayText
+        )
     }
 }
