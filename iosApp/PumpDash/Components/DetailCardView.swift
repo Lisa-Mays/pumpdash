@@ -9,6 +9,8 @@ struct DetailCardView: View {
     let expanded: Bool
     /// Briefly true after an overview element brought the user here.
     let highlighted: Bool
+    /// False where the card is always open (a hidden card shown in a sheet): no chevron, no toggle.
+    var collapsible = true
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -37,56 +39,65 @@ struct DetailCardView: View {
 
     // MARK: header (always shown; the toggle)
 
+    @ViewBuilder
     private var header: some View {
-        Button(action: onToggle) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                    Image(systemName: card.symbol)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.textSecondary)
-                        .frame(width: 22)
-                        .accessibilityHidden(true)
-                    Text(card.title)
-                        .textRole(.title)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Spacing.xs)
+        if collapsible {
+            Button(action: onToggle) { headerContent }
+                .buttonStyle(.plain)
+                .accessibilityLabel(card.title)
+                .accessibilityValue("\(spokenValue), \(expanded ? "expanded" : "collapsed")")
+                .accessibilityHint(expanded ? "Hides details" : "Shows details")
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            headerContent
+        }
+    }
+
+    private var headerContent: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                Image(systemName: card.symbol)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                Text(card.title)
+                    .textRole(.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.xs)
+                if collapsible {
                     Image(systemName: "chevron.down")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Palette.textTertiary)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
                         .accessibilityHidden(true)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: card.unit == "%" ? 1 : Spacing.xxs) {
-                    Text(card.value)
-                        .textRole(.metric, color: card.zoneName.map { Palette.zone($0).ink } ?? card.tone.color())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                    if let unit = card.unit {
-                        Text(unit).textRole(.unit)
-                    }
-                    if let badge = card.badge {
-                        TagBadge(text: badge)
-                    }
-                    if let word = card.levelWord {
-                        LevelTag(word: word, critical: card.tone == .critical)
-                    }
-                }
-                // Glucose: the same status chip as the hero (urgent zones solid, not live in amber).
-                if let chip = card.glucoseChip, let view = StatusChip.glucose(chip, zoneName: card.zoneName ?? "Unknown") {
-                    view
-                }
-                Text(card.summary)
-                    .textRole(.callout, color: card.tone == .caution || card.tone == .critical ? card.tone.color() : Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            HStack(alignment: .firstTextBaseline, spacing: card.unit == "%" ? 1 : Spacing.xxs) {
+                Text(card.value)
+                    .textRole(.metric, color: card.zoneName.map { Palette.zone($0).ink } ?? card.tone.color())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                if let unit = card.unit {
+                    Text(unit).textRole(.unit)
+                }
+                if let badge = card.badge {
+                    TagBadge(text: badge)
+                }
+                if let word = card.levelWord {
+                    LevelTag(word: word, critical: card.tone == .critical)
+                }
+            }
+            // Glucose: the same status chip as the hero (urgent zones solid, not live in amber).
+            if let chip = card.glucoseChip, let view = StatusChip.glucose(chip, zoneName: card.zoneName ?? "Unknown") {
+                view
+            }
+            Text(card.summary)
+                .textRole(.callout, color: card.tone == .caution || card.tone == .critical ? card.tone.color() : Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(card.title)
-        .accessibilityValue("\(spokenValue), \(expanded ? "expanded" : "collapsed")")
-        .accessibilityHint(expanded ? "Hides details" : "Shows details")
-        .accessibilityAddTraits(.isHeader)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     /// The card's spoken text without its title, which the label already says.
