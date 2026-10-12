@@ -315,4 +315,27 @@ class FreshnessTest {
         assertEquals(24, display(history = day).statsCoverageHours)
         assertEquals(0, display(readingAge = null).statsCoverageHours)
     }
+
+    @Test
+    fun pumpDataAgeMinutesMatchesItsTextAtTheSameMoment() {
+        for (age in listOf(0.minutes, 29.minutes, 30.minutes, 44.minutes, 45.minutes, 3.hours)) {
+            val d = display(pump = PumpStatus(dataTime = T0 - age))
+            assertEquals(age.inWholeMinutes.toInt(), d.pumpDataAgeMinutes, "age $age")
+        }
+        assertEquals("29m ago", display(pump = PumpStatus(dataTime = T0 - 29.minutes)).pumpDataText)
+        // Upload time stands in when the log has no status record, as the text does.
+        val upload = display(pump = PumpStatus(lastUploadTime = T0 - 50.minutes))
+        assertEquals("50m ago", upload.pumpDataText)
+        assertEquals(50, upload.pumpDataAgeMinutes)
+        // No pump data: no age, never zero.
+        assertEquals(-1, display(pump = PumpStatus()).pumpDataAgeMinutes)
+        assertEquals("---", display(pump = PumpStatus()).pumpDataText)
+    }
+
+    @Test
+    fun lastBolusAgeIsTheTimeSinceTheBolus() {
+        val bolus = com.pumpdash.core.model.BolusEvent(com.pumpdash.core.model.BolusType.Standard, 3.89, null, T0 - 70.minutes)
+        assertEquals("1h ago", display(pump = PumpStatus(dataTime = T0 - 10.minutes), lastBolus = bolus).lastBolusAgeText)
+        assertEquals("", display(pump = PumpStatus(dataTime = T0 - 10.minutes)).lastBolusAgeText)
+    }
 }

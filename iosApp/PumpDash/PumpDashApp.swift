@@ -9,7 +9,7 @@ struct PumpDashApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
-                // Clinical dark look on every screen: deep navy surfaces, light text.
+                // Clinical dark look on every screen: OLED black, near-black surfaces, light text.
                 // Delete this line to follow the phone's Light/Dark setting instead.
                 .preferredColorScheme(.dark)
                 // Data blue for everything tappable, tabs included.

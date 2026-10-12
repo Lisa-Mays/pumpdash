@@ -2,14 +2,12 @@ import SwiftUI
 import PumpDashCore
 
 /// The central instrument, as on the desktop board: current glucose and its
-/// trend, its zone in words, how old the reading is, and the shared module's
-/// sentence about the recent pattern. Tapping opens the Glucose detail card.
-/// What it says is decided in GlucoseHeroContent.
-///
-/// A thin status rail on the leading edge carries the zone colour while the
-/// reading is live, and turns neutral grey once it is not, so an old reading
-/// never wears a zone colour. It only repeats what the chip says in words;
-/// it never replaces it.
+/// trend, centred on black between the bars, then its zone in words, how old
+/// the reading is, and the shared module's sentence about the recent pattern.
+/// Tapping opens the Glucose detail card. What it says is decided in
+/// GlucoseHeroContent. A late reading keeps its zone colour and says
+/// "Delayed" in amber on its age line; the value goes grey only when readings
+/// stop. The zone is always also said in words by the chip.
 struct GlucoseHeroView: View {
     let display: DisplayModel
     /// Opens the Glucose detail card.
@@ -28,20 +26,12 @@ struct GlucoseHeroView: View {
         c.dimmed ? Palette.textSecondary : Palette.zone(c.zoneName).ink
     }
 
-    private func railColor(_ c: GlucoseHeroContent) -> Color {
-        if !c.hasReading { return Palette.elevated }
-        if c.dimmed { return Palette.textTertiary }
-        return Palette.zone(c.zoneName).fill
-    }
-
-    private static let railWidth: CGFloat = 3
-
     private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
 
     var body: some View {
         let c = content
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
+            VStack(alignment: .center, spacing: Spacing.xs) {
                 reading(c)
                 status(c)
                 age(c)
@@ -51,15 +41,8 @@ struct GlucoseHeroView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, Self.railWidth + Spacing.s)
-            // Behind the content, so it always runs the full height of the hero.
-            .background(alignment: .leading) {
-                Capsule()
-                    .fill(railColor(c))
-                    .frame(width: Self.railWidth)
-                    .accessibilityHidden(true)
-            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, alignment: .center)
             .contentShape(Rectangle())
         }
         .buttonStyle(SteadyPressStyle())
@@ -109,7 +92,7 @@ struct GlucoseHeroView: View {
     private func status(_ c: GlucoseHeroContent) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Spacing.xs) { statusParts(c) }
-            VStack(alignment: .leading, spacing: Spacing.xs) { statusParts(c) }
+            VStack(alignment: .center, spacing: Spacing.xs) { statusParts(c) }
         }
     }
 

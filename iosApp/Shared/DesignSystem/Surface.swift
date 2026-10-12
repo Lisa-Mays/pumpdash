@@ -32,7 +32,8 @@ private struct SurfaceStyle: ViewModifier {
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: Metrics.hairline
+                    // A full point: on true black a hairline edge all but disappears.
+                    lineWidth: 1
                 )
             }
     }

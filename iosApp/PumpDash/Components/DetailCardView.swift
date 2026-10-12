@@ -88,7 +88,7 @@ struct DetailCardView: View {
                     LevelTag(word: word, critical: card.tone == .critical)
                 }
             }
-            // Glucose: the same status chip as the hero (urgent zones solid, not live in amber).
+            // Glucose: the same status chip as the hero (urgent zones solid).
             if let chip = card.glucoseChip, let view = StatusChip.glucose(chip, zoneName: card.zoneName ?? "Unknown") {
                 view
             }
