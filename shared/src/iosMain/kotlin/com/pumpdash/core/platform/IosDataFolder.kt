@@ -24,7 +24,9 @@ import platform.Foundation.NSUserDomainMask
 @OptIn(ExperimentalForeignApi::class)
 internal object IosDataFolder {
 
-    private val protection: Map<Any?, Any> = mapOf(NSFileProtectionKey to NSFileProtectionComplete)
+    // Foundation's key and value constants arrive in Kotlin as String?, and the
+    // attribute parameters take Map<Any?, *>: the map is typed to match.
+    private val protection: Map<Any?, Any?> = mapOf<Any?, Any?>(NSFileProtectionKey to NSFileProtectionComplete)
 
     /** The folder's path, created and locked on first use. */
     fun path(group: String?): String {
