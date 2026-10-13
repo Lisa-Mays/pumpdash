@@ -91,6 +91,16 @@ class DashboardEngine(
         lastTrend = Trend.compute(snapshot.history, snapshot.current)
     }
 
+    /**
+     * Forget all held glucose history and the last trend. Called when the user
+     * signs out or deletes their data, so no reading from the previous account
+     * can survive into the next one's chart.
+     */
+    fun reset() {
+        history = emptyList()
+        lastTrend = null
+    }
+
     companion object {
         /** On-device snapshot file format. Field names are part of the contract. */
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

@@ -75,7 +75,7 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
             Banners(state, vm)
             GlucoseHero(d, state.showMmol)
             GlucoseChart(d, state.chartHours) { vm.changeWindow(it) }
-            StatsRow(d)
+            StatsRow(d, state.showMmol)
             if (d.pumpConfigured || state.tandemSignedIn) {
                 PumpCards(d)
             } else {
@@ -177,25 +177,36 @@ fun GlucoseHero(d: DisplayModel, showMmol: Boolean) {
             Text(d.zoneLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
         }
         if (d.trendText.isNotEmpty()) {
+            // The delta follows the chosen unit, so it never reads mg/dL beside a mmol/L number.
+            val delta = if (showMmol) d.deltaMmolText else d.deltaText
             Text(
-                if (d.deltaText.isEmpty()) d.trendText else "${d.trendText} · ${d.deltaText}",
+                if (delta.isEmpty()) d.trendText else "${d.trendText} · $delta",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        if (d.summaryText.isNotEmpty()) {
-            Text(d.summaryText, style = MaterialTheme.typography.bodySmall, color = fallback, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+        val summary = if (showMmol) d.summaryMmolText else d.summaryText
+        if (summary.isNotEmpty()) {
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = fallback, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
 
 @Composable
-fun StatsRow(d: DisplayModel) {
+fun StatsRow(d: DisplayModel, showMmol: Boolean) {
+    // Judge the pump values by the pump's own report time, not the CGM link.
+    val pumpStale = d.pumpFreshness != "Fresh"
+    // Average and time in range always cover the last 24 hours, whatever the chart shows.
+    val avgLabel = if (showMmol) "24h avg mmol/L" else "24h avg mg/dL"
+    val avgValue = if (showMmol) d.averageMmolText else d.averageText
+    // Withheld / unknown values must never read as a current number.
+    val iobLabel = if (d.iobIsEstimated && !d.iobWithheld) "IOB · est" else "IOB"
+    val iobValue = if (d.iobWithheld) "---" else d.iobText
+    val carbsValue = if (d.carbsCoverToday) d.carbsText else "---"
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Average and time in range always cover the last 24 hours, whatever the chart shows.
-        Stat("24h avg mg/dL", d.averageText, Modifier.weight(1f))
+        Stat(avgLabel, avgValue, Modifier.weight(1f))
         Stat("24h in range %", d.timeInRangeText, Modifier.weight(1f))
-        Stat("IOB", d.iobText, Modifier.weight(1f), dim = d.pumpIsStale)
-        Stat("Carbs today", d.carbsText, Modifier.weight(1f), dim = d.pumpIsStale)
+        Stat(iobLabel, iobValue, Modifier.weight(1f), dim = pumpStale)
+        Stat("Carbs today", carbsValue, Modifier.weight(1f), dim = pumpStale)
     }
 }
 

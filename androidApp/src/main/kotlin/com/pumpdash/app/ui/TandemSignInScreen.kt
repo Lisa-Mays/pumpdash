@@ -105,6 +105,8 @@ fun TandemSignInScreen(vm: AppViewModel) {
                         }
                     }
                 },
+                // Tear the WebView down with the screen so it never leaks the Activity.
+                onRelease = { it.destroy() },
             )
             if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
             error?.let { Text(it, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Zones.urgentLow) }

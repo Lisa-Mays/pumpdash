@@ -186,6 +186,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Erase every account and all on-device data, then return the UI to its
+    /// empty state. For the Settings "Delete all data" control.
+    func deleteAllData() {
+        Task {
+            try? await stack.clearAllData()
+            await refreshAccountState()
+            display = stack.display(windowHours: Int32(chartHours))
+            problems = []
+        }
+    }
+
     func setTandemRegion(_ region: String) {
         PumpDashConfig.setTandemRegion(region)
         // The stack is built for one region; a restart applies it.

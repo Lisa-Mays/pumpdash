@@ -145,11 +145,13 @@ extension GlucoseHeroContent.Input {
             trendArrow: d.trendArrow,
             trendText: d.trendText,
             deltaText: d.deltaText,
+            deltaMmolText: d.deltaMmolText,
             readingAgeText: d.readingAgeText,
             readingClockText: d.readingClockText,
             readingIsStale: d.readingIsStale,
             glucoseSource: d.glucoseSource,
             summaryText: d.summaryText,
+            summaryMmolText: d.summaryMmolText,
             showMmol: showMmol,
             cgmFreshness: d.cgmFreshness,
             cgmCheckedText: d.cgmCheckedText

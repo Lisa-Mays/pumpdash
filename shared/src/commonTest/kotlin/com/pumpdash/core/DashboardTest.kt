@@ -380,6 +380,8 @@ class DashboardTest {
         var dexcomAuthFails = false
         var dexcomReadings = "[]"
         var tandemProfile = """{"highGlucoseThreshold":180,"lowGlucoseThreshold":70,"pumps":[{"assignmentId":"dev-1","serialNumber":"123","modelNumber":"Mobi","lastUploadDate":"2026-08-17T11:30:00Z","maxDateOfEvents":"2026-08-17T07:25:00"}]}"""
+        /** The bff profile answers 401 even after a token renewal (session really gone). */
+        var tandemAuthFails = false
         val paths = mutableListOf<String>()
         var renewals = 0
         var sessionCookie: String? = null
@@ -405,7 +407,9 @@ class DashboardTest {
                     respond("""{"access_token":"tok-renewed","expires_in":1800,"id_token":"$idToken"}""", HttpStatusCode.OK,
                         headersOf(HttpHeaders.ContentType, "application/json"))
                 }
-                path.contains("/bff/pumper/") -> respond(fake.tandemProfile, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                path.contains("/bff/pumper/") ->
+                    if (fake.tandemAuthFails) respond("""{"detail":"blocked"}""", HttpStatusCode.Unauthorized)
+                    else respond(fake.tandemProfile, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 path.contains("/bff/pump-logs/") -> respond("""{"events":[],"clockChanges":[]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 else -> respond("nope", HttpStatusCode.NotFound)
             }
@@ -574,5 +578,57 @@ class DashboardTest {
         val d = stack.loadCached()
         assertEquals("110", d.glucoseText)
         assertEquals("Updated 2 minutes ago", d.updatedText)
+    }
+
+    // --- regression: data lifecycle and auth (audit fixes C1, H1) ---------------
+
+    @Test
+    fun signingOutOfTandemDropsPumpDataOnTheNextRefresh() = runTest {
+        var now = T0
+        val fake = Fake()
+        val (stack, snapshots) = stack(fake, { now })
+        val before = stack.refresh(force = true)
+        assertTrue(before.pumpConfigured)
+        assertNotNull(snapshots.current)
+
+        stack.tandem.signOut()
+        now += 1.minutes
+        val after = stack.refresh(force = true)
+        // No pump data survives a sign-out, on screen or in the saved snapshot.
+        assertFalse(after.pumpConfigured)
+        assertEquals("---", after.iobText)
+        assertNull(snapshots.current!!.pump.lastUploadTime)
+    }
+
+    @Test
+    fun clearAllDataWipesEveryTraceOfTheUser() = runTest {
+        val fake = Fake()
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"}]"""
+        val (stack, snapshots) = stack(fake, { T0 })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        stack.refresh(force = true)
+        assertNotNull(snapshots.current)
+
+        stack.clearAllData()
+        assertNull(snapshots.current)
+        assertFalse(stack.hasDexcom())
+        assertFalse(stack.tandem.isSignedIn())
+        val d = stack.display()
+        assertEquals("---", d.glucoseText)
+        assertFalse(d.pumpConfigured)
+        assertTrue(stack.problems.isEmpty())
+    }
+
+    @Test
+    fun aPersistent401AfterRenewalAsksForTandemSignIn() = runTest {
+        val fake = Fake().apply { tandemAuthFails = true }
+        val (stack, _) = stack(fake, { T0 })
+        stack.refresh(force = true)
+        // The 401 survived the client's one forced renewal, so the session is
+        // gone: prompt for sign-in rather than polling on silently.
+        assertTrue(stack.tandemNeedsSignIn)
+        assertTrue(stack.problems.any { it.contains("sign in", ignoreCase = true) }, stack.problems.toString())
+        // The renewal was attempted (one /connect/token call), then it gave up.
+        assertTrue(fake.renewals >= 1)
     }
 }

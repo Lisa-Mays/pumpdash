@@ -39,6 +39,9 @@ targets:
         CFBundleDisplayName: PumpDash
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The app is dark-only; declaring it stops the white launch-screen flash
+        # on a light-mode phone before the SwiftUI preferredColorScheme applies.
+        UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false

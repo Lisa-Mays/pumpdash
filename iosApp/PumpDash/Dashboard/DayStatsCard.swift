@@ -12,9 +12,10 @@ struct DayStatsCard: View {
     var excluding: Set<DayStatsContent.Metric.Kind> = []
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("units.mmol") private var showMmol = false
 
     private var content: DayStatsContent {
-        DayStatsContent(DayStatsContent.Input(display))
+        DayStatsContent(DayStatsContent.Input(display, showMmol: showMmol))
     }
 
     var body: some View {
@@ -44,7 +45,7 @@ struct DayStatsCard: View {
 
 extension DayStatsContent.Input {
     /// The day-metric fields of a DisplayModel, as they come.
-    init(_ d: DisplayModel) {
+    init(_ d: DisplayModel, showMmol: Bool = false) {
         self.init(
             averageText: d.averageText,
             timeInRangeText: d.timeInRangeText,
@@ -58,7 +59,10 @@ extension DayStatsContent.Input {
             pumpFreshness: d.pumpFreshness,
             iobWithheld: d.iobWithheld,
             carbsCoverToday: d.carbsCoverToday,
-            statsCoverageHours: Int(d.statsCoverageHours)
+            statsCoverageHours: Int(d.statsCoverageHours),
+            showMmol: showMmol,
+            averageMmolText: d.averageMmolText,
+            rangeMmolText: d.rangeMmolText
         )
     }
 }

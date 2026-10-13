@@ -6,6 +6,7 @@ struct SettingsView: View {
 
     @State private var showMmol = PumpDashConfig.showMmol
     @State private var tandemRegion = PumpDashConfig.tandemRegion
+    @State private var showDeleteConfirm = false
 
     private static let units: [SegmentOption<Bool>] = [
         SegmentOption(value: false, label: "mg/dL", spoken: "milligrams per deciliter"),
@@ -90,12 +91,35 @@ struct SettingsView: View {
                 .clinicalRow()
 
                 Section {
+                    if let url = PumpDashConfig.privacyPolicyURL {
+                        Link("Privacy policy", destination: url)
+                    }
+                    Button("Delete all data", role: .destructive) { showDeleteConfirm = true }
+                        .foregroundStyle(Palette.critical)
+                } header: {
+                    ListHeader(text: "Data & privacy")
+                } footer: {
+                    ListFooter(text: "Your Tandem and Dexcom sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both and erases everything stored here.")
+                }
+                .clinicalRow()
+
+                Section {
                     Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.")
                         .textRole(.caption)
                 } header: {
                     ListHeader(text: "About")
                 }
                 .clinicalRow()
+            }
+            .confirmationDialog(
+                "Delete all data?",
+                isPresented: $showDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Delete everything", role: .destructive) { model.deleteAllData() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.")
             }
             .clinicalList()
             .navigationTitle("Settings")

@@ -23,11 +23,18 @@ struct EmptyStateView: View {
                 .textRole(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-                    // Large: a full 44-point-plus target for the one action on the card.
-                    .controlSize(.large)
-                    .padding(.top, Spacing.xxs)
+                Button(action: action) {
+                    // Page-coloured (near-black) label on the accent fill: ~8:1,
+                    // where the system's white-on-accent is only ~2.6:1.
+                    Text(actionTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Palette.page)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.accent)
+                // Large: a full 44-point-plus target for the one action on the card.
+                .controlSize(.large)
+                .padding(.top, Spacing.xxs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

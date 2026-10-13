@@ -12,6 +12,11 @@ enum PumpDashConfig {
         return "PumpDash/\(version) (iOS)"
     }
 
+    /// The hosted privacy policy. App Review requires a reachable link in the
+    /// app (guideline 5.1.1(i)). Set this to your published URL before
+    /// submitting; the Settings link is hidden until it is non-nil.
+    static let privacyPolicyURL: URL? = nil // TODO: set to the hosted privacy-policy URL
+
     static var tandemRegion: String {
         UserDefaults.standard.string(forKey: "tandem.region") ?? "US"
     }

@@ -19,11 +19,15 @@ struct GlucoseHeroContent: Equatable {
         var trendArrow: String
         var trendText: String
         var deltaText: String
+        /// "+0.3 mmol/L" against the previous sample, parallel to [deltaText].
+        var deltaMmolText: String = ""
         var readingAgeText: String
         var readingClockText: String
         var readingIsStale: Bool
         var glucoseSource: String
         var summaryText: String
+        /// [summaryText] with its glucose change in mmol/L, parallel to [summaryText].
+        var summaryMmolText: String = ""
         var showMmol: Bool
         /// The shared module's CGM freshness: "Fresh", "Delayed" or "Unavailable".
         var cgmFreshness: String
@@ -107,11 +111,14 @@ struct GlucoseHeroContent: Equatable {
         // The shared module decides when a trend exists: it blanks the trend
         // once the reading itself is stale, and keeps it for a recent reading
         // whose link is down. The hero follows that decision exactly.
+        // The delta beside the trend follows the chosen unit, so it never reads
+        // "+5 mg/dL" next to a mmol/L number.
+        let deltaShown = i.showMmol ? i.deltaMmolText : i.deltaText
         let hasTrend = !i.trendText.isEmpty && i.trendLevel != Self.unknownTrend
         if !hasReading {
             trendLine = anyReading ? "No recent reading" : "No reading"
         } else if hasTrend {
-            trendLine = i.deltaText.isEmpty ? i.trendText : "\(i.trendText) · \(i.deltaText)"
+            trendLine = deltaShown.isEmpty ? i.trendText : "\(i.trendText) · \(deltaShown)"
         } else if delayed {
             // The age line already says why there is no trend.
             trendLine = ""
@@ -129,7 +136,8 @@ struct GlucoseHeroContent: Equatable {
         ageIsWarning = delayed
         clockLine = i.readingClockText.isEmpty ? "" : "Reading taken at \(i.readingClockText)"
         checkLine = i.cgmCheckedText.isEmpty ? "" : "Dexcom checked \(i.cgmCheckedText)"
-        summary = hasReading ? i.summaryText : ""
+        let summaryShown = i.showMmol ? i.summaryMmolText : i.summaryText
+        summary = hasReading ? summaryShown : ""
         spokenSummary = Self.speakable(summary
             .replacingOccurrences(of: " • ", with: ", ")
             .replacingOccurrences(of: " u IOB (est.)", with: " units insulin on board, estimated")
@@ -187,6 +195,8 @@ struct GlucoseHeroContent: Equatable {
 
     private static func speakable(_ text: String) -> String {
         // "1h 15m ago" reads as "1 hour 15 minutes ago".
-        DayStatsContent.speakable(text.replacingOccurrences(of: "mg/dL", with: "milligrams per deciliter"))
+        DayStatsContent.speakable(text
+            .replacingOccurrences(of: "mg/dL", with: "milligrams per deciliter")
+            .replacingOccurrences(of: "mmol/L", with: "millimoles per liter"))
     }
 }

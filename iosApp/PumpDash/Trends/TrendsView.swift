@@ -7,6 +7,7 @@ import PumpDashCore
 /// chart window is the same one Home uses, so switching tabs never fetches twice.
 struct TrendsView: View {
     @EnvironmentObject private var model: AppModel
+    @AppStorage("units.mmol") private var showMmol = false
 
     var body: some View {
         ScrollView {
@@ -35,7 +36,7 @@ struct TrendsView: View {
 
     @ViewBuilder
     private func content(_ d: DisplayModel) -> some View {
-        GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 300) { model.changeWindow(hours: $0) }
+        GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 300, showMmol: showMmol) { model.changeWindow(hours: $0) }
 
         DataCard {
             Text("Recent pattern")
@@ -46,7 +47,7 @@ struct TrendsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        let metrics = DayStatsContent(DayStatsContent.Input(d)).metrics.filter {
+        let metrics = DayStatsContent(DayStatsContent.Input(d, showMmol: showMmol)).metrics.filter {
             $0.kind == .average || $0.kind == .timeInRange
         }
         ViewThatFits(in: .horizontal) {
@@ -64,7 +65,8 @@ struct TrendsView: View {
 
     /// The shared module's sentence, or why there is none.
     private func patternText(_ d: DisplayModel) -> String {
-        if !d.summaryText.isEmpty { return d.summaryText }
+        let summary = showMmol ? d.summaryMmolText : d.summaryText
+        if !summary.isEmpty { return summary }
         if d.glucoseText == "---" { return "No readings yet." }
         if d.readingIsStale { return "Not described while the reading is not live." }
         return "No clear pattern to describe right now."

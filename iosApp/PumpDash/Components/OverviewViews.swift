@@ -28,9 +28,11 @@ struct BarStack: View {
                         highlighted: item.destination == .iob) { onOpen(item.destination) }
             }
         }
-        // Bar-sized at every text setting: past this size the items would
-        // stack into tiles again. The detail cards keep the full size.
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        // Let the bars grow for low-vision text sizes: FlowRow gives each pill
+        // the full width (one per row) as it grows, so the most-used values
+        // stay readable instead of being frozen small. Capped just short of
+        // the maximum, past which a single pill would fill the screen.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
     static let spacing: CGFloat = 6
@@ -106,8 +108,8 @@ struct BarItem: View {
         .accessibilityHint("Shows details")
     }
 
-    /// Compact, as on the desktop board.
-    static let height: CGFloat = 40
+    /// Compact, as on the desktop board, but a 44-pt tap target.
+    static let height: CGFloat = 44
 }
 
 /// Items at their own widths, wrapping onto a new row when the next one

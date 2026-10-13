@@ -3,6 +3,8 @@ package com.pumpdash.core.math
 import com.pumpdash.core.model.BasalPoint
 import com.pumpdash.core.model.ChartEventMarker
 import com.pumpdash.core.model.GlucoseReading
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -105,5 +107,42 @@ object ChartData {
         val xMax = if (newest != null && newest > now) newest else now
         val pad = (range.inWholeMilliseconds * RIGHT_PAD_FRACTION).toLong().milliseconds
         return (now - range) to (xMax + pad)
+    }
+
+    /** The glucose lane's usual floor and top, mg/dL. */
+    const val Y_FLOOR = 40.0
+    const val Y_TOP = 300.0
+
+    /** Clear room kept under the lowest and over the highest reading, mg/dL. */
+    const val Y_LOW_ROOM = 10.0
+    const val Y_HIGH_ROOM = 20.0
+
+    /** Labels above the usual top fall on whole multiples of this, mg/dL. */
+    const val Y_TOP_TICK_STEP = 50.0
+
+    /**
+     * A vertical range for the glucose lane in one unit. [topTick] labels a raised
+     * top; it is 0 when the top is the usual one, which already carries a label.
+     */
+    data class YRange(val floor: Double, val top: Double, val topTick: Double)
+
+    /**
+     * The glucose lane's vertical range in mg/dL: 40 to 300, widened so every reading
+     * in [values] sits inside the plot, never on or past its edge. The floor drops to
+     * the whole 10 at least [Y_LOW_ROOM] under the lowest reading (not below 0); the
+     * top rises to [Y_HIGH_ROOM] over the highest. A raised top is labelled at the
+     * highest whole 50 under it, so the scale above 300 can be read.
+     */
+    fun glucoseYRange(values: List<Int>): YRange {
+        val lowest = values.minOrNull()
+        val highest = values.maxOrNull()
+        val bottom = if (lowest != null && lowest - Y_LOW_ROOM < Y_FLOOR) {
+            max(0.0, floor((lowest - Y_LOW_ROOM) / 10.0) * 10.0)
+        } else {
+            Y_FLOOR
+        }
+        val ceiling = if (highest != null) max(Y_TOP, highest + Y_HIGH_ROOM) else Y_TOP
+        val tick = floor(ceiling / Y_TOP_TICK_STEP) * Y_TOP_TICK_STEP
+        return YRange(bottom, ceiling, if (tick > Y_TOP) tick else 0.0)
     }
 }

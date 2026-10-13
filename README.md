@@ -51,7 +51,7 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
                               TandemStack
     dexcom/                   DexcomShareProvider
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             197 tests; run on the JVM, so on Windows
+  src/commonTest/             249 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)

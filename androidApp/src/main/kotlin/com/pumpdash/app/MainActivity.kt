@@ -1,6 +1,7 @@
 package com.pumpdash.app
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,6 +24,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep glucose, insulin and the Tandem sign-in page out of the recents
+        // thumbnail and screenshots.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             PumpDashTheme {
                 Root(vm)
@@ -38,7 +42,14 @@ private fun Root(vm: AppViewModel) {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.becameActive()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vm.becameActive()
+                // Stop polling when the app leaves the foreground, and resume it
+                // on return, so nothing talks to Tandem or Dexcom while away.
+                Lifecycle.Event.ON_START -> vm.resumeBackground()
+                Lifecycle.Event.ON_STOP -> vm.pauseBackground()
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

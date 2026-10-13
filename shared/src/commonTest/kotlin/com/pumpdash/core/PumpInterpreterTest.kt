@@ -463,4 +463,17 @@ class PumpInterpreterTest {
         assertEquals(now - 20.minutes, i.status.lastUploadTime)
         assertEquals(0, i.dailyCarbs)
     }
+
+    @Test
+    fun nonFinitePumpValuesAreDroppedNotCrashed() {
+        // A pump event carrying "NaN"/"Infinity" must never reach roundToInt(),
+        // which throws on them; it is treated as if the value were absent.
+        val x = extract(
+            raw(81, local(-(5.minutes)), 1, null, "iob" to "NaN", "dailyTotalBasal" to 5.0, "lastBasalRate" to 0.8),
+            raw(20, local(-(3.minutes)), 2, null, "insulinDelivered" to "Infinity", "bolusId" to 1),
+        )
+        assertNull(x.iob)
+        val est = estimate(x)
+        assertNull(est.iob)
+    }
 }

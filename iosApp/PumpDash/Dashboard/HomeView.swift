@@ -199,6 +199,7 @@ struct HomeView: View {
 
             GlucoseChartView(
                 display: d, hours: model.chartHours, chartHeight: 150, showsTitle: false,
+                showMmol: showMmol,
                 onWindowChange: { model.changeWindow(hours: $0) },
                 onOpenEvents: c.card(.events) == nil ? nil : { open(.events, proxy) }
             )
@@ -334,7 +335,7 @@ struct HomeView: View {
         ))
         return DashboardContent.Input(
             hero: GlucoseHeroContent(GlucoseHeroContent.Input(d, showMmol: showMmol)),
-            day: DayStatsContent(DayStatsContent.Input(d)),
+            day: DayStatsContent(DayStatsContent.Input(d, showMmol: showMmol)),
             pump: PumpStatusContent(PumpStatusContent.Input(d)),
             pumpInput: PumpStatusContent.Input(d),
             history: HistoryContent(HistoryContent.Input(d)),
@@ -352,7 +353,8 @@ struct HomeView: View {
             readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
             pumpDataAgeMinutes: Int(d.pumpDataAgeMinutes), lastBolusAgeText: d.lastBolusAgeText,
             glucoseSource: d.glucoseSource, cgmCheckedText: d.cgmCheckedText,
-            checkLine: check.text, problems: model.problems, showsPump: pumpConnected
+            checkLine: check.text, problems: model.problems, showsPump: pumpConnected,
+            showMmol: showMmol, rangeMmolText: d.rangeMmolText
         )
     }
 

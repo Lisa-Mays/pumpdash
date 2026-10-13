@@ -27,7 +27,16 @@ struct DayStatsContent: Equatable {
         var carbsCoverToday: Bool
         /// Hours of the last 24 with readings.
         var statsCoverageHours: Int
+        /// Show glucose figures in mmol/L.
+        var showMmol: Bool = false
+        /// 24-hour average in mmol/L, parallel to [averageText].
+        var averageMmolText: String = "---"
+        /// Target band in mmol/L, e.g. "3.9–10.0", parallel to [lowLine]/[highLine].
+        var rangeMmolText: String = ""
     }
+
+    /// The glucose unit label for the current setting.
+    static func unit(_ mmol: Bool) -> String { mmol ? "mmol/L" : "mg/dL" }
 
     /// Below this, the 24-hour figures say how many hours of readings they come from.
     static let fullCoverageHours = 20
@@ -68,13 +77,18 @@ struct DayStatsContent: Equatable {
         let coverage = "\(i.statsCoverageHours) h of readings"
         let spokenCoverage = "\(i.statsCoverageHours) hours of readings"
 
+        let unit = Self.unit(i.showMmol)
+        let unitSpoken = i.showMmol ? "millimoles per liter" : "milligrams per deciliter"
+
         // 24-hour average: the shared module needs 3 hours of readings first.
+        // mg/dL and mmol/L go "---" together, so either text gates availability.
         let averageAvailable = i.averageText != Self.noValue
+        let averageValue = i.showMmol ? i.averageMmolText : i.averageText
         let average = Metric(
             kind: .average,
             label: "24-hour average",
-            value: i.averageText,
-            unit: averageAvailable ? "mg/dL" : nil,
+            value: averageValue,
+            unit: averageAvailable ? unit : nil,
             available: averageAvailable,
             valueIsMuted: !averageAvailable,
             subtitle: averageAvailable ? (partial ? "From \(coverage)" : "Last 24 hours") : "Not enough readings",
@@ -83,12 +97,17 @@ struct DayStatsContent: Equatable {
             barFraction: nil,
             spokenLabel: "24-hour average glucose",
             spokenValue: averageAvailable
-                ? "\(i.averageText) milligrams per deciliter\(partial ? ", from \(spokenCoverage)" : "")"
+                ? "\(averageValue) \(unitSpoken)\(partial ? ", from \(spokenCoverage)" : "")"
                 : "Not available, not enough readings"
         )
 
         let tirAvailable = i.timeInRangeText != Self.noValue
-        let range = "\(i.lowLine)–\(i.highLine) mg/dL"
+        let range = i.showMmol && !i.rangeMmolText.isEmpty
+            ? "\(i.rangeMmolText) \(unit)"
+            : "\(i.lowLine)–\(i.highLine) \(unit)"
+        let rangeSpoken = i.showMmol && !i.rangeMmolText.isEmpty
+            ? "\(i.rangeMmolText.replacingOccurrences(of: "\u{2013}", with: " to ")) \(unitSpoken)"
+            : "between \(i.lowLine) and \(i.highLine) \(unitSpoken)"
         let timeInRange = Metric(
             kind: .timeInRange,
             label: "Time in range",
@@ -104,7 +123,7 @@ struct DayStatsContent: Equatable {
             barFraction: tirAvailable ? min(max(Double(i.timeInRangePercent) / 100, 0), 1) : nil,
             spokenLabel: "Time in range, last 24 hours",
             spokenValue: tirAvailable
-                ? "\(i.timeInRangeText) percent, between \(i.lowLine) and \(i.highLine) milligrams per deciliter\(partial ? ", from \(spokenCoverage)" : "")"
+                ? "\(i.timeInRangeText) percent, \(rangeSpoken)\(partial ? ", from \(spokenCoverage)" : "")"
                 : "Not available, not enough readings"
         )
 

@@ -68,6 +68,10 @@ struct DashboardContent: Equatable {
         var problems: [String]
         /// Tandem is connected: the pump chips, strip and cards are shown.
         var showsPump: Bool
+        /// Show glucose figures in mmol/L.
+        var showMmol: Bool = false
+        /// Target band in mmol/L ("3.9–10.0"), for the time-in-range card.
+        var rangeMmolText: String = ""
     }
 
     /// A tappable element of the overview: a chip, or a fact in the pump row.
@@ -174,11 +178,21 @@ struct DashboardContent: Equatable {
     init(_ i: Input) {
         let p = i.pump
         let pin = i.pumpInput
+        // Never force-unwrap a lookup: a renamed id would crash Home on every
+        // refresh. Fall back to an unavailable placeholder instead.
         func pumpItem(_ id: String) -> PumpStatusContent.Item {
-            p.groups.flatMap(\.items).first { $0.id == id }!
+            p.groups.flatMap(\.items).first { $0.id == id }
+                ?? PumpStatusContent.Item(id: id, symbol: "", label: "", value: Self.noValue,
+                                          available: false, valueIsMuted: true, detail: nil,
+                                          level: .ok, levelWord: nil, estimated: false,
+                                          spoken: "Not available")
         }
         func metric(_ kind: DayStatsContent.Metric.Kind) -> DayStatsContent.Metric {
-            i.day.metrics.first { $0.kind == kind }!
+            i.day.metrics.first { $0.kind == kind }
+                ?? DayStatsContent.Metric(kind: kind, label: "", value: Self.noValue, unit: nil,
+                                          available: false, valueIsMuted: true, subtitle: "",
+                                          subtitleIsWarning: false, badge: nil, barFraction: nil,
+                                          spokenLabel: "", spokenValue: "Not available")
         }
         /// A pump value's tone: muted when missing, last known, or limited; else its tier.
         func tone(_ item: PumpStatusContent.Item) -> Tone {
@@ -346,7 +360,8 @@ struct DashboardContent: Equatable {
             value: tirM.value, unit: tirM.unit, badge: nil, tone: metricTone(tirM), levelWord: nil,
             summary: tirM.subtitle, timestamp: nil,
             rows: [
-                Row(id: "target", label: "Target range", value: "\(i.lowLine)–\(i.highLine) mg/dL"),
+                Row(id: "target", label: "Target range",
+                    value: i.showMmol && !i.rangeMmolText.isEmpty ? "\(i.rangeMmolText) mmol/L" : "\(i.lowLine)–\(i.highLine) mg/dL"),
                 Row(id: "period", label: "Period", value: "Last 24 hours"),
                 Row(id: "coverage", label: "Readings", value: "\(i.statsCoverageHours) h of the last 24"),
             ],

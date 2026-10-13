@@ -67,7 +67,7 @@ fun DexcomSignInScreen(vm: AppViewModel) {
                 }
             }
             Text(
-                "Use the Dexcom account that owns the sensor, with Share turned on in the Dexcom app. PumpDash reads the same feed as Dexcom Follow, once per reading. The password is stored encrypted on this phone and sent only to Dexcom.",
+                "Sign in with the Dexcom account that wears the sensor (not a Follow or caregiver account). In the Dexcom app, turn on Share and add at least one follower — you can add yourself. PumpDash then reads the same readings your followers see, once every five minutes. The password is stored encrypted on this phone and sent only to Dexcom.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             error?.let { Text(it, color = Zones.urgentLow, style = MaterialTheme.typography.bodySmall) }

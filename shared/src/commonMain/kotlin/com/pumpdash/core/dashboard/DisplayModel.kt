@@ -21,6 +21,8 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
 import kotlin.experimental.ExperimentalObjCName
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.native.ObjCName
 import kotlin.time.Duration.Companion.hours
@@ -221,14 +223,51 @@ data class DisplayModel(
     val pumpDataAgeMinutes: Int = -1,
     /** "1h ago" since [lastBolusText]'s time, or "". */
     val lastBolusAgeText: String = "",
+
+    // --- mmol/L variants, parallel to the mg/dL fields above so the UI can
+    // switch units instantly without a rebuild. Empty / "---" with no value.
+    // Every glucose number a screen shows has a variant here, so a mmol user
+    // never sees a stray mg/dL figure. ---
+    /** The current reading in mmol/L as a number, for a numeric transition; 0 with no reading. */
+    val glucoseMmolValue: Double = 0.0,
+    /** "+0.3 mmol/L" against the previous sample, or "". */
+    val deltaMmolText: String = "",
+    /** 24-hour average in mmol/L, or "---". */
+    val averageMmolText: String = "---",
+    /** "3.9–10.0" target band in mmol/L, for the time-in-range subtitle. */
+    val rangeMmolText: String = "",
+    /** [summaryText] with its glucose change rendered in mmol/L, or "". */
+    val summaryMmolText: String = "",
+    /** Threshold lines in mmol/L, for a mmol chart axis. */
+    val lowLineMmol: Double = 0.0,
+    val highLineMmol: Double = 0.0,
+    val urgentLowLineMmol: Double = 0.0,
+    val urgentHighLineMmol: Double = 0.0,
+    // --- The glucose lane's vertical range, the same on every platform: 40–300
+    // mg/dL, widened so every reading in the window sits inside the plot rather
+    // than on or past its edge (ChartData.glucoseYRange). A raised top carries its
+    // own label at chartTopTick; 0 means the top is the usual one. ---
+    val chartFloor: Double = ChartData.Y_FLOOR,
+    val chartTop: Double = ChartData.Y_TOP,
+    val chartTopTick: Double = 0.0,
+    /** The same range in mmol/L. */
+    val chartFloorMmol: Double = 2.2,
+    val chartTopMmol: Double = 16.7,
+    val chartTopTickMmol: Double = 0.0,
 ) {
     companion object {
         const val TREND_UNKNOWN = "Unknown"
     }
 }
 
-/** Swift sees [zone] as `zoneName`, as on [DisplayModel]. */
-data class ChartPoint(val epochSeconds: Long, val value: Double, @ObjCName("zoneName") val zone: String, val segment: Int = 0)
+/** Swift sees [zone] as `zoneName`, as on [DisplayModel]. [valueMmol] is the same reading in mmol/L. */
+data class ChartPoint(
+    val epochSeconds: Long,
+    val value: Double,
+    @ObjCName("zoneName") val zone: String,
+    val segment: Int = 0,
+    val valueMmol: Double = 0.0,
+)
 
 /**
  * One pump event for a chronological list. [type] is the ChartEventType name;
@@ -302,12 +341,17 @@ object DisplayModelBuilder {
         val summaryIob = if (pumpFresh == Freshness.FRESH) s.iob else null
         val summary = if (current != null && trend != null && !dim)
             Summary.describe(s.history, current, summaryIob, trend, now, iobEstimated = pump.iobEstimated) ?: "" else ""
+        val summaryMmol = if (current != null && trend != null && !dim)
+            Summary.describe(s.history, current, summaryIob, trend, now, iobEstimated = pump.iobEstimated, mmol = true) ?: "" else ""
 
         val (domainStart, domainEnd) = ChartData.xDomain(window.lastOrNull()?.timestamp, now, windowHours)
         val xMax = maxOf(now, window.lastOrNull()?.timestamp ?: now)
         val basal = ChartData.basalRows(pump.basalSeries, domainStart, ChartData.basalEnd(pump.basalSeries, dataTime, xMax))
         val slotGroup = (windowHours.hours.inWholeMilliseconds * ChartData.EVENT_SLOT_FRACTION).toLong().milliseconds
         val slots = ChartData.eventSlots(pump.chartEvents.filter { it.t >= domainStart && it.t <= xMax }, slotGroup)
+        val rows = ChartData.glucoseRows(window)
+        val yRange = ChartData.glucoseYRange(rows.map { it.value })
+        val yRangeMmol = mmolYRange(yRange)
 
         return DisplayModel(
             glucoseText = current?.value?.toString() ?: "---",
@@ -329,8 +373,8 @@ object DisplayModelBuilder {
             timeInRangePercent = tir ?: 0,
             chartStartEpochSeconds = domainStart.epochSeconds,
             chartEndEpochSeconds = domainEnd.epochSeconds,
-            chartPoints = ChartData.glucoseRows(window).map {
-                ChartPoint(it.time.epochSeconds, it.value.toDouble(), GlucoseMath.zoneFor(it.value, ranges).name, it.segment)
+            chartPoints = rows.map {
+                ChartPoint(it.time.epochSeconds, it.value.toDouble(), GlucoseMath.zoneFor(it.value, ranges).name, it.segment, mmol(it.value))
             },
             chartMarkers = slots.flatMap { slot ->
                 slot.markers.mapIndexed { i, m ->
@@ -417,7 +461,47 @@ object DisplayModelBuilder {
             lastBolusDayText = s.lastBolus?.let { dayLabel(it.timestamp, now, zone) } ?: "",
             pumpDataAgeMinutes = dataTime?.let { maxOf(0L, (now - it).inWholeMinutes).toInt() } ?: -1,
             lastBolusAgeText = s.lastBolus?.let { TimeFormat.timeSinceShort(it.timestamp, now) } ?: "",
+            glucoseMmolValue = current?.let { mmol(it.value) } ?: 0.0,
+            deltaMmolText = if (delta != null && !readingStale) {
+                val dm = mmol(delta)
+                "${if (dm > 0) "+" else ""}$dm mmol/L"
+            } else "",
+            averageMmolText = GlucoseMath.averageBg(day)?.let { mmolText(it) } ?: "---",
+            rangeMmolText = "${mmolText(ranges.low)}–${mmolText(ranges.high)}",
+            summaryMmolText = summaryMmol,
+            lowLineMmol = mmol(ranges.low),
+            highLineMmol = mmol(ranges.high),
+            urgentLowLineMmol = mmol(ranges.urgentLow),
+            urgentHighLineMmol = mmol(ranges.urgentHigh),
+            chartFloor = yRange.floor,
+            chartTop = yRange.top,
+            chartTopTick = yRange.topTick,
+            chartFloorMmol = yRangeMmol.floor,
+            chartTopMmol = yRangeMmol.top,
+            chartTopTickMmol = yRangeMmol.topTick,
         )
+    }
+
+    private const val MMOL_PER_MGDL = 0.0555
+
+    /** mg/dL → mmol/L, rounded to 0.1. */
+    fun mmol(mgdl: Double): Double = (mgdl * MMOL_PER_MGDL * 10).roundToInt() / 10.0
+    fun mmol(mgdl: Int): Double = mmol(mgdl.toDouble())
+    fun mmolText(mgdl: Int): String = mmol(mgdl).toString()
+
+    /** Labels above the usual mmol/L top fall on whole multiples of this. */
+    private const val MMOL_TOP_TICK_STEP = 2.0
+
+    /**
+     * [r] in mmol/L. The floor rounds down and the top up to 0.1, so a reading inside
+     * the mg/dL range is inside this one too; a raised top is labelled on the highest
+     * whole even number under it, when that is above the usual top's 16.7.
+     */
+    fun mmolYRange(r: ChartData.YRange): ChartData.YRange {
+        val bottom = floor(r.floor * MMOL_PER_MGDL * 10 + 1e-9) / 10.0
+        val ceiling = ceil(r.top * MMOL_PER_MGDL * 10 - 1e-9) / 10.0
+        val tick = floor(ceiling / MMOL_TOP_TICK_STEP) * MMOL_TOP_TICK_STEP
+        return ChartData.YRange(bottom, ceiling, if (tick > mmol(ChartData.Y_TOP)) tick else 0.0)
     }
 
     /** "9:30 PM" on the same day as [now], else "10/4 9:30 PM", in the phone's time zone. */
