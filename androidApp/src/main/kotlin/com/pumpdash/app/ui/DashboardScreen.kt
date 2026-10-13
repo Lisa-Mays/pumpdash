@@ -46,17 +46,20 @@ import com.pumpdash.core.dashboard.DisplayModel
 fun DashboardScreen(state: UiState, vm: AppViewModel) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("PumpDash") },
-                actions = {
-                    if (state.refreshing) {
-                        CircularProgressIndicator(modifier = Modifier.padding(12.dp).width(20.dp).height(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        IconButton(onClick = { vm.refresh(force = true) }) { Icon(Icons.Default.Refresh, "Refresh") }
-                    }
-                    IconButton(onClick = { vm.show(Screen.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
-                },
-            )
+            Column {
+                TopAppBar(
+                    title = { Text("PumpDash") },
+                    actions = {
+                        if (state.refreshing) {
+                            CircularProgressIndicator(modifier = Modifier.padding(12.dp).width(20.dp).height(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            IconButton(onClick = { vm.refresh(force = true) }) { Icon(Icons.Default.Refresh, "Refresh") }
+                        }
+                        IconButton(onClick = { vm.show(Screen.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
+                    },
+                )
+                if (state.demoMode) DemoBar()
+            }
         },
     ) { padding ->
         val d = state.display
@@ -78,14 +81,14 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
             StatsRow(d, state.showMmol)
             if (d.pumpConfigured || state.tandemSignedIn) {
                 PumpCards(d)
-            } else {
+            } else if (!state.demoMode) {
                 ConnectCard(
                     title = "Connect your Tandem pump",
                     detail = "Sign in on Tandem's own page. PumpDash never sees your password.",
                     button = "Sign in with Tandem",
                 ) { vm.show(Screen.TandemSignIn) }
             }
-            if (!state.dexcomConfigured) {
+            if (!state.dexcomConfigured && !state.demoMode) {
                 ConnectCard(
                     title = "Connect Dexcom Share",
                     detail = "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
@@ -100,7 +103,7 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                d.updatedText,
+                if (state.demoMode) "Demo Mode · not checked" else d.updatedText,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (d.snapshotIsStale) Zones.high else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -157,6 +160,8 @@ fun GlucoseHero(d: DisplayModel, showMmol: Boolean) {
     val fallback = MaterialTheme.colorScheme.onSurfaceVariant
     val color = if (d.readingIsStale) fallback else Zones.color(d.zone, fallback)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        // The hero alone (a glance, a screenshot) still says the value is sample data.
+        if (d.isDemo) DemoChip()
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (showMmol) d.glucoseMmolText else d.glucoseText, fontSize = 72.sp, fontWeight = FontWeight.Bold, color = color)
             Text(d.trendArrow, fontSize = 44.sp, fontWeight = FontWeight.SemiBold, color = color, modifier = Modifier.padding(bottom = 10.dp))

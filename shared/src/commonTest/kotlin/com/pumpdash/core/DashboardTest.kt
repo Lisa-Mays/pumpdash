@@ -631,4 +631,97 @@ class DashboardTest {
         // The renewal was attempted (one /connect/token call), then it gave up.
         assertTrue(fake.renewals >= 1)
     }
+
+    // --- Demo Mode ---------------------------------------------------------------------------
+
+    @Test
+    fun demoModeNeverTouchesTheNetworkOrTheSnapshotFile() = runTest {
+        var now = T0
+        val fake = Fake()
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
+        val (stack, snapshots) = stack(fake, { now })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        stack.refresh(force = true)
+        val saved = snapshots.current
+        assertNotNull(saved)
+        val requests = fake.paths.size
+
+        stack.demoMode = true
+        now += 20.minutes
+        val models = listOf(
+            stack.refresh(force = true),
+            stack.refreshOnOpen(),
+            stack.refresh(force = false),
+            stack.display(),
+            stack.display(windowHours = 12),
+            stack.displayWindow(24),
+        )
+
+        assertEquals(requests, fake.paths.size, "Demo Mode made a request: ${fake.paths.drop(requests)}")
+        assertEquals(saved, snapshots.current, "Demo Mode wrote the snapshot file")
+        assertTrue(models.all { it.isDemo })
+        assertEquals(24, models.last().windowHours)
+        assertEquals(0L, stack.nextPollEpochSeconds())
+        assertTrue(models.first().disclaimer.startsWith("Demo Mode"))
+    }
+
+    @Test
+    fun demoModeHidesAccountProblemsAndTurningItOffRestoresTheRealDashboard() = runTest {
+        val now = T0
+        val fake = Fake().apply { tandemAuthFails = true }
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
+        val (stack, _) = stack(fake, { now })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        stack.refresh(force = true)
+        assertTrue(stack.tandemNeedsSignIn)
+        assertTrue(stack.problems.isNotEmpty())
+        assertEquals("142", stack.display().glucoseText)
+
+        stack.demoMode = true
+        assertFalse(stack.tandemNeedsSignIn)
+        assertFalse(stack.dexcomNeedsSignIn)
+        assertTrue(stack.problems.isEmpty())
+        val demo = stack.display()
+        assertTrue(demo.isDemo)
+        assertEquals("", demo.alertText)
+        assertTrue(demo.pumpConfigured)
+
+        // Off again: the real account state and readings are exactly as they were.
+        stack.demoMode = false
+        assertTrue(stack.tandemNeedsSignIn)
+        assertTrue(stack.problems.isNotEmpty())
+        val real = stack.display()
+        assertFalse(real.isDemo)
+        assertEquals("142", real.glucoseText)
+        assertEquals(DisplayModelBuilder.DISCLAIMER, real.disclaimer)
+    }
+
+    @Test
+    fun demoModeWorksWithNothingConnected() = runTest {
+        val fake = Fake()
+        val (stack, snapshots) = stack(fake, { T0 }, signedIn = false)
+        stack.demoMode = true
+        stack.loadCached()
+        val d = stack.refresh(force = true)
+        assertTrue(d.isDemo)
+        assertTrue(d.glucoseText.toIntOrNull() != null, d.glucoseText)
+        assertTrue(fake.paths.isEmpty(), fake.paths.toString())
+        assertNull(snapshots.current)
+    }
+
+    @Test
+    fun deletingAllDataInDemoModeKeepsDemoOnAndErasesTheRealData() = runTest {
+        val fake = Fake()
+        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"}]"""
+        val (stack, snapshots) = stack(fake, { T0 })
+        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        stack.refresh(force = true)
+        stack.demoMode = true
+        stack.clearAllData()
+        assertTrue(stack.display().isDemo)
+        assertNull(snapshots.current)
+        assertFalse(stack.hasDexcom())
+        stack.demoMode = false
+        assertEquals("---", stack.display().glucoseText)
+    }
 }

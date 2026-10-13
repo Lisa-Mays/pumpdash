@@ -2,6 +2,7 @@ package com.pumpdash.core.dashboard
 
 import com.pumpdash.core.auth.SecretStore
 import com.pumpdash.core.auth.platformSecretStore
+import com.pumpdash.core.demo.DemoScenario
 import com.pumpdash.core.dexcom.DexcomApiException
 import com.pumpdash.core.dexcom.DexcomAuthException
 import com.pumpdash.core.dexcom.DexcomShareProvider
@@ -24,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlinx.datetime.TimeZone
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
@@ -88,15 +90,37 @@ class PumpDashStack internal constructor(
     private var cgmCheckedAt: Instant? = null
     private var pumpCheckedAt: Instant? = null
 
-    /** Last refresh problems, one line each, newest first. Empty when all is well. */
-    var problems: List<String> = emptyList()
-        private set
+    /**
+     * Demo Mode: the app shows [DemoScenario]'s sample dashboard instead of
+     * the user's. While it is on, nothing talks to Tandem or Dexcom (refreshes,
+     * the background loop and chart-window changes all answer from the sample),
+     * nothing is written to the snapshot file, and the real accounts, history
+     * and snapshot are kept exactly as they were, so turning it off brings the
+     * real dashboard straight back. Every [DisplayModel] made while it is on has
+     * [DisplayModel.isDemo] set. Not persisted here: each app stores the
+     * setting and sets it before the first [loadCached].
+     */
+    @Volatile
+    var demoMode: Boolean = false
 
-    var tandemNeedsSignIn: Boolean = false
-        private set
+    private var lastProblems: List<String> = emptyList()
+    private var tandemSignInLost = false
+    private var dexcomSignInLost = false
 
-    var dexcomNeedsSignIn: Boolean = false
-        private set
+    /**
+     * Last refresh problems, one line each, newest first. Empty when all is
+     * well, and in Demo Mode, where no real check runs.
+     */
+    val problems: List<String>
+        get() = if (demoMode) emptyList() else lastProblems
+
+    /** Tandem ended the session; false in Demo Mode, which shows no account state. */
+    val tandemNeedsSignIn: Boolean
+        get() = tandemSignInLost && !demoMode
+
+    /** Dexcom refused the saved password; false in Demo Mode. */
+    val dexcomNeedsSignIn: Boolean
+        get() = dexcomSignInLost && !demoMode
 
     // --- setup ---------------------------------------------------------------
 
@@ -128,7 +152,7 @@ class PumpDashStack internal constructor(
             dexcomCreds = creds
             dexcom = provider
             dexcomLoaded = true
-            dexcomNeedsSignIn = false
+            dexcomSignInLost = false
         }
     }
 
@@ -139,7 +163,7 @@ class PumpDashStack internal constructor(
         dexcomCreds = null
         cgmCheckedAt = null
         dexcomLoaded = true
-        dexcomNeedsSignIn = false
+        dexcomSignInLost = false
         // Rebuild so the removed feed's readings stop being the current value.
         rebuild(clock())
     }
@@ -161,12 +185,12 @@ class PumpDashStack internal constructor(
             dexcom = null
             dexcomCreds = null
             dexcomLoaded = true
-            dexcomNeedsSignIn = false
-            tandemNeedsSignIn = false
+            dexcomSignInLost = false
+            tandemSignInLost = false
             lastPump = null
             cgmCheckedAt = null
             pumpCheckedAt = null
-            problems = emptyList()
+            lastProblems = emptyList()
             engine.reset()
             snapshot = null
             runCatching { snapshots.clear() }
@@ -190,6 +214,7 @@ class PumpDashStack internal constructor(
      * turn into a request storm.
      */
     suspend fun refreshOnOpen(): DisplayModel {
+        if (demoMode) return demoRefresh()
         val now = clock()
         fun due(last: Instant?) = last == null || (now - last).inWholeSeconds >= OPEN_FLOOR_SECONDS
         lock.withLock { ensureDexcomLoaded() }
@@ -199,6 +224,7 @@ class PumpDashStack internal constructor(
     }
 
     private suspend fun refresh(forceDexcom: Boolean, forceTandem: Boolean): DisplayModel {
+        if (demoMode) return demoRefresh()
         val now = clock()
         val issues = ArrayList<String>()
         lock.withLock {
@@ -210,10 +236,10 @@ class PumpDashStack internal constructor(
                 try {
                     dex.poll()
                     cgmCheckedAt = clock()
-                    dexcomNeedsSignIn = false
+                    dexcomSignInLost = false
                 } catch (e: DexcomAuthException) {
                     // These messages are fixed constants, safe to show as-is.
-                    dexcomNeedsSignIn = true
+                    dexcomSignInLost = true
                     issues += "Dexcom: ${e.message}"
                 } catch (e: Exception) {
                     issues += "Dexcom: ${userMessage(e)}"
@@ -222,22 +248,22 @@ class PumpDashStack internal constructor(
             if (!tandem.isSignedIn()) {
                 // Signed out: drop any pump data so it cannot outlive the account.
                 lastPump = null
-                tandemNeedsSignIn = false
+                tandemSignInLost = false
             } else if (forceTandem || tandem.policy.mayPoll(now)) {
                 try {
                     val state = if (tandem.provider.cachedState() == null) tandem.provider.connect()!! else tandem.provider.poll()
                     lastPump = tandem.provider.interpretation(state)
                     pumpCheckedAt = clock()
-                    tandemNeedsSignIn = false
+                    tandemSignInLost = false
                 } catch (e: AuthRequiredException) {
-                    tandemNeedsSignIn = true
+                    tandemSignInLost = true
                     issues += "Tandem: sign in needed"
                 } catch (e: TandemApiException) {
                     // A 401/403 that survived the client's one forced renewal
                     // means the session is gone, not a transient error: prompt
                     // for sign-in instead of polling on silently.
                     if (e.status == 401 || e.status == 403) {
-                        tandemNeedsSignIn = true
+                        tandemSignInLost = true
                         issues += "Tandem: sign in needed"
                     } else {
                         issues += "Tandem: ${userMessage(e)}"
@@ -249,7 +275,7 @@ class PumpDashStack internal constructor(
                 tandem.provider.cachedState()?.let { lastPump = tandem.provider.interpretation(it) }
             }
             rebuild(now)
-            problems = issues
+            lastProblems = issues
         }
         return display().also { listener?.invoke(it) }
     }
@@ -263,7 +289,7 @@ class PumpDashStack internal constructor(
      * refreshes can keep the chosen window instead of snapping back to 3 hours.
      * Swift sees it as `display(windowHours:)`.
      */
-    fun display(windowHours: Int): DisplayModel = DisplayModelBuilder.build(
+    fun display(windowHours: Int): DisplayModel = if (demoMode) demoDisplay(windowHours) else DisplayModelBuilder.build(
         snapshot = snapshot,
         trend = engine.lastTrend,
         now = clock(),
@@ -278,17 +304,27 @@ class PumpDashStack internal constructor(
 
     /** Why a feed stopped, when it is something only the user can fix. */
     private fun alertText(): String = listOfNotNull(
-        if (dexcomNeedsSignIn || dexcom?.rejected == true) "Dexcom sign-in rejected" else null,
-        if (tandemNeedsSignIn) "Tandem sign-in needed" else null,
+        if (dexcomSignInLost || dexcom?.rejected == true) "Dexcom sign-in rejected" else null,
+        if (tandemSignInLost) "Tandem sign-in needed" else null,
     ).joinToString(" · ")
+
+    /** Demo Mode's dashboard over [windowHours], made from the clock alone. */
+    private fun demoDisplay(windowHours: Int): DisplayModel =
+        DemoScenario.display(clock(), TimeZone.currentSystemDefault(), windowHours)
+
+    /** A refresh in Demo Mode: no network and no snapshot write, just the sample as of now. */
+    private fun demoRefresh(): DisplayModel = demoDisplay(windowHours = 3).also { listener?.invoke(it) }
 
     /** Same display over a longer chart window (history is fetched live when the CGM allows). */
     suspend fun displayWindow(hours: Int): DisplayModel {
+        if (demoMode) return demoDisplay(hours)
         val dex = dexcom
         if (dex != null && hours > 3) {
             runCatching { dex.historyState(hours) }
             lock.withLock { rebuild(clock()) }
         }
+        // Turned on while the history fetch was in flight: never hand back real data.
+        if (demoMode) return demoDisplay(hours)
         return DisplayModelBuilder.build(
             snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null, alertText(),
             cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = dexcom != null,
@@ -297,6 +333,7 @@ class PumpDashStack internal constructor(
 
     /** Epoch seconds when the next poll of either source is due, or 0 if nothing is scheduled. */
     fun nextPollEpochSeconds(): Long {
+        if (demoMode) return 0L
         val candidates = listOfNotNull(dexcom?.policy?.nextPollAt(), if (lastPump != null) tandem.policy.nextPollAt() else null)
         return candidates.minOrNull()?.epochSeconds ?: 0L
     }

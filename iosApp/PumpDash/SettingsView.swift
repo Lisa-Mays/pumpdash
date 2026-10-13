@@ -23,12 +23,14 @@ struct SettingsView: View {
                 Section {
                     if model.tandemSignedIn {
                         LabeledContent("Signed in as") {
-                            Text(model.tandemEmail ?? "Tandem account").textRole(.callout)
+                            Text(model.demoMode ? "Hidden in Demo Mode" : model.tandemEmail ?? "Tandem account").textRole(.callout)
                         }
                         Button("Sign out", role: .destructive) { model.signOutTandem() }
                             .foregroundStyle(Palette.critical)
+                            .disabled(model.demoMode)
                     } else {
                         Button("Sign in with Tandem") { dismiss(); model.showTandemSignIn = true }
+                            .disabled(model.demoMode)
                     }
                     Picker("Region", selection: $tandemRegion) {
                         Text("United States").tag("US")
@@ -49,13 +51,16 @@ struct SettingsView: View {
                 Section {
                     if model.dexcomConfigured {
                         LabeledContent("Account") {
-                            Text(model.dexcomUsername ?? "Dexcom Share").textRole(.callout)
+                            Text(model.demoMode ? "Hidden in Demo Mode" : model.dexcomUsername ?? "Dexcom Share").textRole(.callout)
                         }
                         Button("Update password") { dismiss(); model.showDexcomSignIn = true }
+                            .disabled(model.demoMode)
                         Button("Remove", role: .destructive) { model.removeDexcom() }
                             .foregroundStyle(Palette.critical)
+                            .disabled(model.demoMode)
                     } else {
                         Button("Add Dexcom Share") { dismiss(); model.showDexcomSignIn = true }
+                            .disabled(model.demoMode)
                     }
                 } header: {
                     ListHeader(text: "Dexcom")
@@ -79,8 +84,21 @@ struct SettingsView: View {
                 .clinicalRow()
 
                 Section {
+                    Toggle("Demo Mode", isOn: Binding(
+                        get: { model.demoMode },
+                        set: { model.setDemoMode($0) }
+                    ))
+                    .tint(Palette.demo)
+                } header: {
+                    ListHeader(text: "Demo")
+                } footer: {
+                    ListFooter(text: "Shows sample data so PumpDash can be explored or shown without a pump or CGM. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem or Dexcom, and account changes are paused. Your sign-ins and real data are kept and come back when you turn it off.")
+                }
+                .clinicalRow()
+
+                Section {
                     LabeledContent("Next check") {
-                        Text(model.nextPollDate().formatted(date: .omitted, time: .shortened))
+                        Text(model.demoMode ? "Paused in Demo Mode" : model.nextPollDate().formatted(date: .omitted, time: .shortened))
                             .textRole(.metricInline, color: Palette.textSecondary)
                     }
                 } header: {
@@ -122,6 +140,7 @@ struct SettingsView: View {
                 Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.")
             }
             .clinicalList()
+            .demoBanner()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

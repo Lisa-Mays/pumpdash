@@ -22,6 +22,8 @@ final class AppModel: ObservableObject {
     @Published var showDexcomSignIn = false
     @Published var showSettings = false
     @Published var chartHours = 3
+    /// Demo Mode: every screen shows the shared module's sample data and says DEMO.
+    @Published private(set) var demoMode = PumpDashConfig.demoMode
 
     let stack: PumpDashStack
     /// The Tandem region the stack was built for; a change in Settings applies on restart.
@@ -39,6 +41,8 @@ final class AppModel: ObservableObject {
             userAgent: PumpDashConfig.userAgent,
             pumpZoneId: nil
         )
+        // Before anything is shown or fetched, so a demo never flashes real data.
+        stack.demoMode = demoMode
         Task { await bootstrap() }
     }
 
@@ -113,8 +117,10 @@ final class AppModel: ObservableObject {
         // never sits on the old window under the new selection while Dexcom answers.
         display = stack.display(windowHours: Int32(hours))
         Task {
-            if let model = try? await stack.displayWindow(hours: Int32(hours)), chartHours == hours {
-                // A slower answer for a window the user has since left is dropped.
+            if let model = try? await stack.displayWindow(hours: Int32(hours)), chartHours == hours,
+               model.isDemo == demoMode {
+                // A slower answer for a window the user has since left, or from
+                // before Demo Mode was switched, is dropped.
                 display = model
             }
         }
@@ -123,6 +129,8 @@ final class AppModel: ObservableObject {
     /// Refreshes hand back the 3-hour view; keep the window the user picked
     /// (rebuilt from history already held, no network).
     private func apply(_ model: DisplayModel) {
+        // A refresh that finished across a Demo Mode switch is from the other mode: drop it.
+        guard model.isDemo == demoMode else { return }
         display = chartHours == 3 ? model : stack.display(windowHours: Int32(chartHours))
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
@@ -194,6 +202,25 @@ final class AppModel: ObservableObject {
             await refreshAccountState()
             display = stack.display(windowHours: Int32(chartHours))
             problems = []
+        }
+    }
+
+    // MARK: Demo Mode
+
+    /// Turns Demo Mode on or off and redraws at once. Real accounts and data are
+    /// kept as they are while it is on; turning it off fetches fresh real data.
+    func setDemoMode(_ on: Bool) {
+        guard on != demoMode else { return }
+        PumpDashConfig.setDemoMode(on)
+        demoMode = on
+        stack.demoMode = on
+        display = stack.display(windowHours: Int32(chartHours))
+        problems = stack.problems
+        tandemNeedsSignIn = stack.tandemNeedsSignIn
+        dexcomNeedsSignIn = stack.dexcomNeedsSignIn
+        if !on {
+            // The usual open-the-app rule: polls now, unless polled seconds ago.
+            Task { await refreshOnOpen() }
         }
     }
 

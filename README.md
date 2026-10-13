@@ -51,7 +51,7 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
                               TandemStack
     dexcom/                   DexcomShareProvider
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             249 tests; run on the JVM, so on Windows
+  src/commonTest/             259 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
@@ -118,6 +118,17 @@ polls whatever the polling rules allow, never throws, and returns a `DisplayMode
 number already formatted, every colour tier already decided, so iOS and Android cannot
 disagree about what "8 u" or "Warn" means.
 
+### Demo Mode
+
+Settings > Demo Mode shows a sample day (`shared/.../demo/DemoScenario.kt`) instead of the
+user's data, for exploring or showing the app with nothing connected. While it is on,
+`PumpDashStack.demoMode` answers every refresh, chart window and background tick from the
+sample: no request goes to Tandem or Dexcom, nothing is written to the snapshot file, and
+the real accounts, history and snapshot stay untouched underneath, so turning it off brings
+the real dashboard straight back. Every `DisplayModel` it produces has `isDemo` set, and
+both apps pin a violet DEMO bar to every screen and put a DEMO chip beside the glucose
+number. Account changes are disabled and account names hidden until it is turned off.
+
 ## Talking to Tandem
 
 Sign-in is Tandem's own page in a web view. The app builds a standard OIDC
@@ -156,6 +167,7 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 | Between-upload estimate: IOB (bolus part on the insulin curve, Control-IQ basal part held), insulin remaining, carbs today | done, tested |
 | Dexcom Share provider, one request per reading | done, tested |
 | Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
+| Demo Mode: sample data, no network, DEMO on every screen | done, tested |
 | Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
 | iPhone builds from Windows (EAS cloud build, TestFlight) | configured; needs first run |
 | iOS app: dashboard, chart, sign-ins, settings | written; first compile is the first EAS cloud build |
