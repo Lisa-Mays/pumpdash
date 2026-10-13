@@ -73,6 +73,14 @@ enum Palette {
     /// The glucose line between zone-coloured points.
     static let glucoseLine = dynamic(light: 0x5A6472, dark: 0x8C9BAE, lightHighContrast: 0x3E4651, darkHighContrast: 0xB4C1D1)
 
+    // MARK: Demo Mode
+
+    /// Demo Mode's bar and tag: violet, a colour nothing else in the app uses,
+    /// so sample data can never be read as a glucose zone, a warning or a
+    /// failure. Text on it is [onDemo]: 10.4:1 in dark mode, 7.7:1 in light.
+    static let demo = dynamic(light: 0x5B32C7, dark: 0xC4A8FF, lightHighContrast: 0x45229F, darkHighContrast: 0xD7C4FF)
+    static let onDemo = dynamic(light: 0xFFFFFF, dark: 0x000000)
+
     // MARK: glucose zones
 
     /// The colours for one glucose zone.

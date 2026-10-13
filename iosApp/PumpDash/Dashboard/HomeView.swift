@@ -87,7 +87,15 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                FreshnessLine(display: model.display, refreshing: model.refreshing, sourceName: sourceName)
+                if model.demoMode {
+                    // No check runs in Demo Mode, so there is no check time to show.
+                    Label("Sample data", systemImage: "theatermasks.fill")
+                        .textRole(.callout, color: Palette.demo)
+                        .lineLimit(1)
+                        .accessibilityLabel("Demo Mode, sample data")
+                } else {
+                    FreshnessLine(display: model.display, refreshing: model.refreshing, sourceName: sourceName)
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 SettingsButton()
@@ -106,7 +114,7 @@ struct HomeView: View {
     /// With nothing connected yet, setup leads; once anything is live, the data
     /// leads and setup for the other source waits at the end.
     private var nothingConnected: Bool {
-        !pumpConnected && !model.dexcomConfigured
+        !model.demoMode && !pumpConnected && !model.dexcomConfigured
     }
 
     // MARK: the dashboard
@@ -315,12 +323,14 @@ struct HomeView: View {
                 .padding(.vertical, Spacing.s)
             }
             .background(Palette.page)
+            .demoBanner()
             .navigationTitle("Hidden from Home")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { sheetCard = nil } }
             }
         }
+        .environmentObject(model)
         .tint(Palette.accent)
         .presentationDetents([.medium, .large])
         .presentationBackground(Palette.page)
@@ -353,7 +363,8 @@ struct HomeView: View {
             readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
             pumpDataAgeMinutes: Int(d.pumpDataAgeMinutes), lastBolusAgeText: d.lastBolusAgeText,
             glucoseSource: d.glucoseSource, cgmCheckedText: d.cgmCheckedText,
-            checkLine: check.text, problems: model.problems, showsPump: pumpConnected,
+            checkLine: model.demoMode ? "Demo Mode · not checked" : check.text,
+            problems: model.problems, showsPump: pumpConnected,
             showMmol: showMmol, rangeMmolText: d.rangeMmolText
         )
     }
@@ -381,17 +392,20 @@ struct HomeView: View {
         }
     }
 
+    /// Never in Demo Mode: there is nothing to connect while showing sample data.
     @ViewBuilder
     private var setupCards: some View {
-        if !pumpConnected {
-            TandemSetupCard()
-        }
-        if !model.dexcomConfigured {
-            SetupCard(
-                title: "Connect Dexcom Share",
-                detail: "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
-                buttonTitle: "Add Dexcom"
-            ) { model.showDexcomSignIn = true }
+        if !model.demoMode {
+            if !pumpConnected {
+                TandemSetupCard()
+            }
+            if !model.dexcomConfigured {
+                SetupCard(
+                    title: "Connect Dexcom Share",
+                    detail: "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
+                    buttonTitle: "Add Dexcom"
+                ) { model.showDexcomSignIn = true }
+            }
         }
     }
 }

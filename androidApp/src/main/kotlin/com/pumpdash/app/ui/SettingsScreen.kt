@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -58,10 +59,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = { IconButton(onClick = { vm.show(Screen.Dashboard) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            )
+            Column {
+                TopAppBar(
+                    title = { Text("Settings") },
+                    navigationIcon = { IconButton(onClick = { vm.show(Screen.Dashboard) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                )
+                if (state.demoMode) DemoBar()
+            }
         },
     ) { padding ->
         Column(
@@ -70,10 +74,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         ) {
             Text("Tandem", style = MaterialTheme.typography.titleMedium)
             if (state.tandemSignedIn) {
-                Text("Signed in as ${state.tandemEmail ?: "Tandem account"}")
-                OutlinedButton(onClick = { vm.signOutTandem() }) { Text("Sign out") }
+                Text("Signed in as ${if (state.demoMode) "(hidden in Demo Mode)" else state.tandemEmail ?: "Tandem account"}")
+                OutlinedButton(onClick = { vm.signOutTandem() }, enabled = !state.demoMode) { Text("Sign out") }
             } else {
-                Button(onClick = { vm.show(Screen.TandemSignIn) }) { Text("Sign in with Tandem") }
+                Button(onClick = { vm.show(Screen.TandemSignIn) }, enabled = !state.demoMode) { Text("Sign in with Tandem") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("US" to "United States", "EU" to "Europe").forEach { (id, label) ->
@@ -85,13 +89,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
             Text("Dexcom", style = MaterialTheme.typography.titleMedium)
             if (state.dexcomConfigured) {
-                Text("Account: ${state.dexcomUsername ?: "Dexcom Share"}")
+                Text("Account: ${if (state.demoMode) "(hidden in Demo Mode)" else state.dexcomUsername ?: "Dexcom Share"}")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.show(Screen.DexcomSignIn) }) { Text("Update password") }
-                    OutlinedButton(onClick = { vm.removeDexcom() }) { Text("Remove") }
+                    OutlinedButton(onClick = { vm.show(Screen.DexcomSignIn) }, enabled = !state.demoMode) { Text("Update password") }
+                    OutlinedButton(onClick = { vm.removeDexcom() }, enabled = !state.demoMode) { Text("Remove") }
                 }
             } else {
-                Button(onClick = { vm.show(Screen.DexcomSignIn) }) { Text("Add Dexcom Share") }
+                Button(onClick = { vm.show(Screen.DexcomSignIn) }, enabled = !state.demoMode) { Text("Add Dexcom Share") }
             }
             HorizontalDivider()
 
@@ -102,9 +106,24 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             }
             HorizontalDivider()
 
+            Text("Demo", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Demo Mode")
+                Switch(
+                    checked = state.demoMode,
+                    onCheckedChange = { vm.setDemoMode(it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = DemoColors.background, checkedThumbColor = DemoColors.content),
+                )
+            }
+            Text(
+                "Shows sample data so PumpDash can be explored or shown without a pump or CGM. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem or Dexcom, and account changes are paused. Your sign-ins and real data are kept and come back when you turn it off.",
+                style = MaterialTheme.typography.bodySmall, color = muted,
+            )
+            HorizontalDivider()
+
             Text("Polling", style = MaterialTheme.typography.titleMedium)
             val next = vm.nextPollEpochSeconds()
-            Text("Next check: " + if (next == 0L) "when the app is opened" else DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(next * 1000)))
+            Text("Next check: " + if (state.demoMode) "paused in Demo Mode" else if (next == 0L) "when the app is opened" else DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(next * 1000)))
             Text(
                 "PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.",
                 style = MaterialTheme.typography.bodySmall, color = muted,

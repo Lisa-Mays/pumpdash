@@ -254,6 +254,14 @@ data class DisplayModel(
     val chartFloorMmol: Double = 2.2,
     val chartTopMmol: Double = 16.7,
     val chartTopTickMmol: Double = 0.0,
+
+    // --- Demo Mode ---
+    /**
+     * Every value in this model is Demo Mode's sample data (DemoScenario), not
+     * a reading from Tandem or Dexcom. A screen showing a model with this set
+     * must say DEMO prominently.
+     */
+    val isDemo: Boolean = false,
 ) {
     companion object {
         const val TREND_UNKNOWN = "Unknown"

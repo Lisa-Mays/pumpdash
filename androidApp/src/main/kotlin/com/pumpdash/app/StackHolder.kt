@@ -41,4 +41,9 @@ class Prefs(context: Context) {
     var showMmol: Boolean
         get() = sp.getBoolean("units.mmol", false)
         set(v) = sp.edit().putBoolean("units.mmol", v).apply()
+
+    /** Demo Mode: sample data instead of the user's, kept across launches until turned off. */
+    var demoMode: Boolean
+        get() = sp.getBoolean("demo.mode", false)
+        set(v) = sp.edit().putBoolean("demo.mode", v).apply()
 }

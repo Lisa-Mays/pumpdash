@@ -51,7 +51,7 @@ struct GlucoseHeroView: View {
         .animation(motion, value: display.trendLevel)
         .animation(motion, value: c.zoneName)
         // A Button is already one VoiceOver element; its label is replaced, its action kept.
-        .accessibilityLabel(c.spokenLabel)
+        .accessibilityLabel(display.isDemo ? "Demo, sample data. \(c.spokenLabel)" : c.spokenLabel)
         .accessibilityValue(c.spokenSummary)
         .accessibilityHint("Shows glucose details")
     }
@@ -98,6 +98,9 @@ struct GlucoseHeroView: View {
 
     @ViewBuilder
     private func statusParts(_ c: GlucoseHeroContent) -> some View {
+        if display.isDemo {
+            DemoTag()
+        }
         if let chip = StatusChip.glucose(c.chip, zoneName: c.zoneName) {
             chip
         }

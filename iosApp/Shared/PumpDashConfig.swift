@@ -32,4 +32,14 @@ enum PumpDashConfig {
     static func setShowMmol(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: "units.mmol")
     }
+
+    /// Demo Mode: show sample data instead of the user's. Kept across launches,
+    /// so a demo stays a demo until it is turned off in Settings.
+    static var demoMode: Bool {
+        UserDefaults.standard.bool(forKey: "demo.mode")
+    }
+
+    static func setDemoMode(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "demo.mode")
+    }
 }

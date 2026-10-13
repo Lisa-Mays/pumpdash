@@ -29,19 +29,23 @@ data class UiState(
     val screen: Screen = Screen.Dashboard,
     val chartHours: Int = 3,
     val showMmol: Boolean = false,
+    /** Demo Mode: every screen shows the shared module's sample data and says DEMO. */
+    val demoMode: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack: PumpDashStack = StackHolder.get(app)
     private val prefs = Prefs(app)
 
-    private val _state = MutableStateFlow(UiState(showMmol = prefs.showMmol))
+    private val _state = MutableStateFlow(UiState(showMmol = prefs.showMmol, demoMode = prefs.demoMode))
     val state: StateFlow<UiState> = _state
 
     private var minuteJob: Job? = null
     private var refreshJob: Job? = null
 
     init {
+        // Before anything is shown or fetched, so a demo never flashes real data.
+        stack.demoMode = prefs.demoMode
         viewModelScope.launch {
             val cached = stack.loadCached()
             _state.update { it.copy(display = cached) }
@@ -118,12 +122,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(chartHours = hours) }
         viewModelScope.launch {
             val model = runCatching { stack.displayWindow(hours) }.getOrNull() ?: return@launch
-            _state.update { it.copy(display = model) }
+            // Dropped when the window or Demo Mode changed while it was fetched.
+            _state.update { if (it.chartHours == hours && model.isDemo == it.demoMode) it.copy(display = model) else it }
         }
     }
 
     private fun apply(model: DisplayModel) {
         _state.update {
+            // A refresh that finished across a Demo Mode switch is from the other mode: drop it.
+            if (model.isDemo != it.demoMode) return@update it
             // Refreshes hand back the 3-hour view; keep the window the user picked.
             it.copy(
                 display = if (it.chartHours == 3) model else stack.display(it.chartHours),
@@ -207,6 +214,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setShowMmol(on: Boolean) {
         prefs.showMmol = on
         _state.update { it.copy(showMmol = on) }
+    }
+
+    /**
+     * Turns Demo Mode on or off and redraws at once. Real accounts and data are
+     * kept as they are while it is on; turning it off fetches fresh real data.
+     */
+    fun setDemoMode(on: Boolean) {
+        if (on == _state.value.demoMode) return
+        prefs.demoMode = on
+        stack.demoMode = on
+        _state.update {
+            it.copy(
+                demoMode = on,
+                display = stack.display(it.chartHours),
+                problems = stack.problems,
+                tandemNeedsSignIn = stack.tandemNeedsSignIn,
+                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
+            )
+        }
+        // The usual open-the-app rule: polls now, unless polled seconds ago.
+        if (!on) refreshOnOpen()
     }
 
     fun setTandemRegion(region: String) {
