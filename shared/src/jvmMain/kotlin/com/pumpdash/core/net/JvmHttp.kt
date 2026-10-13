@@ -1,0 +1,10 @@
+package com.pumpdash.core.net
+
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.okhttp.OkHttp
+
+/** OkHttp with no response cache, as on Android (tests and desktop tooling). */
+internal actual fun platformHttpClient(config: HttpClientConfig<*>.() -> Unit): HttpClient = HttpClient(OkHttp) {
+    config(this)
+}

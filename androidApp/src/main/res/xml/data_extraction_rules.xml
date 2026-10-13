@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  No PumpDash data leaves the device. Exclude everything from both cloud
+  backup and device-to-device transfer so glucose/insulin history and the
+  encrypted credential files are never copied off this phone. Applies on
+  Android 12 (API 31) and above.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+    </device-transfer>
+</data-extraction-rules>

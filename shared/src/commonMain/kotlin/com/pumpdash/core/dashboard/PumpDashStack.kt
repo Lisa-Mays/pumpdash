@@ -2,13 +2,16 @@ package com.pumpdash.core.dashboard
 
 import com.pumpdash.core.auth.SecretStore
 import com.pumpdash.core.auth.platformSecretStore
+import com.pumpdash.core.dexcom.DexcomApiException
 import com.pumpdash.core.dexcom.DexcomAuthException
 import com.pumpdash.core.dexcom.DexcomShareProvider
 import com.pumpdash.core.model.DashboardSnapshot
 import com.pumpdash.core.model.DexcomCredentials
 import com.pumpdash.core.model.DexcomRegion
+import com.pumpdash.core.net.platformHttpClient
 import com.pumpdash.core.tandem.AuthRequiredException
 import com.pumpdash.core.tandem.PumpInterpretation
+import com.pumpdash.core.tandem.TandemApiException
 import com.pumpdash.core.tandem.TandemStack
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -137,6 +140,37 @@ class PumpDashStack internal constructor(
         cgmCheckedAt = null
         dexcomLoaded = true
         dexcomNeedsSignIn = false
+        // Rebuild so the removed feed's readings stop being the current value.
+        rebuild(clock())
+    }
+
+    /**
+     * Erase every trace of the current user from the device: stop polling,
+     * sign out of Tandem (tokens, session, pump identity and event cache),
+     * remove the Dexcom credentials, forget all in-memory state and glucose
+     * history, and delete the saved snapshot file. Leaves the app as if
+     * freshly installed. Backs a Settings "Delete all data" control and makes
+     * switching accounts safe: nothing from the previous user survives.
+     */
+    suspend fun clearAllData() {
+        stopBackground()
+        lock.withLock {
+            runCatching { tandem.signOut() }
+            runCatching { dexcomSecrets.clear() }
+            dexcom?.stop()
+            dexcom = null
+            dexcomCreds = null
+            dexcomLoaded = true
+            dexcomNeedsSignIn = false
+            tandemNeedsSignIn = false
+            lastPump = null
+            cgmCheckedAt = null
+            pumpCheckedAt = null
+            problems = emptyList()
+            engine.reset()
+            snapshot = null
+            runCatching { snapshots.clear() }
+        }
     }
 
     // --- refresh -------------------------------------------------------------
@@ -178,13 +212,18 @@ class PumpDashStack internal constructor(
                     cgmCheckedAt = clock()
                     dexcomNeedsSignIn = false
                 } catch (e: DexcomAuthException) {
+                    // These messages are fixed constants, safe to show as-is.
                     dexcomNeedsSignIn = true
                     issues += "Dexcom: ${e.message}"
                 } catch (e: Exception) {
-                    issues += "Dexcom: ${e.message ?: e::class.simpleName}"
+                    issues += "Dexcom: ${userMessage(e)}"
                 }
             }
-            if (tandem.isSignedIn() && (forceTandem || tandem.policy.mayPoll(now))) {
+            if (!tandem.isSignedIn()) {
+                // Signed out: drop any pump data so it cannot outlive the account.
+                lastPump = null
+                tandemNeedsSignIn = false
+            } else if (forceTandem || tandem.policy.mayPoll(now)) {
                 try {
                     val state = if (tandem.provider.cachedState() == null) tandem.provider.connect()!! else tandem.provider.poll()
                     lastPump = tandem.provider.interpretation(state)
@@ -192,11 +231,21 @@ class PumpDashStack internal constructor(
                     tandemNeedsSignIn = false
                 } catch (e: AuthRequiredException) {
                     tandemNeedsSignIn = true
-                    issues += "Tandem: ${e.message}"
+                    issues += "Tandem: sign in needed"
+                } catch (e: TandemApiException) {
+                    // A 401/403 that survived the client's one forced renewal
+                    // means the session is gone, not a transient error: prompt
+                    // for sign-in instead of polling on silently.
+                    if (e.status == 401 || e.status == 403) {
+                        tandemNeedsSignIn = true
+                        issues += "Tandem: sign in needed"
+                    } else {
+                        issues += "Tandem: ${userMessage(e)}"
+                    }
                 } catch (e: Exception) {
-                    issues += "Tandem: ${e.message ?: e::class.simpleName}"
+                    issues += "Tandem: ${userMessage(e)}"
                 }
-            } else if (tandem.isSignedIn() && lastPump == null) {
+            } else if (lastPump == null) {
                 tandem.provider.cachedState()?.let { lastPump = tandem.provider.interpretation(it) }
             }
             rebuild(now)
@@ -297,6 +346,18 @@ class PumpDashStack internal constructor(
         dexcom = DexcomShareProvider(creds, http, userAgent = userAgent, clock = clock, scope = scope)
     }
 
+    /**
+     * A short, fixed user-facing line for a failure. Never the server's
+     * response body or the request URL (which carries the pumper id): those
+     * are what the API exceptions put in [Throwable.message], and they must
+     * not reach a banner the user — or VoiceOver — reads.
+     */
+    private fun userMessage(e: Throwable): String = when (e) {
+        is TandemApiException -> if (e.status in 500..599) "service unavailable" else "error ${e.status}"
+        is DexcomApiException -> if (e.status in 500..599) "service unavailable" else "error ${e.status}"
+        else -> "no connection"
+    }
+
     private suspend fun rebuild(now: Instant) {
         val cgmState = dexcom?.state?.value
         val next = engine.build(
@@ -314,9 +375,10 @@ class PumpDashStack internal constructor(
 /**
  * The HTTP client every provider shares. Every request has a timeout, so a
  * socket left hanging after the phone sleeps cannot stall a refresh; the
- * Tandem event pull sets a longer one per request.
+ * Tandem event pull sets a longer one per request. The platform keeps no
+ * copy of any response on disk ([platformHttpClient]).
  */
-internal fun pumpDashHttpClient(): HttpClient = HttpClient {
+internal fun pumpDashHttpClient(): HttpClient = platformHttpClient {
     install(HttpTimeout) {
         requestTimeoutMillis = 30_000
         connectTimeoutMillis = 15_000

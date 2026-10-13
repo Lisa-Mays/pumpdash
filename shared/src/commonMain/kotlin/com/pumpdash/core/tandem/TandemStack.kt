@@ -56,6 +56,7 @@ class TandemStack internal constructor(
         client = client,
         policy = policy,
         zone = zone,
+        cache = platformTandemStateCache(null),
         clock = clock,
         scope = scope,
     )
@@ -91,7 +92,15 @@ class TandemStack internal constructor(
 
     suspend fun isSignedIn(): Boolean = auth.isSignedIn()
 
-    suspend fun signOut() = auth.signOut()
+    /**
+     * Sign out and erase everything held for the account: tokens, the sign-in
+     * session, and the provider's identity, cached state and event cache. A
+     * bare sign-out must leave no pump data behind for the next account.
+     */
+    suspend fun signOut() {
+        auth.signOut()
+        provider.reset()
+    }
 
     suspend fun identity(): TandemIdentity? = auth.identity()
 

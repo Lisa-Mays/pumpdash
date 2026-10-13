@@ -31,9 +31,11 @@ fun PumpCards(d: DisplayModel) {
                 }
             }
             val cells = listOf(
-                Triple("Insulin", d.insulinText, Zones.level(d.insulinLevel, normal)),
+                // A calculated "0 u" is at the floor, not an empty cartridge: don't flag it red.
+                Triple("Insulin", d.insulinText, if (d.insulinAtFloor) normal else Zones.level(d.insulinLevel, normal)),
                 Triple("Battery", d.batteryText, Zones.level(d.batteryLevel, normal)),
-                Triple("IOB", d.iobText, normal),
+                // IOB projected from a report too old to say anything is withheld.
+                Triple("IOB", if (d.iobWithheld) "---" else d.iobText, normal),
                 Triple("Basal", d.basalText, normal),
                 Triple("Control-IQ", if (d.userModeText == "---") d.controlIqText else "${d.controlIqText} · ${d.userModeText}", normal),
                 Triple("Last bolus", d.lastBolusText, normal),

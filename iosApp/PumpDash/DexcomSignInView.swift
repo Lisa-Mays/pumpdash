@@ -31,7 +31,7 @@ struct DexcomSignInView: View {
                 } header: {
                     ListHeader(text: "Dexcom Share")
                 } footer: {
-                    ListFooter(text: "Use the Dexcom account that owns the sensor, with Share turned on in the Dexcom app. PumpDash reads the same feed as Dexcom Follow, once per reading.")
+                    ListFooter(text: "Sign in with the Dexcom account that wears the sensor (not a Follow or caregiver account). In the Dexcom app, turn on Share and add at least one follower — you can add yourself. PumpDash then reads the same readings your followers see, once every five minutes.")
                 }
                 .clinicalRow()
                 if let error {

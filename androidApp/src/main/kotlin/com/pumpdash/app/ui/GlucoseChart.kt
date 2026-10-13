@@ -45,8 +45,10 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
             // (or now) plus a little room, the same for every lane.
             val startSec = d.chartStartEpochSeconds
             val span = (d.chartEndEpochSeconds - d.chartStartEpochSeconds).coerceAtLeast(1L).toFloat()
-            val minV = 40f
-            val maxV = max(300f, (d.chartPoints.maxOfOrNull { it.value.toFloat() } ?: 200f) + 20f)
+            // The vertical range comes from the shared module, the same as on iPhone:
+            // 40-300 mg/dL, widened so every reading sits inside the plot.
+            val minV = d.chartFloor.toFloat()
+            val maxV = d.chartTop.toFloat()
 
             Canvas(Modifier.fillMaxWidth().height(220.dp)) {
                 val w = size.width
@@ -64,7 +66,8 @@ fun GlucoseChart(d: DisplayModel, hours: Int, onWindowChange: (Int) -> Unit) {
                 listOf(d.lowLine to Zones.low, d.highLine to Zones.high).forEach { (line, c) ->
                     drawLine(c.copy(alpha = 0.6f), Offset(0f, y(line.toFloat())), Offset(w, y(line.toFloat())), strokeWidth = 2f, pathEffect = dash)
                 }
-                listOf(100f, 200f, 300f).forEach { g ->
+                // A raised top gets its own line at chartTopTick, as on iPhone.
+                (listOf(100f, 200f, 300f) + listOfNotNull(d.chartTopTick.toFloat().takeIf { it > 0f })).forEach { g ->
                     if (g < maxV) drawLine(gridColor, Offset(0f, y(g)), Offset(w, y(g)), strokeWidth = 1f)
                 }
 

@@ -226,9 +226,14 @@ object TandemExtractor {
                 20 -> {
                     val delivered = e.num("insulinDelivered") ?: 0.0
                     val bolusId = e.long("bolusId")
-                    lastBolus = BolusEvent(BolusType.Standard, round(delivered, 2), null, shown ?: now)
-                    lastBolusAt = at
-                    lastBolusId = bolusId
+                    // Only record a last bolus with a real time. A completed
+                    // bolus carrying neither Tandem UTC nor a pump clock would
+                    // otherwise be stamped "now" and read as a bolus just given.
+                    if (shown != null) {
+                        lastBolus = BolusEvent(BolusType.Standard, round(delivered, 2), null, shown)
+                        lastBolusAt = at
+                        lastBolusId = bolusId
+                    }
                     val fill = fillAt
                     if (fill != null && at != null && at >= fill) bolusSinceFill += delivered
                     if (delivered > 0 && at != null && shown != null) {

@@ -39,9 +39,13 @@ data class PumpLogEvent(
     /** The moment to show: Tandem's UTC time, else the pump clock read in [zone]. */
     fun shown(zone: TimeZone): Instant? = utc ?: pumpTime?.toInstant(zone)
 
-    fun num(key: String): Double? = (props[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.doubleOrNull
+    // A pump event carrying "NaN" or "Infinity" parses to a non-finite Double,
+    // which later throws in roundToInt(); drop it as if the key were absent.
+    fun num(key: String): Double? =
+        (props[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.doubleOrNull?.takeIf { it.isFinite() }
 
-    fun long(key: String): Long? = (props[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+    fun long(key: String): Long? = (props[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }
+        ?.let { it.longOrNull ?: it.doubleOrNull?.takeIf { d -> d.isFinite() }?.toLong() }
 
     /** Truthy the way the pump's flags are: true, or any non-zero number. */
     fun flag(key: String): Boolean {

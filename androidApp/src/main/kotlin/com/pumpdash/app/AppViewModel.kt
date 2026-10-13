@@ -52,8 +52,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         minuteJob = viewModelScope.launch {
             while (isActive) {
                 delay(60_000)
-                _state.update { it.copy(display = stack.display()) }
+                // Keep the window the user picked; stack.display() would snap back to 3 h.
+                _state.update { it.copy(display = stack.display(it.chartHours)) }
             }
+        }
+    }
+
+    /** App came to the foreground: resume background polling (idempotent). */
+    fun resumeBackground() {
+        stack.startBackground { model -> viewModelScope.launch { apply(model) } }
+    }
+
+    /** App went to the background: stop polling so nothing runs while it is away. */
+    fun pauseBackground() {
+        stack.stopBackground()
+    }
+
+    override fun onCleared() {
+        stack.stopBackground()
+    }
+
+    /** Erase all accounts and on-device data, then return the UI to empty. */
+    fun deleteAllData() {
+        viewModelScope.launch {
+            stack.clearAllData()
+            refreshAccounts()
+            _state.update { it.copy(display = stack.display(it.chartHours), problems = emptyList()) }
         }
     }
 
@@ -100,8 +124,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun apply(model: DisplayModel) {
         _state.update {
+            // Refreshes hand back the 3-hour view; keep the window the user picked.
             it.copy(
-                display = model,
+                display = if (it.chartHours == 3) model else stack.display(it.chartHours),
                 problems = stack.problems,
                 tandemNeedsSignIn = stack.tandemNeedsSignIn,
                 dexcomNeedsSignIn = stack.dexcomNeedsSignIn,

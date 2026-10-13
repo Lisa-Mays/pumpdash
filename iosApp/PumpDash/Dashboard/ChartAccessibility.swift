@@ -18,11 +18,21 @@ enum ChartAccessibility {
         }
     }
 
+    /// The unit in words.
+    static func unitWords(_ mmol: Bool) -> String {
+        mmol ? "millimoles per liter" : "milligrams per deciliter"
+    }
+
+    /// A reading in the chosen unit: whole mg/dL, or one decimal mmol/L.
+    static func number(_ value: Double, mmol: Bool) -> String {
+        mmol ? String(format: "%.1f", value) : "\(Int(value.rounded()))"
+    }
+
     /// One reading: "131 milligrams per deciliter, in range".
-    static func pointValue(_ value: Double, zoneName: String) -> String {
+    static func pointValue(_ value: Double, zoneName: String, mmol: Bool = false) -> String {
         let word = zoneWord(zoneName)
-        let number = "\(Int(value.rounded())) milligrams per deciliter"
-        return word.isEmpty ? number : "\(number), \(word)"
+        let num = "\(number(value, mmol: mmol)) \(unitWords(mmol))"
+        return word.isEmpty ? num : "\(num), \(word)"
     }
 
     /// "Glucose chart, last 3 hours".
@@ -33,17 +43,18 @@ enum ChartAccessibility {
     /// "36 readings, lowest 98, highest 142 milligrams per deciliter. Newest 131 at 9:40 PM, in range."
     /// [values] and [zones] are the plotted points, oldest first; [newestTime] is the newest
     /// point's clock time, so an old reading is never read out as if it were current.
-    static func summary(values: [Double], zones: [String], newestTime: String) -> String {
+    static func summary(values: [Double], zones: [String], newestTime: String, mmol: Bool = false) -> String {
         guard let newest = values.last, let lowest = values.min(), let highest = values.max() else {
             return "No readings in this window"
         }
+        let unit = unitWords(mmol)
         let count = values.count == 1 ? "1 reading" : "\(values.count) readings"
         let range = lowest == highest
-            ? "\(Int(lowest.rounded())) milligrams per deciliter"
-            : "lowest \(Int(lowest.rounded())), highest \(Int(highest.rounded())) milligrams per deciliter"
+            ? "\(number(lowest, mmol: mmol)) \(unit)"
+            : "lowest \(number(lowest, mmol: mmol)), highest \(number(highest, mmol: mmol)) \(unit)"
         let word = zoneWord(zones.last ?? "")
         let at = newestTime.isEmpty ? "" : " at \(newestTime)"
-        let latest = word.isEmpty ? "Newest \(Int(newest.rounded()))\(at)" : "Newest \(Int(newest.rounded()))\(at), \(word)"
+        let latest = word.isEmpty ? "Newest \(number(newest, mmol: mmol))\(at)" : "Newest \(number(newest, mmol: mmol))\(at), \(word)"
         return "\(count), \(range). \(latest)."
     }
 

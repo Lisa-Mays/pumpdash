@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -20,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,7 +41,20 @@ import java.util.Date
 @Composable
 fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var region by remember { mutableStateOf(vm.tandemRegion()) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete all data?") },
+            text = { Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = { showDeleteConfirm = false; vm.deleteAllData() }) { Text("Delete everything") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -94,6 +109,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 "PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
+            HorizontalDivider()
+
+            Text("Data & privacy", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Your sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both and erases everything stored here.",
+                style = MaterialTheme.typography.bodySmall, color = muted,
+            )
+            OutlinedButton(onClick = { showDeleteConfirm = true }) { Text("Delete all data") }
             HorizontalDivider()
 
             Text("About", style = MaterialTheme.typography.titleMedium)

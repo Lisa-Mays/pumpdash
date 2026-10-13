@@ -39,7 +39,19 @@ import kotlin.time.Instant
 interface StateCache {
     suspend fun load(): JsonObject?
     suspend fun save(state: JsonObject)
+
+    /** Erase the saved state. Called on sign-out / delete-all. */
+    suspend fun clear()
 }
+
+/**
+ * The platform's on-device cache for the raw Tandem state, so a cold start
+ * resumes with a small incremental pull instead of refetching the whole
+ * 12-day window every launch. A protected file in the app's private area on
+ * iOS and Android; null on the JVM (desktop tooling and tests need no cache).
+ * [group] is an optional iOS App Group container; null keeps it private.
+ */
+expect fun platformTandemStateCache(group: String?): StateCache?
 
 /**
  * [PumpProvider] backed by Tandem Source's bff API.
@@ -193,6 +205,29 @@ class TandemSourceProvider(
     }
 
     override fun close() {}
+
+    /**
+     * Drop every trace of the signed-in account: identity, device, cached
+     * state, the raw event cache and the persisted cache, and reset the
+     * policy. The next [connect] starts clean, so a second user's poll can
+     * never reuse the first user's pumperId or inherit their events.
+     */
+    suspend fun reset() = lock.withLock {
+        state = null
+        pumperId = null
+        deviceId = null
+        device = null
+        polledOnce = false
+        rawCache = LinkedHashMap()
+        cacheFloor = null
+        cacheDevice = null
+        cacheMaxSeq = -1
+        lastFullFetch = null
+        lastSeenMax = null
+        lastMaxEvent = null
+        policy.reset()
+        cache?.clear()
+    }
 
     /** Foreground hook: closes an open circuit so the next poll may run. */
     fun resume() = policy.resume()

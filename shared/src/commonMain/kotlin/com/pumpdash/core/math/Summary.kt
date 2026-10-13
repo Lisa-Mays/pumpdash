@@ -54,6 +54,8 @@ object Summary {
         now: Instant,
         /** [iob] was projected forward from the pump's last report: say so beside it. */
         iobEstimated: Boolean = false,
+        /** Render the glucose change and steady level in mmol/L instead of mg/dL. */
+        mmol: Boolean = false,
     ): String? {
         if (current == null) return null
 
@@ -70,9 +72,19 @@ object Summary {
         if (recent.size < MIN_READINGS) return null
 
         if (trend.level != TrendLevel.Steady) {
-            return movingSentence(recent, current, iob, trend, iobEstimated)
+            return movingSentence(recent, current, iob, trend, iobEstimated, mmol)
         }
-        return steadySentence(recent, current)
+        return steadySentence(recent, current, mmol)
+    }
+
+    /** mg/dL → mmol/L, rounded to 0.1. */
+    private fun toMmol(mgdl: Int): Double = ((mgdl * 0.0555) * 10).roundToInt() / 10.0
+
+    /** A signed glucose change in the chosen unit, e.g. "+12 mg/dL" or "+0.7 mmol/L". */
+    private fun changeText(change: Int, mmol: Boolean): String {
+        if (!mmol) return "${if (change > 0) "+" else ""}$change mg/dL"
+        val v = toMmol(change)
+        return "${if (v > 0) "+" else ""}$v mmol/L"
     }
 
     private fun movingSentence(
@@ -81,6 +93,7 @@ object Summary {
         iob: Double?,
         trend: ComputedTrend,
         iobEstimated: Boolean,
+        mmol: Boolean,
     ): String {
         val dir = if (trend.level.magnitude > 0) 1 else -1
         // Measure the move from where it started, not from a fixed 30 minutes
@@ -92,7 +105,7 @@ object Summary {
         val change = current.value - turnValue
 
         val deltaText = if (span >= MIN_RUN && abs(change) >= MIN_RUN_DELTA && change.sign == dir) {
-            " over the last ${friendlyDuration(span.inWholeMilliseconds)} • ${if (change > 0) "+" else ""}$change mg/dL"
+            " over the last ${friendlyDuration(span.inWholeMilliseconds)} • ${changeText(change, mmol)}"
         } else {
             ""
         }
@@ -127,7 +140,7 @@ object Summary {
     }
 
     /** Longest recent stretch where readings stay inside a narrow band. */
-    private fun steadySentence(recent: List<GlucoseReading>, current: GlucoseReading): String? {
+    private fun steadySentence(recent: List<GlucoseReading>, current: GlucoseReading, mmol: Boolean = false): String? {
         val at = current.timestamp
         var lo = current.value
         var hi = current.value
@@ -154,7 +167,8 @@ object Summary {
         if (!justMoved && count >= MIN_READINGS && runFor >= MIN_STEADY_RUN) {
             // Friendly rounding to the nearest 5 mg/dL.
             val around = ((sum.toDouble() / count) / 5).roundToInt() * 5
-            return "Steady around $around for the last ${friendlyDuration(runFor.inWholeMilliseconds)}"
+            val level = if (mmol) toMmol(around).toString() else around.toString()
+            return "Steady around $level for the last ${friendlyDuration(runFor.inWholeMilliseconds)}"
         }
 
         // Wobbling without a clear story: say nothing rather than guess.

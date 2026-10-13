@@ -27,7 +27,7 @@ actual fun secureRandomBytes(count: Int): ByteArray = ByteArray(count).also { rn
  */
 class KeystoreSecretStore(private val service: String) : SecretStore {
     private val mutex = Mutex()
-    private val file: File get() = File(File(PumpDashAndroid.context.filesDir, "secrets"), "$service.bin")
+    private val file: File get() = File(File(PumpDashAndroid.context.noBackupFilesDir, "secrets"), "$service.bin")
 
     override suspend fun load(): String? = mutex.withLock {
         withContext(Dispatchers.IO) {

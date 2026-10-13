@@ -11,6 +11,16 @@ import PumpDashCore
 /// `Step`) prepared up front, and each layer is its own builder. One large
 /// Chart expression over Kotlin types is more than the Swift type checker
 /// will solve in reasonable time.
+///
+/// Rendering cost is kept off the hot paths:
+///  - everything derived from the DisplayModel is worked out once per display,
+///    window, unit and layout width (`ChartMemo`), so a re-render for any other
+///    reason (a card opening above it on Home, a sheet closing) re-maps nothing;
+///  - the glucose and basal lanes are Equatable views, which SwiftUI skips when
+///    their data has not changed;
+///  - press-and-hold inspection lives in its own layer that owns the selection,
+///    so a finger moving along the plot redraws only the rule, the dot and the
+///    readout, never the series under them.
 struct GlucoseChartView: View {
     let display: DisplayModel
     let hours: Int
@@ -18,22 +28,28 @@ struct GlucoseChartView: View {
     var chartHeight: CGFloat = 220
     /// "Glucose" over the panel. Off on Home, where the reading sits right above it.
     var showsTitle = true
+    /// Draw and label the whole chart in mmol/L instead of mg/dL. The reading
+    /// above the chart and this must agree, or a number reads as the wrong unit.
+    var showMmol = false
     let onWindowChange: (Int) -> Void
     /// Opens the Events card from the event lane (Home only).
     var onOpenEvents: (() -> Void)? = nil
 
-    private struct Plotted: Identifiable {
+    // MARK: prepared values
+
+    fileprivate struct Plotted: Identifiable, Equatable {
         let id: Int
         /// The reading's own time, so inspection stays on it when the window moves.
         let epochSeconds: Int64
         let date: Date
+        /// In the chosen unit.
         let value: Double
         let segment: Int
         let color: Color
         let zoneName: String
     }
 
-    private struct Marker: Identifiable {
+    fileprivate struct Marker: Identifiable, Equatable {
         let id: Int
         let date: Date
         let type: String
@@ -43,92 +59,93 @@ struct GlucoseChartView: View {
         let showsLabel: Bool
     }
 
-    private struct Step: Identifiable {
+    fileprivate struct Step: Identifiable, Equatable {
         let id: Int
         let date: Date
         let rate: Double
     }
 
-    private static func date(_ epochSeconds: Int64) -> Date {
+    /// Everything the glucose lane draws. Equatable, so an unchanged lane is skipped.
+    fileprivate struct SeriesData: Equatable {
+        let plotted: [Plotted]
+        /// Set by the shared module: window start to the newest reading (or now)
+        /// plus a little room, the same for every lane.
+        let domain: ClosedRange<Date>
+        /// The plot floor and top, in the chosen unit.
+        let yFloor: Double
+        let yTop: Double
+        let lowLine: Double
+        let highLine: Double
+        let yAxisValues: [Double]
+        /// The labelled lines: all of them, less the urgent-low label when the
+        /// lane is too short to keep it clear of the low label (its line stays).
+        let yLabelValues: Set<Double>
+        /// Hours between time labels.
+        let labelStrideHours: Int
+        let unitLabel: String
+        let showMmol: Bool
+    }
+
+    /// Everything the panel draws, worked out once per display.
+    fileprivate struct Derived {
+        let series: SeriesData
+        let markers: [Marker]
+        let markerRows: Int
+        let steps: [Step]
+        /// "Glucose chart, last 3 hours: 36 readings, … Newest 131 at 9:40 PM, in range."
+        let spokenOverview: String
+    }
+
+    /// The last Derived and what it was made from. A reference type held in
+    /// @State, so filling it while the body is evaluated triggers no re-render.
+    /// It keeps the DisplayModel it was built from: holding that object means a
+    /// new one can never reuse its address, so the identity check stays sound.
+    fileprivate final class ChartMemo {
+        struct Key: Equatable {
+            let showMmol: Bool
+            let hours: Int
+            let plotWidth: CGFloat
+            let chartHeight: CGFloat
+            let labelCharWidth: CGFloat
+            let markerGlyphWidth: CGFloat
+        }
+
+        private var source: DisplayModel?
+        private var key: Key?
+        private var value: Derived?
+
+        func derived(for display: DisplayModel, key newKey: Key, make: () -> Derived) -> Derived {
+            if let value, source === display, key == newKey { return value }
+            let fresh = make()
+            source = display
+            key = newKey
+            value = fresh
+            return fresh
+        }
+    }
+
+    fileprivate static func date(_ epochSeconds: Int64) -> Date {
         Date(timeIntervalSince1970: TimeInterval(epochSeconds))
     }
 
-    private var plotted: [Plotted] {
-        var out: [Plotted] = []
-        for (i, p) in display.chartPoints.enumerated() {
-            out.append(Plotted(
-                id: i,
-                epochSeconds: p.epochSeconds,
-                date: Self.date(p.epochSeconds),
-                value: p.value,
-                segment: Int(p.segment),
-                color: Theme.zoneFill(p.zoneName),
-                zoneName: p.zoneName
-            ))
-        }
-        return out
+    /// One axis-label number in the chosen unit.
+    fileprivate static func axisNumber(_ v: Double, mmol: Bool) -> String {
+        mmol ? String(format: "%.1f", v) : "\(Int(v))"
     }
 
-    /// Markers at their own times, placed in rows so none covers another
-    /// (the shared module's fan offsets only separate markers within one slot).
-    private var markers: [Marker] {
-        let source = display.chartMarkers
-        guard !source.isEmpty else { return [] }
-        let start = Double(display.chartStartEpochSeconds)
-        let span = max(60, Double(display.chartEndEpochSeconds) - start)
-        let width = Double(plotWidth)
-        let xs = source.map { (Double($0.epochSeconds) - start) / span * width }
-        let labelWidths = source.map { showMarkerLabels ? Double($0.label.count) * Double(labelCharWidth) : 0 }
-        let placed = EventLaneLayout.place(
-            x: xs, labelWidths: labelWidths, plotWidth: width,
-            glyphWidth: Double(markerGlyphWidth), gap: 2, maxRows: Self.markerRows
-        )
-        return source.enumerated().map { i, m in
-            Marker(id: i, date: Self.date(m.epochSeconds), type: m.type, label: m.label,
-                   row: placed[i].row, showsLabel: placed[i].showsLabel)
+    /// Hours between time labels: at most four labels in any window, short
+    /// enough ("10 AM") that they never run into each other.
+    private static func strideHours(for hours: Int) -> Int {
+        switch hours {
+        case ...3: return 1
+        case ...6: return 2
+        case ...12: return 3
+        default: return 6
         }
     }
 
     /// The event lane grows to at most this many rows of markers.
-    private static let markerRows = 4
-
-    private var steps: [Step] {
-        var out: [Step] = []
-        for (i, b) in display.basalPoints.enumerated() {
-            out.append(Step(id: i, date: Self.date(b.epochSeconds), rate: b.value))
-        }
-        return out
-    }
-
-    /// Set by the shared module: window start to the newest reading (or now)
-    /// plus a little room, the same for every lane.
-    private var domain: ClosedRange<Date> {
-        let start = Self.date(display.chartStartEpochSeconds)
-        let end = Self.date(display.chartEndEpochSeconds)
-        let floor = start.addingTimeInterval(60)
-        return start...(end > floor ? end : floor)
-    }
-
-    private var yTop: Double {
-        var highest = 200.0
-        for p in display.chartPoints where p.value > highest { highest = p.value }
-        return max(300.0, highest + 20.0)
-    }
-
-    private var lowLine: Double { Double(display.lowLine) }
-    private var highLine: Double { Double(display.highLine) }
-
-    private var yAxisValues: [Double] {
-        [Double(display.urgentLowLine), lowLine, highLine, Double(display.urgentHighLine), 300.0]
-    }
-
-    /// The labelled lines: all of them, less the urgent-low label when the
-    /// lane is too short to keep it clear of the low label (its line stays).
-    private var yLabelValues: Set<Double> {
-        let urgentLow = Double(display.urgentLowLine)
-        let gap = (lowLine - urgentLow) / (yTop - 40.0) * Double(chartHeight)
-        return Set(gap < 16 ? yAxisValues.filter { $0 != urgentLow } : yAxisValues)
-    }
+    private static let maxMarkerRows = 4
 
     /// Every lane reserves the same width for its y-axis labels, so a time on
     /// one lane sits exactly above the same time on the others.
@@ -143,49 +160,164 @@ struct GlucoseChartView: View {
     /// The plot's width, measured from the glucose lane (the card width less the y-axis labels).
     @State private var plotWidth: CGFloat = 300
 
-    /// Marker labels are readable at 3 and 6 hours; wider windows show symbols only.
-    private var showMarkerLabels: Bool { hours <= 6 }
+    @State private var memo = ChartMemo()
 
     private static let windows: [SegmentOption<Int>] = [3, 6, 12, 24].map {
         SegmentOption(value: $0, label: "\($0)h", spoken: "\($0) hours")
     }
 
-    /// "Glucose chart, last 3 hours: 36 readings, … Newest 131 at 9:40 PM, in range."
-    private var spokenOverview: String {
-        let newest = display.chartPoints.last.map {
-            Self.date($0.epochSeconds).formatted(date: .omitted, time: .shortened)
-        } ?? ""
-        let summary = ChartAccessibility.summary(
-            values: display.chartPoints.map(\.value),
-            zones: display.chartPoints.map(\.zoneName),
-            newestTime: newest
+    /// Worked out once per display, window, unit and layout; every later read
+    /// for the same inputs returns the stored values.
+    private var derived: Derived {
+        memo.derived(
+            for: display,
+            key: ChartMemo.Key(
+                showMmol: showMmol, hours: hours, plotWidth: plotWidth, chartHeight: chartHeight,
+                labelCharWidth: labelCharWidth, markerGlyphWidth: markerGlyphWidth
+            ),
+            make: { makeDerived() }
         )
-        return "\(ChartAccessibility.label(hours: hours)): \(summary)"
     }
+
+    private func makeDerived() -> Derived {
+        let mmol = showMmol
+
+        var plotted: [Plotted] = []
+        plotted.reserveCapacity(display.chartPoints.count)
+        for (i, p) in display.chartPoints.enumerated() {
+            plotted.append(Plotted(
+                id: i,
+                epochSeconds: p.epochSeconds,
+                date: Self.date(p.epochSeconds),
+                value: mmol ? p.valueMmol : p.value,
+                segment: Int(p.segment),
+                color: Theme.zoneFill(p.zoneName),
+                zoneName: p.zoneName
+            ))
+        }
+
+        let start = Self.date(display.chartStartEpochSeconds)
+        let end = Self.date(display.chartEndEpochSeconds)
+        let earliestEnd = start.addingTimeInterval(60)
+        let domain = start...(end > earliestEnd ? end : earliestEnd)
+
+        // The vertical range comes from the shared module, the same as on Android:
+        // 40–300 mg/dL, widened so every reading sits inside the plot (never on or
+        // past its edge), with a label on a raised top.
+        let yFloor = mmol ? display.chartFloorMmol : display.chartFloor
+        let yTop = mmol ? display.chartTopMmol : display.chartTop
+        let topTick = mmol ? display.chartTopTickMmol : display.chartTopTick
+        // The usual top, labelled on every chart.
+        let usualTop = mmol ? 16.7 : 300.0
+
+        let lowLine = mmol ? display.lowLineMmol : Double(display.lowLine)
+        let highLine = mmol ? display.highLineMmol : Double(display.highLine)
+        let urgentLowLine = mmol ? display.urgentLowLineMmol : Double(display.urgentLowLine)
+        let urgentHighLine = mmol ? display.urgentHighLineMmol : Double(display.urgentHighLine)
+        var yAxisValues = [urgentLowLine, lowLine, highLine, urgentHighLine, usualTop]
+        let pointsPerUnit = Double(chartHeight) / (yTop - yFloor)
+        let gap = (lowLine - urgentLowLine) * pointsPerUnit
+        var yLabelValues = Set(gap < 16 ? yAxisValues.filter { $0 != urgentLowLine } : yAxisValues)
+        if topTick > usualTop {
+            yAxisValues.append(topTick)
+            // Its line always; its label only where it stays clear of the usual top's.
+            if (topTick - usualTop) * pointsPerUnit >= 16 { yLabelValues.insert(topTick) }
+        }
+
+        // Markers at their own times, placed in rows so none covers another
+        // (the shared module's fan offsets only separate markers within one slot).
+        // Marker labels are readable at 3 and 6 hours; wider windows show symbols only.
+        var markers: [Marker] = []
+        let source = display.chartMarkers
+        if !source.isEmpty {
+            let startSeconds = Double(display.chartStartEpochSeconds)
+            let span = max(60, Double(display.chartEndEpochSeconds) - startSeconds)
+            let width = Double(plotWidth)
+            let showLabels = hours <= 6
+            let xs = source.map { (Double($0.epochSeconds) - startSeconds) / span * width }
+            let labelWidths = source.map { showLabels ? Double($0.label.count) * Double(labelCharWidth) : 0 }
+            let placed = EventLaneLayout.place(
+                x: xs, labelWidths: labelWidths, plotWidth: width,
+                glyphWidth: Double(markerGlyphWidth), gap: 2, maxRows: Self.maxMarkerRows
+            )
+            markers = source.enumerated().map { i, m in
+                Marker(id: i, date: Self.date(m.epochSeconds), type: m.type, label: m.label,
+                       row: placed[i].row, showsLabel: placed[i].showsLabel)
+            }
+        }
+        let markerRows = max(1, (markers.map(\.row).max() ?? 0) + 1)
+
+        var steps: [Step] = []
+        steps.reserveCapacity(display.basalPoints.count)
+        for (i, b) in display.basalPoints.enumerated() {
+            steps.append(Step(id: i, date: Self.date(b.epochSeconds), rate: b.value))
+        }
+
+        let newest = plotted.last.map { $0.date.formatted(date: .omitted, time: .shortened) } ?? ""
+        let summary = ChartAccessibility.summary(
+            values: plotted.map(\.value),
+            zones: plotted.map(\.zoneName),
+            newestTime: newest,
+            mmol: mmol
+        )
+
+        return Derived(
+            series: SeriesData(
+                plotted: plotted,
+                domain: domain,
+                yFloor: yFloor,
+                yTop: yTop,
+                lowLine: lowLine,
+                highLine: highLine,
+                yAxisValues: yAxisValues,
+                yLabelValues: yLabelValues,
+                labelStrideHours: Self.strideHours(for: hours),
+                unitLabel: mmol ? "mmol/L" : "mg/dL",
+                showMmol: mmol
+            ),
+            markers: markers,
+            markerRows: markerRows,
+            steps: steps,
+            spokenOverview: "\(ChartAccessibility.label(hours: hours)): \(summary)"
+        )
+    }
+
+    // MARK: layout
 
     /// One bordered panel, as on the desktop board: the window pills (and the
     /// title, off Home) on top, the glucose lane, the event and basal lanes,
     /// then the colour key and what the axes measure.
     var body: some View {
+        let d = derived
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            header
-            glucoseChart
+            header(d)
+            SeriesChart(data: d.series, chartHeight: chartHeight, axisLabelWidth: axisLabelWidth)
+                .equatable()
+                // The plot width the event lane lays its markers out against.
+                .background {
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { plotWidth = max(1, g.size.width - axisLabelWidth - 6) }
+                            .onChange(of: g.size.width) { _, w in plotWidth = max(1, w - axisLabelWidth - 6) }
+                    }
+                }
             // Events have their own lane, so a marker never covers a reading near the floor.
-            if !markers.isEmpty {
-                eventSection
+            if !d.markers.isEmpty {
+                eventSection(d)
             }
             // Basal arrives bounded: from the window start to the pump's last
             // report. Past that the delivered rate is unknown, so nothing is drawn.
-            if display.basalPoints.count >= 2 {
+            if d.steps.count >= 2 {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     laneTitle("Basal")
-                    basalChart
+                    BasalLane(steps: d.steps, domain: d.series.domain, axisLabelWidth: axisLabelWidth)
+                        .equatable()
                 }
             }
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 legend
-                // The axis is always mg/dL, whatever unit the hero shows, so it is said.
-                Text(footerText)
+                // The axis follows the unit the reading shows; the footer names it.
+                Text(footerText(d))
                     .textRole(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -200,28 +332,28 @@ struct GlucoseChartView: View {
     }
 
     /// The title and window pills side by side where they fit, stacked where not.
-    private var header: some View {
+    private func header(_ d: Derived) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: Spacing.xs) {
                 if showsTitle {
-                    title
+                    title(d)
                     Spacer(minLength: Spacing.xs)
                 }
                 windowPicker
                 if !showsTitle { Spacer(minLength: 0) }
             }
             VStack(alignment: .leading, spacing: 0) {
-                if showsTitle { title.padding(.top, Spacing.xs) }
+                if showsTitle { title(d).padding(.top, Spacing.xs) }
                 windowPicker
             }
         }
     }
 
-    private var title: some View {
+    private func title(_ d: Derived) -> some View {
         Text("Glucose")
             .textRole(.label)
             .accessibilityAddTraits(.isHeader)
-            .accessibilityValue(spokenOverview)
+            .accessibilityValue(d.spokenOverview)
     }
 
     private var windowPicker: some View {
@@ -242,7 +374,7 @@ struct GlucoseChartView: View {
     /// The event lane under its name. On Home a tap anywhere on it opens the
     /// Events card (a plain tap, so a swipe here still scrolls the page).
     @ViewBuilder
-    private var eventSection: some View {
+    private func eventSection(_ d: Derived) -> some View {
         let lane = VStack(alignment: .leading, spacing: Spacing.tight) {
             HStack(spacing: Spacing.xxs) {
                 laneTitle("Events")
@@ -253,7 +385,7 @@ struct GlucoseChartView: View {
                         .accessibilityHidden(true)
                 }
             }
-            eventLane
+            eventLane(d)
         }
         if let onOpenEvents {
             lane
@@ -265,17 +397,6 @@ struct GlucoseChartView: View {
                 .accessibilityAddTraits(.isButton)
         } else {
             lane
-        }
-    }
-
-    /// Hours between time labels: at most four labels in any window, short
-    /// enough ("10 AM") that they never run into each other.
-    private var labelStrideHours: Int {
-        switch hours {
-        case ...3: return 1
-        case ...6: return 2
-        case ...12: return 3
-        default: return 6
         }
     }
 
@@ -300,186 +421,21 @@ struct GlucoseChartView: View {
         .accessibilityHidden(true)
     }
 
-    /// "Glucose, mg/dL", then the basal lane and where it stops (the pump's last report).
-    private var footerText: String {
-        guard display.basalPoints.count >= 2 else { return "Glucose, mg/dL" }
+    /// "Glucose, mmol/L", then the basal lane and where it stops (the pump's last report).
+    private func footerText(_ d: Derived) -> String {
+        let unit = d.series.unitLabel
+        guard d.steps.count >= 2 else { return "Glucose, \(unit)" }
         let basal = display.pumpDataClockText.isEmpty
             ? "Basal, u/h"
             : "Basal, u/h · pump data to \(display.pumpDataClockText)"
-        return "Glucose, mg/dL · \(basal)"
-    }
-
-    private var glucoseChart: some View {
-        // Worked out once per draw, not once per axis label.
-        let labelled = yLabelValues
-        return Chart {
-            rangeBand
-            glucoseLine
-            selectionMarks
-        }
-        .chartXScale(domain: domain)
-        .chartYScale(domain: 40.0...yTop)
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: yAxisValues) { value in
-                AxisGridLine()
-                    .foregroundStyle(Palette.gridLine)
-                AxisValueLabel {
-                    if let v = value.as(Double.self), labelled.contains(v) {
-                        Text(verbatim: "\(Int(v))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Palette.textSecondary)
-                            .frame(width: axisLabelWidth, alignment: .trailing)
-                    }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .stride(by: .hour, count: labelStrideHours)) { _ in
-                AxisGridLine()
-                    .foregroundStyle(Palette.gridLine)
-                AxisValueLabel(format: .dateTime.hour())
-                    .font(.caption2)
-                    .foregroundStyle(Palette.textSecondary)
-            }
-        }
-        .frame(height: chartHeight)
-        // Inspect: press and hold, then drag. A swipe that starts moving on the
-        // chart scrolls the page (a UIKit long press, which the page's scroll
-        // view wins against until the hold registers).
-        .chartOverlay { proxy in
-            GeometryReader { geo in
-                HoldToInspect(
-                    onMove: { location in select(at: location, proxy: proxy, geometry: geo) },
-                    onEnd: { selectedPointID = nil }
-                )
-                .accessibilityHidden(true)
-            }
-        }
-        .sensoryFeedback(.selection, trigger: selectedPointID) { _, new in new != nil }
-        // The plot width the event lane lays its markers out against.
-        .background {
-            GeometryReader { g in
-                Color.clear
-                    .onAppear { plotWidth = max(1, g.size.width - axisLabelWidth - 6) }
-                    .onChange(of: g.size.width) { _, w in plotWidth = max(1, w - axisLabelWidth - 6) }
-            }
-        }
-        // VoiceOver: the overview is on the heading above; here each reading is read
-        // with its time, value and zone in words, and the system audio graph stays intact.
-    }
-
-    // MARK: inspection
-
-    /// The reading under the finger while inspecting, or nil.
-    @State private var selectedPointID: Int64?
-
-    private var selectedPoint: Plotted? {
-        guard let id = selectedPointID else { return nil }
-        return plotted.first { $0.epochSeconds == id }
-    }
-
-    /// Snaps to the nearest actual reading within five minutes of the finger,
-    /// never an in-between value; further than that from any reading, nothing is shown.
-    private func select(at location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy) {
-        guard let plot = proxy.plotFrame else { return }
-        let x = location.x - geometry[plot].origin.x
-        guard let date: Date = proxy.value(atX: x) else { return }
-        let nearest = plotted.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
-        if let nearest, abs(nearest.date.timeIntervalSince(date)) <= 5 * 60 {
-            if selectedPointID != nearest.epochSeconds { selectedPointID = nearest.epochSeconds }
-        } else if selectedPointID != nil {
-            selectedPointID = nil
-        }
-    }
-
-    @ChartContentBuilder
-    private var selectionMarks: some ChartContent {
-        if let p = selectedPoint {
-            RuleMark(x: .value("Selected", p.date))
-                .foregroundStyle(Palette.textSecondary)
-                .lineStyle(StrokeStyle(lineWidth: 1))
-                .annotation(position: .top, spacing: 0,
-                            overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                    readout(p)
-                }
-                .accessibilityHidden(true)
-            PointMark(x: .value("Time", p.date), y: .value("mg/dL", p.value))
-                .symbolSize(80)
-                .foregroundStyle(p.color)
-                .accessibilityHidden(true)
-        }
-    }
-
-    /// "131 mg/dL", then "9:40 PM · In range": the reading's own value, time and zone.
-    private func readout(_ p: Plotted) -> some View {
-        let word = ChartAccessibility.zoneWord(p.zoneName)
-        let when = p.date.formatted(date: .omitted, time: .shortened)
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: "\(Int(p.value.rounded())) mg/dL")
-                .textRole(.metricInline)
-                .fontWeight(.semibold)
-            Text(word.isEmpty ? when : "\(when) · \(word.prefix(1).uppercased() + word.dropFirst())")
-                .textRole(.caption)
-        }
-        .padding(.horizontal, Spacing.xs)
-        .padding(.vertical, Spacing.xxs)
-        .background(Palette.elevated, in: RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous))
-        .fixedSize()
-    }
-
-    @ChartContentBuilder
-    private var rangeBand: some ChartContent {
-        RectangleMark(
-            xStart: .value("Start", domain.lowerBound),
-            xEnd: .value("End", domain.upperBound),
-            yStart: .value("Low", lowLine),
-            yEnd: .value("High", highLine)
-        )
-        .foregroundStyle(Theme.zoneFill("InRange").opacity(0.10))
-        .accessibilityHidden(true)
-
-        RuleMark(y: .value("Low", lowLine))
-            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            .foregroundStyle(Theme.zoneFill("Low").opacity(0.6))
-            .accessibilityHidden(true)
-
-        RuleMark(y: .value("High", highLine))
-            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            .foregroundStyle(Theme.zoneFill("High").opacity(0.6))
-            .accessibilityHidden(true)
-    }
-
-    /// One series per segment: the line breaks across any gap over 15 minutes
-    /// instead of drawing data that does not exist.
-    @ChartContentBuilder
-    private var glucoseLine: some ChartContent {
-        ForEach(plotted) { p in
-            LineMark(
-                x: .value("Time", p.date),
-                y: .value("mg/dL", p.value),
-                series: .value("Segment", p.segment)
-            )
-            .interpolationMethod(.monotone)
-            .foregroundStyle(Palette.glucoseLine)
-            // Each reading is read once, from its point.
-            .accessibilityHidden(true)
-
-            PointMark(
-                x: .value("Time", p.date),
-                y: .value("mg/dL", p.value)
-            )
-            .symbolSize(18)
-            .foregroundStyle(p.color)
-            .accessibilityLabel(p.date.formatted(date: .omitted, time: .shortened))
-            .accessibilityValue(ChartAccessibility.pointValue(p.value, zoneName: p.zoneName))
-        }
+        return "Glucose, \(unit) · \(basal)"
     }
 
     /// Event markers in their own lane: monochrome symbols, one per event
     /// type (the same as History), fanned out where they share a slot.
-    private var eventLane: some View {
-        let placed = markers
-        let rows = max(1, (placed.map(\.row).max() ?? 0) + 1)
+    private func eventLane(_ d: Derived) -> some View {
+        let placed = d.markers
+        let rows = d.markerRows
         return Chart {
             ForEach(placed) { m in
                 PointMark(
@@ -501,7 +457,7 @@ struct GlucoseChartView: View {
                 }
             }
         }
-        .chartXScale(domain: domain)
+        .chartXScale(domain: d.series.domain)
         .chartYScale(domain: (-Double(rows) + 0.5)...0.5)
         .chartXAxis(.hidden)
         .chartYAxis {
@@ -516,45 +472,275 @@ struct GlucoseChartView: View {
         .accessibilityHidden(true)
     }
 
-    private var basalChart: some View {
-        Chart {
-            ForEach(steps) { s in
-                AreaMark(
-                    x: .value("Time", s.date),
-                    y: .value("u/h", s.rate)
-                )
-                .interpolationMethod(.stepEnd)
-                .foregroundStyle(Palette.basal.opacity(0.18))
-                .accessibilityHidden(true)
+    // MARK: lanes
 
-                LineMark(
-                    x: .value("Time", s.date),
-                    y: .value("u/h", s.rate)
-                )
-                .interpolationMethod(.stepEnd)
-                .foregroundStyle(Palette.basal)
-                .accessibilityLabel(s.date.formatted(date: .omitted, time: .shortened))
-                .accessibilityValue(ChartAccessibility.basalValue(s.rate))
+    /// The glucose lane: the range band, the line and its dots, and both axes.
+    /// Equatable, so SwiftUI skips it when the panel re-renders with the same
+    /// data. The press-and-hold layer sits in its overlay and redraws on its own.
+    fileprivate struct SeriesChart: View, Equatable {
+        let data: SeriesData
+        let chartHeight: CGFloat
+        let axisLabelWidth: CGFloat
+
+        var body: some View {
+            Chart {
+                rangeBand
+                glucoseLine
             }
-        }
-        .chartXScale(domain: domain)
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { value in
-                AxisGridLine()
-                    .foregroundStyle(Palette.gridLine)
-                AxisValueLabel {
-                    if let v = value.as(Double.self) {
-                        Text(verbatim: v.formatted(.number.precision(.fractionLength(0...2))))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Palette.textSecondary)
-                            .frame(width: axisLabelWidth, alignment: .trailing)
+            .chartXScale(domain: data.domain)
+            .chartYScale(domain: data.yFloor...data.yTop)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: data.yAxisValues) { value in
+                    AxisGridLine()
+                        .foregroundStyle(Palette.gridLine)
+                    AxisValueLabel {
+                        if let v = value.as(Double.self), data.yLabelValues.contains(v) {
+                            Text(verbatim: GlucoseChartView.axisNumber(v, mmol: data.showMmol))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Palette.textSecondary)
+                                .frame(width: axisLabelWidth, alignment: .trailing)
+                        }
                     }
                 }
             }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .hour, count: data.labelStrideHours)) { _ in
+                    AxisGridLine()
+                        .foregroundStyle(Palette.gridLine)
+                    AxisValueLabel(format: .dateTime.hour())
+                        .font(.caption2)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+            }
+            .frame(height: chartHeight)
+            // Inspect: press and hold, then drag. A swipe that starts moving on the
+            // chart scrolls the page (a UIKit long press, which the page's scroll
+            // view wins against until the hold registers).
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    SelectionLayer(
+                        points: data.plotted,
+                        proxy: proxy,
+                        plotFrame: proxy.plotFrame.map { geo[$0] } ?? .zero,
+                        size: geo.size,
+                        unitLabel: data.unitLabel,
+                        showMmol: data.showMmol
+                    )
+                }
+            }
+            // VoiceOver: the overview is on the heading above; here each reading is read
+            // with its time, value and zone in words, and the system audio graph stays intact.
         }
-        .chartXAxis(.hidden)
-        .frame(height: 50)
-        // The footer below names this lane and where it stops.
+
+        @ChartContentBuilder
+        private var rangeBand: some ChartContent {
+            RectangleMark(
+                xStart: .value("Start", data.domain.lowerBound),
+                xEnd: .value("End", data.domain.upperBound),
+                yStart: .value("Low", data.lowLine),
+                yEnd: .value("High", data.highLine)
+            )
+            .foregroundStyle(Theme.zoneFill("InRange").opacity(0.10))
+            .accessibilityHidden(true)
+
+            RuleMark(y: .value("Low", data.lowLine))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .foregroundStyle(Theme.zoneFill("Low").opacity(0.6))
+                .accessibilityHidden(true)
+
+            RuleMark(y: .value("High", data.highLine))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .foregroundStyle(Theme.zoneFill("High").opacity(0.6))
+                .accessibilityHidden(true)
+        }
+
+        /// One series per segment: the line breaks across any gap over 15 minutes
+        /// instead of drawing data that does not exist.
+        @ChartContentBuilder
+        private var glucoseLine: some ChartContent {
+            ForEach(data.plotted) { p in
+                LineMark(
+                    x: .value("Time", p.date),
+                    y: .value("mg/dL", p.value),
+                    series: .value("Segment", p.segment)
+                )
+                .interpolationMethod(.monotone)
+                .foregroundStyle(Palette.glucoseLine)
+                // Each reading is read once, from its point.
+                .accessibilityHidden(true)
+
+                PointMark(
+                    x: .value("Time", p.date),
+                    y: .value("mg/dL", p.value)
+                )
+                .symbolSize(18)
+                .foregroundStyle(p.color)
+                .accessibilityLabel(p.date.formatted(date: .omitted, time: .shortened))
+                .accessibilityValue(ChartAccessibility.pointValue(p.value, zoneName: p.zoneName, mmol: data.showMmol))
+            }
+        }
+    }
+
+    /// Press-and-hold inspection over the glucose lane: a rule through the
+    /// plot, a dot on the reading and its readout. It owns the selection, so a
+    /// moving finger re-renders only this layer, never the series under it.
+    fileprivate struct SelectionLayer: View {
+        let points: [Plotted]
+        let proxy: ChartProxy
+        /// The plot area, in this layer's coordinates.
+        let plotFrame: CGRect
+        let size: CGSize
+        let unitLabel: String
+        let showMmol: Bool
+
+        /// The reading under the finger, by its own time, so a refresh keeps it.
+        @State private var selectedPointID: Int64?
+
+        private var selected: Plotted? {
+            guard let id = selectedPointID else { return nil }
+            return points.first { $0.epochSeconds == id }
+        }
+
+        var body: some View {
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                // Drawn only; the readout can reach above the plot over the
+                // window pills, so it must never take a tap meant for them.
+                .overlay(alignment: .topLeading) { marks.allowsHitTesting(false) }
+                .overlay {
+                    HoldToInspect(
+                        onMove: { location in select(at: location) },
+                        onEnd: { selectedPointID = nil }
+                    )
+                }
+                .sensoryFeedback(.selection, trigger: selectedPointID) { _, new in new != nil }
+                .accessibilityHidden(true)
+        }
+
+        @ViewBuilder
+        private var marks: some View {
+            if let p = selected,
+               let x = proxy.position(forX: p.date),
+               let y = proxy.position(forY: p.value) {
+                let px = plotFrame.minX + x
+                let py = plotFrame.minY + y
+                Canvas { context, _ in
+                    // The rule through the whole plot height, then the dot on the reading.
+                    context.fill(
+                        Path(CGRect(x: px - 0.5, y: plotFrame.minY, width: 1, height: plotFrame.height)),
+                        with: .color(Palette.textSecondary)
+                    )
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: px - 5, y: py - 5, width: 10, height: 10)),
+                        with: .color(p.color)
+                    )
+                }
+                .frame(width: size.width, height: size.height)
+                .overlay(alignment: .topLeading) {
+                    Readout(point: p, unitLabel: unitLabel, showMmol: showMmol)
+                        // Centred on the rule but kept inside the chart's width,
+                        // sitting just above the plot.
+                        .alignmentGuide(.leading) { dims in
+                            -min(max(px - dims.width / 2, 0), max(0, size.width - dims.width))
+                        }
+                        .alignmentGuide(.top) { dims in
+                            -(plotFrame.minY - dims.height)
+                        }
+                }
+            }
+        }
+
+        /// Snaps to the nearest actual reading within five minutes of the finger,
+        /// never an in-between value; further than that from any reading, nothing is shown.
+        private func select(at location: CGPoint) {
+            guard let date: Date = proxy.value(atX: location.x - plotFrame.minX) else { return }
+            let target = date.timeIntervalSince1970
+            var nearestId: Int64? = nil
+            var nearestDelta = Double.greatestFiniteMagnitude
+            for p in points {
+                let delta = abs(TimeInterval(p.epochSeconds) - target)
+                if delta < nearestDelta {
+                    nearestDelta = delta
+                    nearestId = p.epochSeconds
+                }
+            }
+            if let nearestId, nearestDelta <= 5 * 60 {
+                if selectedPointID != nearestId { selectedPointID = nearestId }
+            } else if selectedPointID != nil {
+                selectedPointID = nil
+            }
+        }
+    }
+
+    /// "131 mg/dL", then "9:40 PM · In range": the reading's own value, time and zone.
+    fileprivate struct Readout: View {
+        let point: Plotted
+        let unitLabel: String
+        let showMmol: Bool
+
+        var body: some View {
+            let word = ChartAccessibility.zoneWord(point.zoneName)
+            let when = point.date.formatted(date: .omitted, time: .shortened)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: "\(GlucoseChartView.axisNumber(point.value, mmol: showMmol)) \(unitLabel)")
+                    .textRole(.metricInline)
+                    .fontWeight(.semibold)
+                Text(word.isEmpty ? when : "\(when) · \(word.prefix(1).uppercased() + word.dropFirst())")
+                    .textRole(.caption)
+            }
+            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, Spacing.xxs)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous))
+            .fixedSize()
+        }
+    }
+
+    /// The basal lane. Equatable, so it is skipped when its steps have not changed.
+    fileprivate struct BasalLane: View, Equatable {
+        let steps: [Step]
+        let domain: ClosedRange<Date>
+        let axisLabelWidth: CGFloat
+
+        var body: some View {
+            Chart {
+                ForEach(steps) { s in
+                    AreaMark(
+                        x: .value("Time", s.date),
+                        y: .value("u/h", s.rate)
+                    )
+                    .interpolationMethod(.stepEnd)
+                    .foregroundStyle(Palette.basal.opacity(0.18))
+                    .accessibilityHidden(true)
+
+                    LineMark(
+                        x: .value("Time", s.date),
+                        y: .value("u/h", s.rate)
+                    )
+                    .interpolationMethod(.stepEnd)
+                    .foregroundStyle(Palette.basal)
+                    .accessibilityLabel(s.date.formatted(date: .omitted, time: .shortened))
+                    .accessibilityValue(ChartAccessibility.basalValue(s.rate))
+                }
+            }
+            .chartXScale(domain: domain)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { value in
+                    AxisGridLine()
+                        .foregroundStyle(Palette.gridLine)
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(verbatim: v.formatted(.number.precision(.fractionLength(0...2))))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Palette.textSecondary)
+                                .frame(width: axisLabelWidth, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+            .chartXAxis(.hidden)
+            .frame(height: 50)
+            // The footer below names this lane and where it stops.
+        }
     }
 }
 

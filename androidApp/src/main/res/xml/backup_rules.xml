@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pre-Android-12 (API <= 30) backup exclusion. Nothing is backed up: no
+  health data, no credentials.
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+</full-backup-content>

@@ -32,7 +32,7 @@ import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
 import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
-import platform.Security.kSecAttrAccessibleAfterFirstUnlock
+import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
@@ -90,7 +90,9 @@ class KeychainSecretStore(
         val query = baseQuery()
         val dataRef = CFBridgingRetain(data)
         CFDictionaryAddValue(query, kSecValueData, dataRef)
-        CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock)
+        // ThisDeviceOnly: tokens, the Dexcom password and Tandem's session
+        // cookie never leave this device in an encrypted backup or a transfer.
+        CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         val status = SecItemAdd(query, null)
         CFRelease(dataRef)
         CFRelease(query)

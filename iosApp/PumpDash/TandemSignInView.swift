@@ -100,7 +100,14 @@ private struct SignInWebView: UIViewRepresentable {
         // Tandem's sign-in page refuses to continue ("this Login page link is
         // not active") until it knows the user's country, which it keeps in a
         // cookie. This private web view starts with none, so set it first.
-        let authorize = URLRequest(url: URL(string: flow.authorizeUrl)!)
+        // The authorize URL is built by the shared module from fixed endpoints,
+        // so it is effectively always valid; guard anyway so a malformed URL
+        // can never crash sign-in (the Cancel button remains).
+        guard let authorizeUrl = URL(string: flow.authorizeUrl) else {
+            web.loadHTMLString("", baseURL: nil)
+            return web
+        }
+        let authorize = URLRequest(url: authorizeUrl)
         if let country = Self.countryCookie(for: flow.region) {
             config.websiteDataStore.httpCookieStore.setCookie(country) { web.load(authorize) }
         } else {
@@ -123,7 +130,7 @@ private struct SignInWebView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         if context.coordinator.flow.state != flow.state {
             context.coordinator.flow = flow
-            web.load(URLRequest(url: URL(string: flow.authorizeUrl)!))
+            if let url = URL(string: flow.authorizeUrl) { web.load(URLRequest(url: url)) }
         }
     }
 
