@@ -3,6 +3,8 @@ package com.pumpdash.app
 import android.content.Context
 import android.os.Build
 import com.pumpdash.core.dashboard.DisplayModelBuilder
+import com.pumpdash.core.presentation.BoardLayout
+import com.pumpdash.core.presentation.CardLayout
 import com.pumpdash.core.dashboard.PumpDashStack
 
 /** One stack per process, built on first use and kept for the activity's lifetime. */
@@ -92,6 +94,21 @@ class Prefs(context: Context) {
     fun clearConsumables() {
         sp.edit().remove("consumables.siteDays").remove("consumables.sensorDays")
             .remove("home.siteShowsDue").remove("home.sensorShowsDue").apply()
+    }
+
+    /** The detail cards' order and hidden cards (CardLayout.stored); "" is the default. */
+    var cardsLayout: String
+        get() = sp.getString(CardLayout.STORAGE_KEY, "") ?: ""
+        set(v) = sp.edit().putString(CardLayout.STORAGE_KEY, v).apply()
+
+    /** Where each board item goes on Home (BoardLayout.stored); "" is the default. */
+    var boardLayout: String
+        get() = sp.getString(BoardLayout.STORAGE_KEY, "") ?: ""
+        set(v) = sp.edit().putString(BoardLayout.STORAGE_KEY, v).apply()
+
+    /** Home's own arrangement back to the default (Delete all data). */
+    fun clearLayouts() {
+        sp.edit().remove(CardLayout.STORAGE_KEY).remove(BoardLayout.STORAGE_KEY).apply()
     }
 
     /** When the hourly-uploads suggestion was last put away (epoch ms, 0 = never); it comes back after a week. */

@@ -1,0 +1,180 @@
+package com.pumpdash.app.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.pumpdash.app.AppViewModel
+import com.pumpdash.app.UiState
+import com.pumpdash.core.presentation.BoardLayout
+import com.pumpdash.core.presentation.CardLayout
+
+/** Up and down arrows that move a row one place: the order control on Android. */
+@Composable
+private fun MoveArrows(title: String, canUp: Boolean, canDown: Boolean, onUp: () -> Unit, onDown: () -> Unit) {
+    Row {
+        listOf(Triple("arrow.up", canUp, onUp) to "Move $title up", Triple("arrow.down", canDown, onDown) to "Move $title down").forEach { (spec, spoken) ->
+            val (symbol, enabled, action) = spec
+            Box(
+                Modifier.size(44.dp).clickable(enabled = enabled, role = Role.Button, onClick = action).semantics { contentDescription = spoken },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Symbols.of(symbol), null, Modifier.size(20.dp), tint = if (enabled) Palette.accent else Palette.textTertiary.copy(alpha = 0.4f)) }
+        }
+    }
+}
+
+/**
+ * Dashboard cards: the detail cards' order and which are on Home. Hiding a
+ * card only takes it off Home; the board keeps its values and a board item
+ * still opens its card.
+ */
+@Composable
+fun CardEditorScreen(state: UiState, vm: AppViewModel) {
+    val layout = CardLayout.parse(state.cardsLayout)
+    val connected = pumpConnected(state)
+    fun change(next: CardLayout) = vm.setCardsLayout(next.stored)
+    SettingsPage(
+        state, "Dashboard cards",
+        onBack = if (state.cardEditorFromHome) null else ({ vm.back() }),
+        backLabel = "Settings",
+        trailing = { if (state.cardEditorFromHome) DoneButton { vm.back() } },
+    ) {
+        item("cards") {
+            ListSection(
+                header = "Detail cards",
+                dividerInset = Spacing.m + 22.dp + Spacing.s,
+                footer = "Use the arrows to change the order. Hiding a card only takes it off Home: the bars keep their values, and a bar item still opens its card. Turn a card back on here at any time.",
+                rows = layout.order.mapIndexed { n, id ->
+                    {
+                        val hidden = layout.isHidden(id)
+                        Row(
+                            Modifier.listRow(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                        ) {
+                            Icon(Symbols.of(id.symbol), null, Modifier.width(22.dp).size(20.dp), tint = if (hidden) Palette.textTertiary else Palette.textSecondary)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                                RoleText(id.title, TextRole.Body, color = if (hidden) Palette.textSecondary else Palette.textPrimary)
+                                when {
+                                    hidden -> RoleText("Hidden from Home", TextRole.Caption)
+                                    id.needsPump && !connected -> RoleText("Appears once your pump is connected", TextRole.Caption)
+                                }
+                            }
+                            MoveArrows(id.title, n > 0, n < layout.order.size - 1, { change(layout.moving(id, -1)) }, { change(layout.moving(id, 1)) })
+                            Switch(
+                                checked = !hidden,
+                                onCheckedChange = { show -> change(layout.withHidden(id, !show)) },
+                                colors = switchColors(),
+                                modifier = Modifier.semantics { contentDescription = "Show ${id.title} on Home" },
+                            )
+                        }
+                    }
+                },
+            )
+        }
+        item("reset") {
+            ListSection(rows = listOf({ LinkRow("Reset to default", color = Palette.accent, chevron = false, enabled = !layout.isStandard) { change(CardLayout.standard) } }))
+        }
+    }
+}
+
+/**
+ * Home layout: which values are large tiles, which sit in the top bar above
+ * the glucose reading or the bottom bar under the chart, and which are left off.
+ */
+@Composable
+fun BoardEditorScreen(state: UiState, vm: AppViewModel) {
+    val layout = BoardLayout.parse(state.boardLayout)
+    fun change(next: BoardLayout) = vm.setBoardLayout(next.stored)
+    SettingsPage(state, "Home layout", onBack = { vm.back() }, backLabel = "Settings") {
+        BoardLayout.Place.entries.forEach { place ->
+            item(place.raw) {
+                val items = layout.items(place)
+                ListSection(
+                    header = place.title,
+                    footer = place.footer,
+                    dividerInset = Spacing.m + 22.dp + Spacing.s,
+                    rows = if (items.isEmpty()) {
+                        listOf({ PlainRow { RoleText(if (place == BoardLayout.Place.Hidden) "Everything is on Home" else "Nothing here", TextRole.Caption) } })
+                    } else items.mapIndexed { n, item ->
+                        {
+                            Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                                val off = place == BoardLayout.Place.Hidden
+                                Icon(Symbols.of(item.symbol), null, Modifier.width(22.dp).size(20.dp), tint = if (off) Palette.textTertiary else Palette.textSecondary)
+                                RoleText(item.title, TextRole.Body, Modifier.weight(1f), color = if (off) Palette.textSecondary else Palette.textPrimary)
+                                PlaceMenu(item, place) { change(layout.moving(item, it)) }
+                                MoveArrows(item.title, n > 0, n < items.size - 1, { change(layout.movingWithin(item, -1)) }, { change(layout.movingWithin(item, 1)) })
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        item("reset") {
+            ListSection(
+                footer = "Tap Site or Sensor on Home to switch between the time since the last change and the time until the next; press and hold either to open its card. Every other item opens its card when tapped.",
+                rows = listOf({ LinkRow("Reset to default", color = Palette.accent, chevron = false, enabled = !layout.isStandard) { change(BoardLayout.standard) } }),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaceMenu(item: BoardLayout.Item, place: BoardLayout.Place, onPick: (BoardLayout.Place) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .clickable(role = Role.DropdownList) { open = true }
+                .semantics { contentDescription = "${item.title}, ${place.choice}. Moves it to another place on Home" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(place.choice, color = Palette.accent, style = Type.of(Type.subheadline))
+            Icon(Symbols.of("chevron.down"), null, Modifier.size(16.dp), tint = Palette.accent)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Palette.elevated, shape = RoundedCornerShape(14.dp)) {
+            BoardLayout.Place.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.choice, style = Type.of(Type.body, if (option == place) FontWeight.SemiBold else FontWeight.Normal)) },
+                    trailingIcon = if (option == place) ({ Icon(Symbols.of("checkmark.circle.fill"), null, Modifier.size(18.dp)) }) else null,
+                    onClick = { open = false; if (option != place) onPick(option) },
+                    colors = MenuDefaults.itemColors(textColor = Palette.textPrimary, trailingIconColor = Palette.accent),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun switchColors() = SwitchDefaults.colors(
+    checkedTrackColor = Palette.accent,
+    checkedThumbColor = Color.White,
+    checkedBorderColor = Palette.accent,
+    uncheckedTrackColor = Color(0xFF39393D),
+    uncheckedThumbColor = Color.White,
+    uncheckedBorderColor = Color(0xFF39393D),
+)

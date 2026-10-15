@@ -109,7 +109,7 @@ fun TandemSignInScreen(vm: AppViewModel) {
                 onRelease = { it.destroy() },
             )
             if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
-            error?.let { Text(it, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Zones.urgentLow) }
+            error?.let { Text(it, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Palette.critical) }
         }
     }
 }

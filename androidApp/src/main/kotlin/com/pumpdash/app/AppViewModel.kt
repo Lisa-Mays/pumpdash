@@ -14,7 +14,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class Screen { Dashboard, TandemSignIn, Settings, AboutNumbers }
+/** Full screens over the tabs. Dashboard is the tabs themselves. */
+enum class Screen { Dashboard, TandemSignIn, Settings, AboutNumbers, HomeLayout, DashboardCards }
+
+/** The four primary destinations, as on the iPhone. */
+enum class AppTab { Home, Trends, Pump, History }
 
 data class UiState(
     val display: DisplayModel? = null,
@@ -42,6 +46,13 @@ data class UiState(
     /** Site and Sensor show the time until the next change instead of since the last (tapped to switch). */
     val siteShowsDue: Boolean = false,
     val sensorShowsDue: Boolean = false,
+    /** The tab showing under any full screen. */
+    val tab: AppTab = AppTab.Home,
+    /** The detail cards' order and hidden cards, and the board's arrangement, as saved ("" is the default). */
+    val cardsLayout: String = "",
+    val boardLayout: String = "",
+    /** Dashboard cards was opened from Home's Edit, so Back returns to Home rather than Settings. */
+    val cardEditorFromHome: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -58,6 +69,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             sensorDays = prefs.sensorDays,
             siteShowsDue = prefs.siteShowsDue,
             sensorShowsDue = prefs.sensorShowsDue,
+            cardsLayout = prefs.cardsLayout,
+            boardLayout = prefs.boardLayout,
         ),
     )
     val state: StateFlow<UiState> = _state
@@ -117,6 +130,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.sugarmatePromptDismissedAt = 0L
             stack.fiveMinuteUploadsConfirmed = false
             prefs.clearConsumables()
+            // Home's own arrangement too: deleting erases everything stored on the phone.
+            prefs.clearLayouts()
             stack.siteChangeDays = prefs.siteChangeDays
             stack.sensorDays = prefs.sensorDays
             sugarmatePromptShownThisLaunch = false
@@ -129,6 +144,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     demoMode = false, fiveMinuteUploadsConfirmed = false, showSugarmatePrompt = false,
                     siteChangeDays = prefs.siteChangeDays, sensorDays = prefs.sensorDays,
                     siteShowsDue = false, sensorShowsDue = false,
+                    cardsLayout = "", boardLayout = "", tab = AppTab.Home,
                 )
             }
         }
@@ -263,6 +279,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // --- navigation ----------------------------------------------------------
 
     fun show(screen: Screen) = _state.update { it.copy(screen = screen) }
+
+    fun selectTab(tab: AppTab) = _state.update { it.copy(tab = tab) }
+
+    /** Dashboard cards, from Home's Edit (Back returns Home) or from Settings. */
+    fun showCardEditor(fromHome: Boolean) = _state.update { it.copy(screen = Screen.DashboardCards, cardEditorFromHome = fromHome) }
+
+    /** Where Back goes from a full screen. */
+    fun back() {
+        val s = _state.value
+        show(
+            when (s.screen) {
+                Screen.AboutNumbers, Screen.HomeLayout -> Screen.Settings
+                Screen.DashboardCards -> if (s.cardEditorFromHome) Screen.Dashboard else Screen.Settings
+                else -> Screen.Dashboard
+            },
+        )
+    }
+
+    // --- Home's arrangement --------------------------------------------------
+
+    fun setCardsLayout(stored: String) {
+        prefs.cardsLayout = stored
+        _state.update { it.copy(cardsLayout = stored) }
+    }
+
+    fun setBoardLayout(stored: String) {
+        prefs.boardLayout = stored
+        _state.update { it.copy(boardLayout = stored) }
+    }
 
     // --- accounts ------------------------------------------------------------
 
