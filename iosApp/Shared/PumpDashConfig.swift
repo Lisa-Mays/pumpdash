@@ -13,9 +13,64 @@ enum PumpDashConfig {
     }
 
     /// The hosted privacy policy. App Review requires a reachable link in the
-    /// app (guideline 5.1.1(i)). Set this to your published URL before
-    /// submitting; the Settings link is hidden until it is non-nil.
-    static let privacyPolicyURL: URL? = nil // TODO: set to the hosted privacy-policy URL
+    /// app (guideline 5.1.1(i)) as well as in App Store Connect.
+    static let privacyPolicyURL: URL? = URL(string: "https://pumpdash.app/privacy")
+    static let termsURL: URL? = URL(string: "https://pumpdash.app/terms")
+    static let supportURL: URL? = URL(string: "https://pumpdash.app/support")
+
+    /// Sugarmate, which makes the pump upload to Tandem Source about every 5
+    /// minutes once it is linked to the user's Tandem Source account.
+    static let sugarmateDownloadURL: URL? = URL(string: "https://download.sugarmate.io/")
+    static let sugarmateHelpURL: URL? = URL(string: "https://help.sugarmate.io/collections/2658795-getting-started")
+
+    // MARK: demo account
+
+    /// The demo account App Review signs in with (and anyone can): it opens
+    /// Demo Mode's sample data and never contacts Tandem.
+    static let demoUsername = "demo"
+    static let demoPassword = "demo"
+
+    static func isDemoAccount(username: String, password: String) -> Bool {
+        username.trimmingCharacters(in: .whitespaces).lowercased() == demoUsername && password == demoPassword
+    }
+
+    // MARK: install
+
+    /// Keychain items outlive a deleted app; app settings do not. No marker
+    /// means this is the first launch of this install, so a saved Tandem
+    /// sign-in found now belongs to an earlier install and is cleared.
+    static var isFirstLaunchOfInstall: Bool {
+        !UserDefaults.standard.bool(forKey: "install.marker")
+    }
+
+    static func markInstalled() {
+        UserDefaults.standard.set(true, forKey: "install.marker")
+    }
+
+    // MARK: upload rhythm
+
+    /// The user says Sugarmate is linked to their Tandem Source account, so the
+    /// pump uploads about every 5 minutes and PumpDash polls to match.
+    static var fiveMinuteUploadsConfirmed: Bool {
+        UserDefaults.standard.bool(forKey: "uploads.fiveMinuteConfirmed")
+    }
+
+    static func setFiveMinuteUploadsConfirmed(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "uploads.fiveMinuteConfirmed")
+    }
+
+    /// When the hourly-uploads suggestion was last put away; it comes back after a week.
+    static var sugarmatePromptDismissedAt: Date? {
+        UserDefaults.standard.object(forKey: "sugarmatePrompt.dismissedAt") as? Date
+    }
+
+    static func recordSugarmatePromptDismissed() {
+        UserDefaults.standard.set(Date(), forKey: "sugarmatePrompt.dismissedAt")
+    }
+
+    static func clearSugarmatePromptDismissed() {
+        UserDefaults.standard.removeObject(forKey: "sugarmatePrompt.dismissedAt")
+    }
 
     static var tandemRegion: String {
         UserDefaults.standard.string(forKey: "tandem.region") ?? "US"
@@ -31,6 +86,30 @@ enum PumpDashConfig {
 
     static func setShowMmol(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: "units.mmol")
+    }
+
+    // MARK: first run
+
+    /// The version of the not-for-medical-use notice shown on first run. Raise
+    /// it when the notice's wording changes in substance, and everyone is asked
+    /// to agree again before the dashboard.
+    static let noticeVersion = 1
+
+    /// The user agreed to the current notice on this device.
+    static var hasAgreedToNotice: Bool {
+        UserDefaults.standard.integer(forKey: "notice.agreedVersion") >= noticeVersion
+    }
+
+    /// Records the agreement and when it was given.
+    static func recordNoticeAgreement() {
+        UserDefaults.standard.set(noticeVersion, forKey: "notice.agreedVersion")
+        UserDefaults.standard.set(Date(), forKey: "notice.agreedAt")
+    }
+
+    /// Forgets the agreement, so the first-run steps show again (Delete all data).
+    static func clearNoticeAgreement() {
+        UserDefaults.standard.removeObject(forKey: "notice.agreedVersion")
+        UserDefaults.standard.removeObject(forKey: "notice.agreedAt")
     }
 
     /// Demo Mode: show sample data instead of the user's. Kept across launches,

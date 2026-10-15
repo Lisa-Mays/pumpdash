@@ -6,7 +6,7 @@ import PumpDashCore
 /// The glucose graph, laid out like the desktop board: the glucose lane with
 /// its range band, then a thin row of event symbols and the basal band under
 /// it, split by hairlines, and a time axis across the bottom of the whole
-/// graph (tick marks with times under them, as in the Dexcom app and Tandem
+/// graph (tick marks with times under them, as in CGM apps and Tandem
 /// Source). Every lane shares one time scale. Tiny EVENTS and BASAL captions
 /// sit in the axis gutter, as on the desktop. Event symbols carry no text;
 /// tapping one shows what it was. All points arrive pre-zoned from the shared
@@ -982,7 +982,7 @@ struct GlucoseChartView: View {
         }
     }
 
-    /// The time axis under the whole graph, as in the Dexcom app and Tandem
+    /// The time axis under the whole graph, as in CGM apps and Tandem
     /// Source: short ticks hanging from the axis line every hour (every half
     /// hour at 3 h), and longer ticks with the time under them at the label
     /// interval. Drawn as marks on its own lane with the same gutter as the

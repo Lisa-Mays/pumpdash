@@ -124,8 +124,8 @@ data class DisplayModel(
     val pumpDataText: String,
     val pumpDataLevel: String,
     /**
-     * Legacy: true when the pump data is old OR the CGM link is down, so fresh
-     * pump data dims whenever Dexcom fails. New screens use [pumpFreshness].
+     * Legacy: true when the pump data is old OR the live link is down. New
+     * screens use [pumpFreshness].
      */
     val pumpIsStale: Boolean,
     /**
@@ -145,7 +145,7 @@ data class DisplayModel(
     // --- connection ---
     /** Name of ConnectionStatus. */
     val connection: String,
-    /** A problem only the user can fix, e.g. "Dexcom sign-in rejected", or "". */
+    /** A problem only the user can fix, e.g. "Tandem sign-in needed", or "". */
     val alertText: String,
     /**
      * Legacy: "Updated 2 minutes ago" since the snapshot was rebuilt, which happens
@@ -182,7 +182,7 @@ data class DisplayModel(
     val pumpFreshness: String = Freshness.UNAVAILABLE,
     /**
      * "Fresh" / "Delayed" / "Unavailable" for the app's last successful check of
-     * its most frequent source: Dexcom when it is set up, else Tandem, each on its own schedule.
+     * Tandem, on its own schedule.
      */
     val checkFreshness: String = Freshness.UNAVAILABLE,
     /** When the pump values are from: "9:30 PM", "10/4 9:30 PM" on another day, or "". */
@@ -195,8 +195,6 @@ data class DisplayModel(
     val checkedText: String = "",
     /** "9:41 PM" for [checkedText], or "". */
     val checkedClockText: String = "",
-    /** "just now" / "2m ago" since Dexcom last answered, or "". */
-    val cgmCheckedText: String = "",
     /** "just now" / "2m ago" since Tandem last answered, or "". */
     val pumpCheckedText: String = "",
     /** The estimated IOB is from a report too old to project; [iobText] is kept but should not be shown. */
@@ -222,10 +220,25 @@ data class DisplayModel(
      * re-reading the clock, so the colour and the words always agree.
      */
     val pumpDataAgeMinutes: Int = -1,
-    /** The pump's learned upload interval in whole minutes (5 with Sugarmate, ~60 without), or 0 before it is learned. */
+    /** The upload interval the limits use, in whole minutes (about 5, or about 60), or 0 while still learning. */
     val pumpUploadCadenceMinutes: Int = 0,
-    /** "about every 5 minutes" or "about once an hour", for "The pump uploads ..." lines. */
-    val pumpUploadCadenceText: String = "about once an hour",
+    /** "about every 5 minutes", "about once an hour" or "on a schedule PumpDash is still learning", for "The pump uploads ..." lines. */
+    val pumpUploadCadenceText: String = "about every 5 minutes",
+    /** Name of the [UploadMode]: "Learning", "FiveMinute" or "Hourly". */
+    val pumpUploadMode: String = UploadMode.FiveMinute.name,
+    /**
+     * The pump uploads about once an hour, so new data arrives hourly. The
+     * apps suggest linking Sugarmate to Tandem Source, which makes it upload
+     * about every 5 minutes. Never set in Demo Mode.
+     */
+    val pumpUploadsHourly: Boolean = false,
+    /**
+     * Tandem has missed more than two uploads in a row (no new upload for 17
+     * minutes at 5-minute uploads), whether its checks fail or find nothing
+     * new: the check line reads "Disconnected - Stale Data" in red instead of
+     * "Checked ...". Every value on screen is last known.
+     */
+    val tandemUpdatesMissed: Boolean = false,
     /** "1h ago" since [lastBolusText]'s time, or "". */
     val lastBolusAgeText: String = "",
 
@@ -263,7 +276,7 @@ data class DisplayModel(
     // --- Demo Mode ---
     /**
      * Every value in this model is Demo Mode's sample data (DemoScenario), not
-     * a reading from Tandem or Dexcom. A screen showing a model with this set
+     * a reading from Tandem. A screen showing a model with this set
      * must say DEMO prominently.
      */
     val isDemo: Boolean = false,
@@ -300,6 +313,8 @@ data class EventRow(
 data class ChartMarker(val epochSeconds: Long, val type: String, val label: String, val fan: Double = 0.0)
 
 object DisplayModelBuilder {
+    /** Fills "The pump uploads ..." while the upload rhythm is still being learned. */
+    const val LEARNING_CADENCE_TEXT = "on a schedule PumpDash is still learning"
 
     const val DISCLAIMER = "Not a medical device. Values may be delayed or estimated. Never dose from this screen."
 
@@ -311,14 +326,12 @@ object DisplayModelBuilder {
         windowHours: Int = 3,
         pumpConfigured: Boolean = false,
         alert: String = "",
-        /** When Dexcom last answered a check, or null. */
-        cgmCheckedAt: Instant? = null,
         /** When Tandem last answered a check, or null. */
         pumpCheckedAt: Instant? = null,
-        /** Dexcom is set up, so the app's check line follows it rather than Tandem. */
-        cgmConfigured: Boolean = false,
-        /** The pump's learned upload interval, or null before it is known (hourly is assumed). */
+        /** The upload interval the limits use ([UploadMode.displayInterval]); null is 5 minutes. */
         pumpCadence: Duration? = null,
+        /** What the app has learned about the pump's uploads; FiveMinute unless told otherwise. */
+        pumpUploadMode: UploadMode = UploadMode.FiveMinute,
     ): DisplayModel {
         val s = snapshot ?: DashboardSnapshot()
         val ranges = s.ranges
@@ -348,10 +361,12 @@ object DisplayModelBuilder {
         val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now, pumpCadence)
         // Each source judged on its own cadence; the pump never by the CGM link.
         val pumpFresh = Freshness.pump(pump.dataTime, pump.lastUploadTime, now, pumpCadence)
-        // The check line follows the source that refreshes most often, on its own schedule:
-        // a slower source answering must not make a failing faster one look current.
-        val checkedAt = if (cgmConfigured) cgmCheckedAt else pumpCheckedAt
-        val checkLimit = if (cgmConfigured) Freshness.CGM_CHECK_DELAYED_AFTER else Freshness.pumpCheckDelayedAfter(pumpCadence)
+        // The check line is Tandem's last successful check, on its own schedule.
+        val checkedAt = pumpCheckedAt
+        val checkLimit = Freshness.pumpCheckDelayedAfter(pumpCadence)
+        // More than two Tandem uploads missed in a row.
+        val tandemMissed = pumpConfigured &&
+            Freshness.tandemUploadsMissed(pump.lastUploadTime ?: pump.dataTime, now, pumpCadence)
         // The sentence names IOB only from current pump data, and says it is an estimate.
         val summaryIob = if (pumpFresh == Freshness.FRESH) s.iob else null
         val summary = if (current != null && trend != null && !dim)
@@ -466,7 +481,6 @@ object DisplayModelBuilder {
             lastUploadClockText = pump.lastUploadTime?.let { clockOrDate(it, now, zone) } ?: "",
             checkedText = checkedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
             checkedClockText = checkedAt?.let { TimeFormat.clock(it, zone) } ?: "",
-            cgmCheckedText = cgmCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
             pumpCheckedText = pumpCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
             iobWithheld = s.iob != null && Freshness.withholdsIob(pump.iobEstimated, pump.dataTime, now),
             insulinAtFloor = pump.insulinRemaining == 0.0,
@@ -475,8 +489,13 @@ object DisplayModelBuilder {
             statsCoverageHours = minOf(24, day.size * 5 / 60),
             lastBolusDayText = s.lastBolus?.let { dayLabel(it.timestamp, now, zone) } ?: "",
             pumpDataAgeMinutes = dataTime?.let { maxOf(0L, (now - it).inWholeMinutes).toInt() } ?: -1,
-            pumpUploadCadenceMinutes = pumpCadence?.let { maxOf(1L, (it.inWholeSeconds + 30) / 60).toInt() } ?: 0,
-            pumpUploadCadenceText = GlucoseMath.uploadCadenceText(pumpCadence),
+            pumpUploadCadenceMinutes = if (pumpUploadMode == UploadMode.Learning) 0
+                else pumpCadence?.let { maxOf(1L, (it.inWholeSeconds + 30) / 60).toInt() } ?: 0,
+            pumpUploadCadenceText = if (pumpUploadMode == UploadMode.Learning) LEARNING_CADENCE_TEXT
+                else GlucoseMath.uploadCadenceText(pumpCadence),
+            pumpUploadMode = pumpUploadMode.name,
+            pumpUploadsHourly = pumpUploadMode == UploadMode.Hourly,
+            tandemUpdatesMissed = tandemMissed,
             lastBolusAgeText = s.lastBolus?.let { TimeFormat.timeSinceShort(it.timestamp, now) } ?: "",
             glucoseMmolValue = current?.let { mmol(it.value) } ?: 0.0,
             deltaMmolText = if (delta != null && !readingStale) {

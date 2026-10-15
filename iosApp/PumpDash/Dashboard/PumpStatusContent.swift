@@ -49,8 +49,10 @@ struct PumpStatusContent: Equatable {
         var insulinRoundsToZero: Bool
         /// "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time.
         var lastBolusDayText: String
-        /// "about every 5 minutes" (Sugarmate) or "about once an hour", from the learned upload cadence.
-        var uploadCadenceText: String = "about once an hour"
+        /// "about every 5 minutes" (Sugarmate), the upload interval the shared module expects.
+        var uploadCadenceText: String = "about every 5 minutes"
+        /// The expected upload interval in minutes; 0 while the rhythm is still being learned.
+        var uploadIntervalMinutes: Int = 5
     }
 
     /// The shared module's StatusLevel names.

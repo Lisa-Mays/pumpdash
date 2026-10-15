@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings }
+enum class Screen { Dashboard, TandemSignIn, Settings, AboutNumbers }
 
 data class UiState(
     val display: DisplayModel? = null,
@@ -23,29 +23,43 @@ data class UiState(
     val tandemSignedIn: Boolean = false,
     val tandemNeedsSignIn: Boolean = false,
     val tandemEmail: String? = null,
-    val dexcomConfigured: Boolean = false,
-    val dexcomNeedsSignIn: Boolean = false,
-    val dexcomUsername: String? = null,
+    /** The first-run not-for-medical-use notice was agreed on this device. */
+    val agreedToNotice: Boolean = false,
+    /** The saved Tandem sign-in has been read once, so a signed-in user never sees the sign-in step flash. */
+    val accountStateKnown: Boolean = false,
     val screen: Screen = Screen.Dashboard,
     val chartHours: Int = 3,
     val showMmol: Boolean = false,
     /** Demo Mode: every screen shows the shared module's sample data and says DEMO. */
     val demoMode: Boolean = false,
+    /** The user says Sugarmate is linked, so uploads come about every 5 minutes. */
+    val fiveMinuteUploadsConfirmed: Boolean = false,
+    /** The pump uploads hourly: suggest linking Sugarmate (see considerSugarmatePrompt). */
+    val showSugarmatePrompt: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack: PumpDashStack = StackHolder.get(app)
     private val prefs = Prefs(app)
 
-    private val _state = MutableStateFlow(UiState(showMmol = prefs.showMmol, demoMode = prefs.demoMode))
+    private val _state = MutableStateFlow(
+        UiState(
+            showMmol = prefs.showMmol,
+            demoMode = prefs.demoMode,
+            agreedToNotice = prefs.hasAgreedToNotice,
+            fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed,
+        ),
+    )
     val state: StateFlow<UiState> = _state
 
     private var minuteJob: Job? = null
     private var refreshJob: Job? = null
+    private var sugarmatePromptShownThisLaunch = false
 
     init {
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = prefs.demoMode
+        stack.fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed
         viewModelScope.launch {
             val cached = stack.loadCached()
             _state.update { it.copy(display = cached) }
@@ -76,13 +90,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stack.stopBackground()
     }
 
-    /** Erase all accounts and on-device data, then return the UI to empty. */
+    /**
+     * Erase the Tandem sign-in and all on-device data, then return the app to
+     * its first-run state, notice included.
+     */
     fun deleteAllData() {
         viewModelScope.launch {
             stack.clearAllData()
+            prefs.clearNoticeAgreement()
+            // Back to a new install's settings: no demo, uploads learned afresh.
+            prefs.demoMode = false
+            stack.demoMode = false
+            prefs.fiveMinuteUploadsConfirmed = false
+            prefs.sugarmatePromptDismissedAt = 0L
+            stack.fiveMinuteUploadsConfirmed = false
+            sugarmatePromptShownThisLaunch = false
+            // Clearing stops polling; restart it so a new sign-in in this session is checked.
+            resumeBackground()
             refreshAccounts()
-            _state.update { it.copy(display = stack.display(it.chartHours), problems = emptyList()) }
+            _state.update {
+                it.copy(
+                    display = stack.display(it.chartHours), problems = emptyList(), agreedToNotice = false, screen = Screen.Dashboard,
+                    demoMode = false, fiveMinuteUploadsConfirmed = false, showSugarmatePrompt = false,
+                )
+            }
         }
+    }
+
+    /** The user agreed to the not-for-medical-use notice. Kept with its version and date; only Delete all data forgets it. */
+    fun agreeToNotice() {
+        prefs.recordNoticeAgreement()
+        _state.update { it.copy(agreedToNotice = true) }
     }
 
     fun becameActive() {
@@ -136,23 +174,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 display = if (it.chartHours == 3) model else stack.display(it.chartHours),
                 problems = stack.problems,
                 tandemNeedsSignIn = stack.tandemNeedsSignIn,
-                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
             )
         }
+        considerSugarmatePrompt()
+    }
+
+    // --- upload rhythm -------------------------------------------------------
+
+    /**
+     * Suggests linking Sugarmate once the app has learned that the pump
+     * uploads hourly: at most once a launch, a week after "Not now", never in
+     * Demo Mode, never once the user says it is linked, and only on the dashboard.
+     */
+    private fun considerSugarmatePrompt() {
+        val s = _state.value
+        if (s.demoMode || s.fiveMinuteUploadsConfirmed || sugarmatePromptShownThisLaunch) return
+        if (!s.agreedToNotice || !s.tandemSignedIn || s.screen != Screen.Dashboard) return
+        if (s.display?.pumpUploadsHourly != true) return
+        val last = prefs.sugarmatePromptDismissedAt
+        if (last > 0 && System.currentTimeMillis() - last < WEEK_MS) return
+        sugarmatePromptShownThisLaunch = true
+        _state.update { it.copy(showSugarmatePrompt = true) }
+    }
+
+    /** The user put the suggestion away, or went to get Sugarmate: not again for a week. */
+    fun sugarmatePromptDismissed() {
+        prefs.sugarmatePromptDismissedAt = System.currentTimeMillis()
+        _state.update { it.copy(showSugarmatePrompt = false) }
+    }
+
+    /** The user says Sugarmate is linked to Tandem Source (Settings or the suggestion): poll every 5 minutes. */
+    fun setFiveMinuteUploadsConfirmed(on: Boolean) {
+        _state.update { it.copy(showSugarmatePrompt = false) }
+        if (on == _state.value.fiveMinuteUploadsConfirmed) return
+        prefs.fiveMinuteUploadsConfirmed = on
+        stack.fiveMinuteUploadsConfirmed = on
+        _state.update { it.copy(fiveMinuteUploadsConfirmed = on, display = stack.display(it.chartHours)) }
+        // Polls now unless polled seconds ago, so the new schedule starts at once.
+        if (on && !_state.value.demoMode) refreshOnOpen()
+    }
+
+    /** The demo account (App Review's sign-in): opens Demo Mode. False when it is not the demo account. */
+    fun signInDemoAccount(username: String, password: String): Boolean {
+        if (!Prefs.isDemoAccount(username, password)) return false
+        setDemoMode(true)
+        show(Screen.Dashboard)
+        return true
     }
 
     private suspend fun refreshAccounts() {
         val signedIn = stack.tandem.isSignedIn()
         val email = if (signedIn) stack.tandem.identity()?.email else null
-        val hasDex = stack.hasDexcom()
-        _state.update {
-            it.copy(
-                tandemSignedIn = signedIn,
-                tandemEmail = email,
-                dexcomConfigured = hasDex,
-                dexcomUsername = if (hasDex) stack.dexcomUsername() else null,
-            )
-        }
+        _state.update { it.copy(tandemSignedIn = signedIn, tandemEmail = email, accountStateKnown = true) }
     }
 
     // --- navigation ----------------------------------------------------------
@@ -171,8 +244,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 stack.tandem.completeSignIn(flow, code, sessionCookies)
-                show(Screen.Dashboard)
+                _state.update { it.copy(problems = emptyList()) }
+                // Signed in first, so the sign-in step does not flash on the way to the dashboard.
                 refreshAccounts()
+                show(Screen.Dashboard)
                 refresh(force = true)
             } catch (e: Exception) {
                 onError("Tandem did not accept the sign-in: ${e.message}")
@@ -183,29 +258,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun signOutTandem() {
         viewModelScope.launch {
             stack.tandem.signOut()
-            refreshAccounts()
-            refresh(force = true)
-        }
-    }
-
-    /** Calls [onDone] with null on success, or a message to show. */
-    fun saveDexcom(username: String, password: String, region: String, onDone: (String?) -> Unit) {
-        viewModelScope.launch {
-            try {
-                stack.setDexcomCredentials(username, password, region)
-                refreshAccounts()
-                show(Screen.Dashboard)
-                refresh(force = true)
-                onDone(null)
-            } catch (e: Exception) {
-                onDone(e.message ?: "Dexcom refused the sign-in")
-            }
-        }
-    }
-
-    fun removeDexcom() {
-        viewModelScope.launch {
-            stack.clearDexcom()
             refreshAccounts()
             refresh(force = true)
         }
@@ -230,7 +282,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 display = stack.display(it.chartHours),
                 problems = stack.problems,
                 tandemNeedsSignIn = stack.tandemNeedsSignIn,
-                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
             )
         }
         // The usual open-the-app rule: polls now, unless polled seconds ago.
@@ -244,4 +295,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun tandemRegion(): String = prefs.tandemRegion
 
     fun nextPollEpochSeconds(): Long = stack.nextPollEpochSeconds()
+
+    private companion object {
+        const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+    }
 }

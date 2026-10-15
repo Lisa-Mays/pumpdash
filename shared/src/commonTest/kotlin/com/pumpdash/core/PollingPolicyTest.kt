@@ -54,7 +54,7 @@ class PollingPolicyTest {
         assertTrue(p.mayPoll(T0 + 5.minutes))
     }
 
-    // --- the pump's policy: hourly, or every 5 minutes give or take (Sugarmate) ---
+    // --- the pump's policy: every 5 minutes give or take (Sugarmate) ---
 
     private val pump = TandemSourceProvider.PUMP_POLICY.copy(jitterFraction = 0.0)
 
@@ -87,6 +87,7 @@ class PollingPolicyTest {
         assertEquals(second, p.nextPollAt())
         p.markPolled(second)
         p.onSuccess(second)
+        // then the 15-minute base while the rhythm is unknown
         assertEquals(second + 15.minutes, p.nextPollAt())
     }
 
@@ -222,6 +223,99 @@ class PollingPolicyTest {
         p.markPolled(t)
         p.onSuccess(t)
         assertEquals(t + 15.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun confirmedFiveMinuteUploadsNeverWaitForAnHourlyOne() {
+        // The user says Sugarmate is linked: every 5 minutes after the probes,
+        // even though only hourly uploads have been seen so far.
+        val p = policy(pump)
+        p.fastOverride = true
+        val last = p.feed(T0, List(3) { 1.hours })
+        p.markPolled(last + 7.minutes + 15.seconds)
+        p.onSuccess(last + 7.minutes + 15.seconds)
+        assertEquals(last + 12.minutes + 15.seconds, p.nextPollAt())
+        assertEquals(5.minutes, p.effectiveBaseInterval)
+        p.fastOverride = false
+        assertEquals(15.minutes, p.effectiveBaseInterval)
+    }
+
+    @Test
+    fun observedCadenceAnswersFromTheFirstGap() {
+        val p = policy(pump)
+        assertNull(p.observedCadence)
+        p.feed(T0, listOf(58.minutes))
+        assertEquals(58.minutes, p.observedCadence)
+        assertNull(p.learnedCadence)
+    }
+
+    @Test
+    fun forgetUploadsStartsLearningAgainButKeepsTheOverride() {
+        val p = policy(pump)
+        p.fastOverride = true
+        p.feed(T0, listOf(1.hours, 1.hours, 1.hours))
+        assertEquals(3, p.cadenceGaps.size)
+        p.forgetUploads()
+        assertTrue(p.cadenceGaps.isEmpty())
+        assertNull(p.observedCadence)
+        assertTrue(p.fastOverride)
+    }
+
+    @Test
+    fun timeAwayFromTheAppIsNeverAnUploadGap() {
+        val p = policy(pump)
+        p.markPolled(T0)
+        p.onSuccess(T0, uploadAt = T0 - 2.minutes)
+        p.resume()
+        // three hours later, uploads every 5 minutes meanwhile; only the newest is seen
+        val back = T0 + 3.hours
+        p.markPolled(back)
+        p.onSuccess(back, uploadAt = back - 1.minutes)
+        assertTrue(p.cadenceGaps.isEmpty())
+        // staying open, the next upload is a real gap
+        p.markPolled(back + 5.minutes)
+        p.onSuccess(back + 5.minutes, uploadAt = back + 4.minutes)
+        assertEquals(listOf(5.minutes), p.cadenceGaps)
+    }
+
+    @Test
+    fun theNewestUploadsAgeIsSampledOncePerOpening() {
+        val p = policy(pump)
+        p.markPolled(T0)
+        p.onSuccess(T0, uploadAt = T0 - 30.minutes)
+        // polls while open are timed to uploads and add no sample
+        p.markPolled(T0 + 31.minutes)
+        p.onSuccess(T0 + 31.minutes, uploadAt = T0 + 30.minutes)
+        assertEquals(listOf(30.minutes), p.openUploadAges)
+        p.resume()
+        // an upload with no new events still counts at an opening, and anchors the next gap
+        p.markPolled(T0 + 50.minutes)
+        p.onSuccess(T0 + 50.minutes, uploadAt = null, newestUpload = T0 + 30.minutes)
+        assertEquals(listOf(30.minutes, 20.minutes), p.openUploadAges)
+        // opening again before the next upload: the same upload is not sampled twice
+        p.resume()
+        p.markPolled(T0 + 55.minutes)
+        p.onSuccess(T0 + 55.minutes, uploadAt = null, newestUpload = T0 + 30.minutes)
+        assertEquals(listOf(30.minutes, 20.minutes), p.openUploadAges)
+        p.markPolled(T0 + 91.minutes)
+        p.onSuccess(T0 + 91.minutes, uploadAt = T0 + 90.minutes)
+        assertEquals(listOf(60.minutes), p.cadenceGaps.takeLast(1))
+    }
+
+    @Test
+    fun turningOnTheOverridePullsAnHourlyWaitIn() {
+        val p = policy(pump)
+        p.feed(T0, listOf(1.hours, 1.hours, 1.hours))
+        var t = T0 + 3.hours
+        // let the probes for a switch to 5-minute uploads pass without one
+        repeat(2) {
+            t = p.nextPollAt()!!
+            p.markPolled(t)
+            p.onSuccess(t)
+        }
+        assertTrue(p.nextPollAt()!! > t + 30.minutes)
+        p.fastOverride = true
+        assertTrue(p.nextPollAt()!! <= t + 5.minutes)
     }
 
     @Test

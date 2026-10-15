@@ -10,7 +10,7 @@ import Foundation
 /// output. Nothing here measures, converts or calculates; every value, age,
 /// tier and estimate mark is one the shared module or the existing content
 /// rules already decided. The one rule of its own is the pump report age's
-/// colour (30 and 45 minutes), which only colours an age the shared module counted.
+/// colour (10 and 20 minutes), which only colours an age the shared module counted.
 struct DashboardContent: Equatable {
 
     /// Stable destination for every overview element. Raw values are view IDs; keep them stable.
@@ -62,7 +62,6 @@ struct DashboardContent: Equatable {
         /// "1h ago" since the last bolus, or "".
         var lastBolusAgeText: String = ""
         var glucoseSource: String
-        var cgmCheckedText: String
         /// The app's check line, as the navigation bar shows it ("Checked 2m ago").
         var checkLine: String
         var problems: [String]
@@ -159,16 +158,25 @@ struct DashboardContent: Equatable {
             : [.glucose, .average, .timeInRange]
     }
 
-    /// The pump report's age in colour, as on the desktop board: green while
-    /// recent, yellow ("Late") from 30 minutes, red ("Stale") from 45, until the
-    /// next report arrives. With no report: grey, no word.
-    static let pumpAgeLateAfter = 30
-    static let pumpAgeStaleAfter = 45
+    /// The pump report's age in colour: green while recent, yellow ("Late")
+    /// once an upload is overdue, red ("Stale") once the shared module dims
+    /// pump values, until the next report arrives. With no report: grey, no word.
+    ///
+    /// Uploads about every 5 minutes (Sugarmate): yellow at 10 minutes, when
+    /// IOB and the reservoir switch to estimates, red at 20. Hourly uploads:
+    /// yellow 15 minutes after the expected upload, red at 90 minutes. While
+    /// the rhythm is still being learned (interval 0), the hourly limits.
+    static func pumpAgeLimits(uploadIntervalMinutes: Int) -> (late: Int, stale: Int) {
+        let interval = uploadIntervalMinutes > 0 ? uploadIntervalMinutes : 60
+        if interval <= 15 { return (max(10, interval * 2), max(20, interval * 4)) }
+        return (interval + 15, interval + max(interval / 2, 15))
+    }
 
-    static func pumpAgeTier(minutes: Int, timeUnknown: Bool = false) -> (tone: Tone, word: String?) {
+    static func pumpAgeTier(minutes: Int, timeUnknown: Bool = false, uploadIntervalMinutes: Int = 5) -> (tone: Tone, word: String?) {
+        let limits = pumpAgeLimits(uploadIntervalMinutes: uploadIntervalMinutes)
         if minutes < 0 { return (.muted, nil) }
-        if minutes >= pumpAgeStaleAfter { return (.critical, "Stale") }
-        if minutes >= pumpAgeLateAfter { return (.caution, "Late") }
+        if minutes >= limits.stale { return (.critical, "Stale") }
+        if minutes >= limits.late { return (.caution, "Late") }
         // Only the upload time is known: the values are at least this old, so never "on time".
         return timeUnknown ? (.caution, "Time unknown") : (.positive, nil)
     }
@@ -283,7 +291,8 @@ struct DashboardContent: Equatable {
                                          + ", \(DayStatsContent.speakable(iobSpokenDetail).lowercased())"))
             topBar.append(tile("bolus", .bolus, "Bolus", bolus, value: bolusAmount, detail: bolusAgo))
             topBar.append(tile("battery", .battery, "Battery", battery))
-            let age = Self.pumpAgeTier(minutes: pumpAge == nil ? -1 : i.pumpDataAgeMinutes, timeUnknown: pin.pumpDataTimeIsUpload)
+            let age = Self.pumpAgeTier(minutes: pumpAge == nil ? -1 : i.pumpDataAgeMinutes, timeUnknown: pin.pumpDataTimeIsUpload,
+                                       uploadIntervalMinutes: pin.uploadIntervalMinutes)
             topBar.append(OverviewItem(
                 id: "pumpdata", destination: .sync, label: "Pump data", value: pumpAge ?? Self.noValue,
                 unit: nil, badge: nil, detail: nil, tone: age.tone, levelWord: age.word,
@@ -336,10 +345,8 @@ struct DashboardContent: Equatable {
                                    tone: h.delayed || !h.hasReading ? .caution : .normal))
         }
         if !i.readingAgeText.isEmpty {
-            glucoseRows.append(Row(id: "source", label: "Source",
-                                   value: i.glucoseSource == "Pump" ? "CGM via pump upload" : "Dexcom Share"))
+            glucoseRows.append(Row(id: "source", label: "Source", value: "CGM via pump upload"))
         }
-        if !i.cgmCheckedText.isEmpty { glucoseRows.append(Row(id: "checked", label: "Dexcom checked", value: i.cgmCheckedText)) }
         if !h.summary.isEmpty { glucoseRows.append(Row(id: "pattern", label: "Recent pattern", value: h.summary)) }
         cards.append(Card(
             id: .glucose, title: CardID.glucose.title, symbol: CardID.glucose.symbol,
@@ -520,7 +527,7 @@ struct DashboardContent: Equatable {
                             : [i.readingAgeText, i.readingClockText].filter { !$0.isEmpty }.joined(separator: " · "),
                         tone: h.delayed || !h.hasReading ? .caution : .normal),
                 ] + (i.readingAgeText.isEmpty ? [] : [
-                    Row(id: "source", label: "Source", value: i.glucoseSource == "Pump" ? "CGM via pump upload" : "Dexcom Share"),
+                    Row(id: "source", label: "Source", value: "CGM via pump upload"),
                 ]),
                 lists: [],
                 note: "The session start comes from the pump's log; \"---\" means it is not known or no session is running.",
@@ -557,13 +564,14 @@ struct DashboardContent: Equatable {
         syncRows.append(Row(id: "cgm", label: "Last CGM reading",
                             value: clockOrDash([i.readingAgeText, i.readingClockText].filter { !$0.isEmpty }.joined(separator: " · ")),
                             tone: h.delayed || !h.hasReading ? .caution : .normal))
-        syncRows.append(Row(id: "dexcom", label: "Dexcom checked", value: clockOrDash(i.cgmCheckedText)))
         syncRows.append(Row(id: "app", label: "Dashboard", value: i.checkLine))
         let problems = ListSection(title: "Problems", items: i.problems.enumerated().map { n, text in
             ListItem(id: "problem-\(n)", symbol: "exclamationmark.triangle", title: text, detail: "", time: "", tone: .critical, spoken: text)
         }, empty: "None")
         // The same age, colour and word as PUMP DATA in the top bar.
-        let syncAge = Self.pumpAgeTier(minutes: pumpAge == nil ? -1 : i.pumpDataAgeMinutes, timeUnknown: pin.pumpDataTimeIsUpload)
+        let syncAge = Self.pumpAgeTier(minutes: pumpAge == nil ? -1 : i.pumpDataAgeMinutes, timeUnknown: pin.pumpDataTimeIsUpload,
+                                       uploadIntervalMinutes: pin.uploadIntervalMinutes)
+        let ageLimits = Self.pumpAgeLimits(uploadIntervalMinutes: pin.uploadIntervalMinutes)
         cards.append(Card(
             id: .sync, title: CardID.sync.title, symbol: CardID.sync.symbol,
             value: i.showsPump ? (pumpAge ?? Self.noValue) : i.checkLine, unit: nil, badge: nil,
@@ -572,7 +580,7 @@ struct DashboardContent: Equatable {
             summary: i.showsPump ? p.freshness : i.checkLine, timestamp: i.showsPump ? pumpAsOf : nil,
             rows: syncRows, lists: [problems],
             note: i.showsPump
-                ? "Pump data turns yellow at 30 minutes and red at 45, until the next report. The pump uploads to Tandem \(pin.uploadCadenceText); Dexcom shares a reading every five minutes."
+                ? "Pump data turns yellow at \(ageLimits.late) minutes and red at \(ageLimits.stale), until the next report. The pump uploads to Tandem \(pin.uploadCadenceText), bringing its CGM readings with it."
                 : nil,
             spoken: i.showsPump
                 ? "Data synchronization, pump data \(pumpAge.map { DayStatsContent.speakable($0) } ?? "not available")\(syncAge.word.map { ", \($0.lowercased())" } ?? "")"

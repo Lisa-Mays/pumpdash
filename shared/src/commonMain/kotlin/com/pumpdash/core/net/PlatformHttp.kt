@@ -9,6 +9,6 @@ import io.ktor.client.HttpClientConfig
  * Each platform names its engine and makes sure the networking layer keeps
  * nothing on disk: pump and glucose responses are health data and live only
  * where the app stores them itself, locked to the phone. What is sent to
- * Tandem and Dexcom does not depend on the platform.
+ * Tandem does not depend on the platform.
  */
 internal expect fun platformHttpClient(config: HttpClientConfig<*>.() -> Unit): HttpClient

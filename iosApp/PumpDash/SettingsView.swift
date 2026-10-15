@@ -13,6 +13,21 @@ struct SettingsView: View {
         SegmentOption(value: true, label: "mmol/L", spoken: "millimoles per liter"),
     ]
 
+    /// How often the pump uploads, as PumpDash has learned it.
+    private var uploadRhythm: String {
+        if model.demoMode { return "Every 5 minutes (demo)" }
+        // What the uploads show, not the switch, so the user can see whether linking worked.
+        let text = model.stack.learnedUploadText()
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    private static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+
     private var unitsPicker: some View {
         SegmentedPicker(title: "Units", options: Self.units, selection: $showMmol)
     }
@@ -29,7 +44,7 @@ struct SettingsView: View {
                             .foregroundStyle(Palette.critical)
                             .disabled(model.demoMode)
                     } else {
-                        Button("Sign in with Tandem") { dismiss(); model.showTandemSignIn = true }
+                        Button("Sign in with Tandem") { model.signInFromSettings() }
                             .disabled(model.demoMode)
                     }
                     Picker("Region", selection: $tandemRegion) {
@@ -45,25 +60,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     ListHeader(text: "Tandem")
-                }
-                .clinicalRow()
-
-                Section {
-                    if model.dexcomConfigured {
-                        LabeledContent("Account") {
-                            Text(model.demoMode ? "Hidden in Demo Mode" : model.dexcomUsername ?? "Dexcom Share").textRole(.callout)
-                        }
-                        Button("Update password") { dismiss(); model.showDexcomSignIn = true }
-                            .disabled(model.demoMode)
-                        Button("Remove", role: .destructive) { model.removeDexcom() }
-                            .foregroundStyle(Palette.critical)
-                            .disabled(model.demoMode)
-                    } else {
-                        Button("Add Dexcom Share") { dismiss(); model.showDexcomSignIn = true }
-                            .disabled(model.demoMode)
-                    }
-                } header: {
-                    ListHeader(text: "Dexcom")
                 }
                 .clinicalRow()
 
@@ -92,37 +88,54 @@ struct SettingsView: View {
                 } header: {
                     ListHeader(text: "Demo")
                 } footer: {
-                    ListFooter(text: "Shows sample data so PumpDash can be explored or shown without a pump or CGM. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem or Dexcom, and account changes are paused. Your sign-ins and real data are kept and come back when you turn it off.")
+                    ListFooter(text: "Shows sample data so PumpDash can be explored or shown without a pump. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem, and account changes are paused. Your sign-in and real data are kept and come back when you turn it off.")
                 }
                 .clinicalRow()
 
                 Section {
+                    LabeledContent("Pump uploads") {
+                        Text(uploadRhythm).textRole(.metricInline, color: Palette.textSecondary)
+                    }
+                    Toggle("Tandem Source is linked with Sugarmate", isOn: Binding(
+                        get: { model.fiveMinuteUploadsConfirmed },
+                        set: { model.setFiveMinuteUploadsConfirmed($0) }
+                    ))
+                    .tint(Palette.accent)
+                    .disabled(model.demoMode)
+                    if let url = PumpDashConfig.sugarmateDownloadURL { Link("Get Sugarmate", destination: url) }
+                    if let url = PumpDashConfig.sugarmateHelpURL { Link("How to link Sugarmate to Tandem Source", destination: url) }
                     LabeledContent("Next check") {
                         Text(model.demoMode ? "Paused in Demo Mode" : model.nextPollDate().formatted(date: .omitted, time: .shortened))
                             .textRole(.metricInline, color: Palette.textSecondary)
                     }
                 } header: {
-                    ListHeader(text: "Polling")
+                    ListHeader(text: "Updates")
                 } footer: {
-                    ListFooter(text: "PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.")
+                    ListFooter(text: "On its own a Tandem pump uploads to Tandem Source about once an hour. With Sugarmate linked to your Tandem Source account it uploads about every 5 minutes. PumpDash learns which from the first few uploads; turn this on once Sugarmate is linked and PumpDash checks every 5 minutes straight away. PumpDash refreshes each time you open it and, while it is open, checks Tandem in time for each expected upload. Nothing runs while the app is closed.")
                 }
                 .clinicalRow()
 
                 Section {
                     if let url = PumpDashConfig.privacyPolicyURL {
-                        Link("Privacy policy", destination: url)
+                        Link("Privacy Policy", destination: url)
                     }
                     Button("Delete all data", role: .destructive) { showDeleteConfirm = true }
                         .foregroundStyle(Palette.critical)
                 } header: {
                     ListHeader(text: "Data & privacy")
                 } footer: {
-                    ListFooter(text: "Your Tandem and Dexcom sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both and erases everything stored here.")
+                    ListFooter(text: "Your Tandem sign-in and all glucose, insulin and pump data stay on this device and are sent only to Tandem. Deleting signs you out, erases everything stored here and returns PumpDash to its first-run screens.")
                 }
                 .clinicalRow()
 
                 Section {
-                    Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.")
+                    NavigationLink("About the numbers") { AboutNumbersView() }
+                    if let url = PumpDashConfig.termsURL { Link("Terms of Use", destination: url) }
+                    if let url = PumpDashConfig.supportURL { Link("Support", destination: url) }
+                    LabeledContent("Version") {
+                        Text(Self.appVersion).textRole(.metricInline, color: Palette.textSecondary)
+                    }
+                    Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care. Not a medical device. Never use it to make treatment decisions.")
                         .textRole(.caption)
                 } header: {
                     ListHeader(text: "About")
@@ -137,7 +150,7 @@ struct SettingsView: View {
                 Button("Delete everything", role: .destructive) { model.deleteAllData() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.")
+                Text("Signs out of Tandem and erases all stored readings and pump data on this device. This cannot be undone.")
             }
             .clinicalList()
             .demoBanner()

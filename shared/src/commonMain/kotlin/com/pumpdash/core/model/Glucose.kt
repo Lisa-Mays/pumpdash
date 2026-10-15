@@ -111,22 +111,3 @@ enum class GlucoseSource { Cgm, Pump }
 /** Urgency tier for device/status values; drives calm -> amber -> red styling in each UI. */
 @Serializable
 enum class StatusLevel { Ok, Warn, Danger }
-
-@Serializable
-enum class DexcomRegion { US, OUS, JP }
-
-@Serializable
-data class DexcomCredentials(
-    val username: String,
-    val password: String,
-    val region: DexcomRegion,
-) {
-    /** Never log or display the password. */
-    override fun toString(): String = "DexcomCredentials(username=$username, region=$region)"
-
-    companion object {
-        private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-        fun encode(c: DexcomCredentials): String = json.encodeToString(serializer(), c)
-        fun decode(text: String): DexcomCredentials? = runCatching { json.decodeFromString(serializer(), text) }.getOrNull()
-    }
-}

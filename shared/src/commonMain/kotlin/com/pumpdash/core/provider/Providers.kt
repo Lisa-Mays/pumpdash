@@ -38,7 +38,7 @@ data class CgmState(
 )
 
 interface CgmProvider {
-    /** Short machine name, e.g. "dexcom", "demo". */
+    /** Short machine name, e.g. "demo". */
     val id: String
 
     /** Verify credentials and prime the connection. Throws on bad credentials. */
@@ -84,7 +84,7 @@ interface PumpProvider {
      */
     fun cachedState(): JsonObject?
 
-    /** Raw state -> display state, estimating values between uploads. */
+    /** Raw state -> display state; values are estimated only once the pump's report is over 10 minutes old. */
     fun estimate(state: JsonObject): PumpStatus
 
     /** Full event refetch. */

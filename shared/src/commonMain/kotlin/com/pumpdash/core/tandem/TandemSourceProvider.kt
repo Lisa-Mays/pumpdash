@@ -68,8 +68,8 @@ expect fun platformTandemStateCache(group: String?): StateCache?
  *     pull is a couple hundred events instead of ~19k. A full pull still
  *     runs every 24 hours, on a pump change and on a pump clock change;
  *  3. when to poll at all is decided by [PollingPolicy] ([PUMP_POLICY]),
- *     which learns the pump's upload cadence (hourly, or about every 5
- *     minutes with Sugarmate connected) and backs off on any failure. Only
+ *     which learns the pump's upload rhythm (about every 5 minutes, give or
+ *     take, with Sugarmate connected) and backs off on any failure. Only
  *     uploads that bring new events count toward the cadence: the pump also
  *     uploads at each profile time-segment boundary with nothing new. The
  *     learned gaps are kept in the saved state, so a relaunch keeps the cadence.
@@ -144,7 +144,7 @@ class TandemSourceProvider(
             val maxEvent = meta.maxDateWithEvents
             val isNew = maxEvent != null && maxEvent != lastSeenMax
             // Also fetch while nothing is cached: if the pull at connect failed,
-            // waiting for the next upload could leave the screen empty for an hour.
+            // waiting for the next upload would leave the screen empty until it lands.
             val needsFetch = maxEvent != null && (maxEvent != lastMaxEvent || rawCache.isEmpty())
             if (needsFetch) {
                 fetchEvents(now, forceFull = false)
@@ -154,7 +154,7 @@ class TandemSourceProvider(
             if (isNew) lastSeenMax = maxEvent
             // An upload with no new events leaves the schedule alone. Before the
             // state is built, so the saved cadence includes this upload's gap.
-            policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null)
+            policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null, newestUpload = meta.lastUploadedAt)
             val s = rebuildState(now, meta)
             polledOnce = true
             cache?.save(s)
@@ -231,6 +231,7 @@ class TandemSourceProvider(
         lastSeenMax = null
         lastMaxEvent = null
         policy.reset()
+        policy.forgetUploads()
         cache?.clear()
     }
 
@@ -377,6 +378,7 @@ class TandemSourceProvider(
             lastSeenMax?.let { put("lastSeenMax", it) }
             lastMaxEvent?.let { put("lastMaxEvent", it) }
             put("cadenceGapsSeconds", JsonArray(policy.cadenceGaps.map { JsonPrimitive(it.inWholeSeconds) }))
+            put("openUploadAgesSeconds", JsonArray(policy.openUploadAges.map { JsonPrimitive(it.inWholeSeconds) }))
             put("events", JsonArray(sorted))
         }
         state = s
@@ -399,6 +401,9 @@ class TandemSourceProvider(
         (saved["cadenceGapsSeconds"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
             ?.let { policy.restoreCadence(it) }
+        (saved["openUploadAgesSeconds"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
+            ?.let { policy.restoreOpenUploadAges(it) }
         rawCache = LinkedHashMap<String, JsonObject>().also { m ->
             (saved["events"] as? JsonArray)?.forEach { el -> (el as? JsonObject)?.let { m[keyOf(it)] = it } }
         }
@@ -450,20 +455,23 @@ class TandemSourceProvider(
         val IDLE_CHECK: Duration = 5.minutes
 
         /**
-         * The pump uploads hourly, or about every 5 minutes, give or take,
-         * with Sugarmate connected and Tandem as its data source. The policy
-         * learns the period and how early or late uploads land against it
-         * from the last 24 gaps (2 hours at 5-minute uploads). With the rhythm
-         * unknown or hourly it polls every 15 minutes (hourly: just past the
-         * expected upload), plus two looks 5:45 and 7:15 after each upload
-         * that find a 5-minute rhythm at its first upload; slower polling only
-         * ever sees the newest upload, so it would measure its own interval
-         * instead. Once the 5-minute rhythm is learned, polls spread 45-90 s
-         * apart across its landing window, then every minute for one period
-         * past it.
+         * The pump uploads about once an hour, or about every 5 minutes, give
+         * or take, once Sugarmate is linked to the user's Tandem Source account.
+         * The policy learns the period and how early or late uploads land
+         * against it from the last 24 gaps (2 hours at 5-minute uploads).
+         * Until the rhythm is learned, or while it is hourly, it looks 5:45 and
+         * 7:15 after each upload, where the next 5-minute upload would land, so
+         * a switch to 5-minute uploads is found at its first upload; otherwise
+         * every 15 minutes while learning, and just past the expected upload
+         * once hourly is learned. Once the 5-minute rhythm is learned, polls
+         * spread 45-90 s apart across its landing window, then every minute
+         * for one period past it, then every 3 minutes, then every 15. With
+         * [PollingPolicy.fastOverride] on (the user says Sugarmate is linked),
+         * the base is 5 minutes and an hourly rhythm never makes it wait.
          */
         val PUMP_POLICY = PollingConfig(
             baseInterval = 15.minutes,
+            fastBaseInterval = 5.minutes,
             minInterval = 45.seconds,
             maxInterval = 2.hours,
             uploadGrace = 2.minutes,

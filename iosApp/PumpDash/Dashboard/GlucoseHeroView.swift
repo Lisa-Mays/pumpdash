@@ -157,7 +157,7 @@ extension GlucoseHeroContent.Input {
             summaryMmolText: d.summaryMmolText,
             showMmol: showMmol,
             cgmFreshness: d.cgmFreshness,
-            cgmCheckedText: d.cgmCheckedText
+            pumpCheckedText: d.pumpCheckedText
         )
     }
 }

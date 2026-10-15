@@ -2,6 +2,7 @@ package com.pumpdash.core.demo
 
 import com.pumpdash.core.dashboard.DisplayModel
 import com.pumpdash.core.dashboard.DisplayModelBuilder
+import com.pumpdash.core.dashboard.UploadMode
 import com.pumpdash.core.math.GlucoseMath
 import com.pumpdash.core.math.Trend
 import com.pumpdash.core.model.BasalPoint
@@ -67,13 +68,14 @@ object DemoScenario {
             windowHours = windowHours,
             pumpConfigured = true,
             alert = "",
-            cgmCheckedAt = checked,
             pumpCheckedAt = checked,
-            cgmConfigured = true,
+            // Uploads every 5 minutes, as with Sugarmate linked: never the hourly suggestion.
+            pumpCadence = UPLOAD_EVERY,
+            pumpUploadMode = UploadMode.FiveMinute,
         ).copy(isDemo = true, disclaimer = DISCLAIMER)
     }
 
-    /** The sample snapshot at [now]: 25 hours of readings and the pump as of its last hourly upload. */
+    /** The sample snapshot at [now]: 25 hours of readings and the pump as of its last 5-minute upload. */
     fun snapshot(now: Instant, zone: TimeZone): DashboardSnapshot {
         val history = readings(now, zone)
         val upload = lastUpload(now)
@@ -115,8 +117,9 @@ object DemoScenario {
             lastUploadTime = upload,
             activeExtendedBolus = null,
             dataTime = dataTime,
-            iobEstimated = true,
-            insulinEstimated = true,
+            // Reported a few minutes ago, so shown as the pump said: no estimates.
+            iobEstimated = false,
+            insulinEstimated = false,
             highThreshold = HIGH,
             lowThreshold = LOW,
             siteChangeDays = SITE_EVERY_DAYS,
@@ -278,10 +281,11 @@ object DemoScenario {
 
     // --- devices -------------------------------------------------------------------------------
 
-    /** The pump uploads hourly, a few minutes past the hour. */
+    /** The pump uploads every 5 minutes, a couple of minutes past each 5-minute mark. */
     private fun lastUpload(now: Instant): Instant {
         val offset = UPLOAD_OFFSET.inWholeSeconds
-        return Instant.fromEpochSeconds((now.epochSeconds - offset).floorDiv(3600L) * 3600L + offset)
+        val every = UPLOAD_EVERY.inWholeSeconds
+        return Instant.fromEpochSeconds((now.epochSeconds - offset).floorDiv(every) * every + offset)
     }
 
     /**
@@ -326,8 +330,9 @@ object DemoScenario {
     private val READING_OFFSET = 90.seconds
     /** The app's check answers shortly after each reading. */
     private val CHECK_AFTER_READING = 20.seconds
-    private val UPLOAD_OFFSET = 12.minutes
-    private val REPORT_BEFORE_UPLOAD = 3.minutes
+    private val UPLOAD_EVERY = 5.minutes
+    private val UPLOAD_OFFSET = 2.minutes
+    private val REPORT_BEFORE_UPLOAD = 150.seconds
     private val BASAL_STEP = 15.minutes
 
     private const val BASELINE = 112.0
