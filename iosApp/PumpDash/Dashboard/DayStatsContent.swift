@@ -16,13 +16,14 @@ struct DayStatsContent: Equatable {
         var lowLine: Int
         var highLine: Int
         var iobText: String
-        var iobIsEstimated: Bool
+        /// The shared module's AgeTier for IOB, by the age of the pump report it came from.
+        var iobAgeTier: String
+        /// "4m ago" since that report, or "" without a report time.
+        var iobAgeText: String
         var carbsText: String
         var pumpDataText: String
         /// The shared module's pump freshness, judged by the pump's own report time.
         var pumpFreshness: String
-        /// The estimated IOB is from a report too old to project.
-        var iobWithheld: Bool
         /// The pump has reported since midnight; otherwise today's carbs are unknown.
         var carbsCoverToday: Bool
         /// Hours of the last 24 with readings.
@@ -63,6 +64,8 @@ struct DayStatsContent: Equatable {
         let barFraction: Double?
         let spokenLabel: String
         let spokenValue: String
+        /// How old the value's report is, as a colour; nil for values judged otherwise. IOB only.
+        var ageTier: AgeTier? = nil
     }
 
     static let noValue = "---"
@@ -127,27 +130,19 @@ struct DayStatsContent: Equatable {
                 : "Not available, not enough readings"
         )
 
-        // IOB: estimated (projected forward from the pump's last report) is
-        // marked apart from reported, in the badge and the subtitle.
-        // Withheld: projected from a report too old to say anything about now.
-        let iobAvailable = i.iobText != Self.noValue && !i.iobWithheld
+        // IOB: always the pump's own number, at any age, never estimated or
+        // hidden. Its colour (ageTier) says how old the report it came from is,
+        // and the subtitle says the same age in words.
+        let iobAvailable = i.iobText != Self.noValue
         let iobSplit = iobAvailable ? Self.split(i.iobText) : (value: Self.noValue, unit: nil)
-        let iobWhat: String
-        if i.iobIsEstimated {
-            iobWhat = pumpIsStale ? "Estimated · last pump data" : "Estimated · pump data"
-        } else {
-            iobWhat = pumpIsStale ? "Last pump report" : "Pump report"
-        }
         let iobSubtitle: String
-        if i.iobWithheld && i.iobText != Self.noValue {
-            iobSubtitle = "Pump data too old to estimate"
-        } else if !iobAvailable {
+        if !iobAvailable {
             iobSubtitle = "No pump data"
-        } else if let pumpAge {
-            iobSubtitle = i.iobIsEstimated ? "\(iobWhat) \(pumpAge)" : "\(iobWhat) · \(pumpAge)"
+        } else if i.iobAgeText.isEmpty {
+            // A value with no report time: shown red, never presented as current.
+            iobSubtitle = "Pump report · time unknown"
         } else {
-            // A value with no pump time at all: never presented as current.
-            iobSubtitle = "\(i.iobIsEstimated ? "Estimated" : iobWhat) · time unknown"
+            iobSubtitle = "Pump report · \(i.iobAgeText)"
         }
         let iob = Metric(
             kind: .iob,
@@ -155,15 +150,16 @@ struct DayStatsContent: Equatable {
             value: iobSplit.value,
             unit: iobAvailable ? iobSplit.unit : nil,
             available: iobAvailable,
-            valueIsMuted: !iobAvailable || pumpIsStale,
+            valueIsMuted: !iobAvailable,
             subtitle: iobSubtitle,
-            subtitleIsWarning: iobAvailable && pumpIsStale,
-            badge: iobAvailable && i.iobIsEstimated ? "Est." : nil,
+            subtitleIsWarning: false,
+            badge: nil,
             barFraction: nil,
             spokenLabel: "Insulin on board",
             spokenValue: iobAvailable
                 ? "\(Self.speakable(i.iobText)), \(Self.speakable(iobSubtitle))"
-                : "Not available, \(iobSubtitle.lowercased())"
+                : "Not available, \(iobSubtitle.lowercased())",
+            ageTier: iobAvailable ? AgeTier(shared: i.iobAgeTier) : nil
         )
 
         // Today's carbs are known only up to the pump's last report: with no

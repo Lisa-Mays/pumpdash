@@ -33,13 +33,26 @@ class DemoScenarioTest {
         assertEquals("", d.alertText)
         assertEquals(ConnectionStatus.Connected.name, d.connection)
         for (text in listOf(d.batteryText, d.insulinText, d.iobText, d.lastBolusText, d.basalText,
-            d.controlIqText, d.userModeText, d.siteAgeText, d.cgmSessionAgeText, d.averageText, d.timeInRangeText)) {
+            d.controlIqText, d.userModeText, d.siteAgeText, d.cgmSessionAgeText, d.siteDueText, d.sensorDueText,
+            d.averageText, d.timeInRangeText)) {
             assertNotEquals("---", text)
         }
         assertEquals(24, d.statsCoverageHours)
         assertTrue(d.chartPoints.size in 30..37, "${d.chartPoints.size} points in 3 hours")
         assertTrue(d.basalPoints.isNotEmpty())
         assertTrue(d.eventLog.isNotEmpty())
+    }
+
+    @Test
+    fun theDemoCountsDownToTheAppsIntervals() {
+        val usual = DemoScenario.display(T0, utc, 3)
+        val daily = DemoScenario.display(T0, utc, 3, siteChangeDays = 1, sensorDays = 15)
+        assertEquals(3, usual.siteChangeDays)
+        assertEquals(1, daily.siteChangeDays)
+        assertEquals(15, daily.sensorDays)
+        assertEquals(usual.siteAgeText, daily.siteAgeText)
+        assertNotEquals(usual.siteDueText, daily.siteDueText)
+        assertNotEquals(usual.sensorDueText, daily.sensorDueText)
     }
 
     @Test

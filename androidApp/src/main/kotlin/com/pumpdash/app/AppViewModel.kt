@@ -36,6 +36,12 @@ data class UiState(
     val fiveMinuteUploadsConfirmed: Boolean = false,
     /** The pump uploads hourly: suggest linking Sugarmate (see considerSugarmatePrompt). */
     val showSugarmatePrompt: Boolean = false,
+    /** Days between site changes, and of sensor life, that the countdowns run to. */
+    val siteChangeDays: Int = 3,
+    val sensorDays: Int = 10,
+    /** Site and Sensor show the time until the next change instead of since the last (tapped to switch). */
+    val siteShowsDue: Boolean = false,
+    val sensorShowsDue: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -48,6 +54,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             demoMode = prefs.demoMode,
             agreedToNotice = prefs.hasAgreedToNotice,
             fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed,
+            siteChangeDays = prefs.siteChangeDays,
+            sensorDays = prefs.sensorDays,
+            siteShowsDue = prefs.siteShowsDue,
+            sensorShowsDue = prefs.sensorShowsDue,
         ),
     )
     val state: StateFlow<UiState> = _state
@@ -60,6 +70,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = prefs.demoMode
         stack.fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed
+        stack.siteChangeDays = prefs.siteChangeDays
+        stack.sensorDays = prefs.sensorDays
         viewModelScope.launch {
             val cached = stack.loadCached()
             _state.update { it.copy(display = cached) }
@@ -69,7 +81,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         minuteJob = viewModelScope.launch {
             while (isActive) {
-                delay(60_000)
+                delay(msUntilCheckMinuteChanges(_state.value.display))
                 // Keep the window the user picked; stack.display() would snap back to 3 h.
                 _state.update { it.copy(display = stack.display(it.chartHours)) }
             }
@@ -104,6 +116,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.fiveMinuteUploadsConfirmed = false
             prefs.sugarmatePromptDismissedAt = 0L
             stack.fiveMinuteUploadsConfirmed = false
+            prefs.clearConsumables()
+            stack.siteChangeDays = prefs.siteChangeDays
+            stack.sensorDays = prefs.sensorDays
             sugarmatePromptShownThisLaunch = false
             // Clearing stops polling; restart it so a new sign-in in this session is checked.
             resumeBackground()
@@ -112,6 +127,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     display = stack.display(it.chartHours), problems = emptyList(), agreedToNotice = false, screen = Screen.Dashboard,
                     demoMode = false, fiveMinuteUploadsConfirmed = false, showSugarmatePrompt = false,
+                    siteChangeDays = prefs.siteChangeDays, sensorDays = prefs.sensorDays,
+                    siteShowsDue = false, sensorShowsDue = false,
                 )
             }
         }
@@ -163,6 +180,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Dropped when the window or Demo Mode changed while it was fetched.
             _state.update { if (it.chartHours == hours && model.isDemo == it.demoMode) it.copy(display = model) else it }
         }
+    }
+
+    /**
+     * Milliseconds until the check line's whole minute next changes ("just now"
+     * to "1 minute ago", "1 minute ago" to "2 minutes ago"), plus a quarter
+     * second so the rebuild is past the boundary. A plain minute timer started
+     * at some other moment would leave "just now" up for almost two minutes.
+     * After a new check the next wait is measured from it, so the redraws
+     * realign by themselves. A minute when nothing has been checked yet.
+     */
+    private fun msUntilCheckMinuteChanges(d: DisplayModel?): Long {
+        val checked = d?.checkedEpochMillis ?: 0L
+        val age = System.currentTimeMillis() - checked
+        if (checked <= 0L || age < 0L) return MINUTE_MS
+        return MINUTE_MS - age % MINUTE_MS + 250L
     }
 
     private fun apply(model: DisplayModel) {
@@ -288,6 +320,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!on) refreshOnOpen()
     }
 
+    // --- consumables ---------------------------------------------------------
+
+    /** Settings' site-change interval (1 to 3 days): the Site countdown follows at once. */
+    fun setSiteChangeDays(days: Int) {
+        if (days == _state.value.siteChangeDays) return
+        prefs.siteChangeDays = days
+        stack.siteChangeDays = days
+        _state.update { it.copy(siteChangeDays = days, display = stack.display(it.chartHours)) }
+    }
+
+    /** Settings' sensor life (10 or 15 days): the Sensor countdown follows at once. */
+    fun setSensorDays(days: Int) {
+        if (days == _state.value.sensorDays) return
+        prefs.sensorDays = days
+        stack.sensorDays = days
+        _state.update { it.copy(sensorDays = days, display = stack.display(it.chartHours)) }
+    }
+
+    /** Site: switch between the time since the last change and the time until the next. */
+    fun toggleSiteShowsDue() {
+        val on = !_state.value.siteShowsDue
+        prefs.siteShowsDue = on
+        _state.update { it.copy(siteShowsDue = on) }
+    }
+
+    /** Sensor: switch between the time since it started and the time until it is due. */
+    fun toggleSensorShowsDue() {
+        val on = !_state.value.sensorShowsDue
+        prefs.sensorShowsDue = on
+        _state.update { it.copy(sensorShowsDue = on) }
+    }
+
     fun setTandemRegion(region: String) {
         prefs.tandemRegion = region
     }
@@ -298,5 +362,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+        const val MINUTE_MS = 60_000L
     }
 }

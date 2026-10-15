@@ -23,8 +23,10 @@ object AboutTheNumbers {
                 "Sugarmate is linked to your Tandem Source account. PumpDash learns which from the " +
                 "uploads it sees (within about an hour with the app open, or after a couple of visits) " +
                 "and checks Tandem to match. Every value is as old as the pump's last upload, " +
-                "and each screen says when that was. After more than two missed uploads in a row the " +
-                "app shows \"Disconnected - Stale Data\" in red.",
+                "and each screen says when that was. The line at the top of Home says when PumpDash last " +
+                "heard back from Tandem, in whole minutes: green up to 10 minutes, yellow after 10, " +
+                "red after 15. After more than two missed uploads in a row it shows " +
+                "\"Disconnected - Stale Data\" in red.",
         ),
         InfoSection(
             "Glucose and trend arrow",
@@ -34,10 +36,10 @@ object AboutTheNumbers {
         ),
         InfoSection(
             "Insulin on board",
-            "While the pump's latest report is 10 minutes old or less, IOB is the pump's own number. " +
-                "Once it is older, PumpDash estimates it forward to now with a standard exponential " +
-                "insulin curve (5-hour action time, peak at 75 minutes) and marks it Est. It is not " +
-                "shown once the pump's data is more than 6 hours old.",
+            "IOB is always the pump's own number, exactly as it last reported it. PumpDash never " +
+                "estimates or adjusts it. Its colour says how old that report is: green up to 10 " +
+                "minutes, yellow after 10, red after 15. An old IOB does not include insulin " +
+                "delivered since, and some of it has already been used.",
         ),
         InfoSection(
             "Insulin remaining",

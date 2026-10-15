@@ -148,7 +148,22 @@ enum Palette {
         }
     }
 
+    /// An AgeTier as a colour: the app's green (the in-range teal) while fresh,
+    /// caution yellow while aging, critical red once old.
+    static func age(_ tier: AgeTier) -> Color {
+        switch tier {
+        case .fresh: return teal
+        case .aging: return caution
+        case .old: return critical
+        }
+    }
+
     // MARK: construction
+
+    /// A colour that is the same in every appearance.
+    fileprivate static func fixed(_ rgb: UInt32) -> Color {
+        Color(uiColor: UIColor(rgb: rgb))
+    }
 
     /// A colour that follows light/dark mode and Increase Contrast.
     static func dynamic(light: UInt32, dark: UInt32, lightHighContrast: UInt32? = nil, darkHighContrast: UInt32? = nil) -> Color {

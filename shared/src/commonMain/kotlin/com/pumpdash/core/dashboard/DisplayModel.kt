@@ -26,6 +26,7 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.native.ObjCName
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -129,7 +130,7 @@ data class DisplayModel(
      */
     val pumpIsStale: Boolean,
     /**
-     * Legacy: "IOB and insulin estimated since the last pump upload · pump data from
+     * Legacy: "Insulin estimated since the last pump upload · pump data from
      * 10/4 4:00 PM · not current", where "not current" follows [pumpIsStale]. New
      * screens build their lines from [pumpDataClockText], [lastUploadClockText] and the flags.
      */
@@ -158,8 +159,18 @@ data class DisplayModel(
     val disclaimer: String,
 
     // --- presentation flags (each mirrors a value above; nothing new is computed) ---
-    /** IOB was projected forward from the pump's last report, the same flag [pumpNoteText] words. */
-    val iobIsEstimated: Boolean = false,
+    /**
+     * Name of the [AgeTier] for [iobText], by the age of the pump report it
+     * came from ([iobAgeText]): "Fresh" (green) up to 10 minutes, "Aging"
+     * (yellow) to 15, "Old" (red) after that or with no report time. IOB is
+     * always the pump's own number and is never hidden for its age; this
+     * colour is how a screen says how old it is.
+     */
+    val iobAgeTier: String = AgeTier.Old.name,
+    /** "just now" / "4m ago" since the pump reported [iobText], or "" without one. */
+    val iobAgeText: String = "",
+    /** When the pump reported [iobText]: "9:30 PM", "10/4 9:30 PM" on another day, or "". */
+    val iobClockText: String = "",
     /** Insulin remaining was projected forward from the pump's last report, as [pumpNoteText] says. */
     val insulinIsEstimated: Boolean = false,
     /**
@@ -191,14 +202,24 @@ data class DisplayModel(
     val pumpDataTimeIsUpload: Boolean = false,
     /** When the pump last uploaded to Tandem: "9:32 PM", "10/4 9:32 PM", or "". */
     val lastUploadClockText: String = "",
-    /** "just now" / "2m ago" since that check ([checkFreshness]), or "" before one. */
+    /**
+     * "just now", "1 minute ago", "5 minutes ago", "2 hours ago" since the
+     * app's last successful check of Tandem, in whole units, or "" before one.
+     * The check line reads "Checked " plus this.
+     */
     val checkedText: String = "",
+    /** Name of the [AgeTier] for [checkedText], by the same whole minutes: the check line's colour. */
+    val checkAgeTier: String = AgeTier.Old.name,
+    /**
+     * When that check was, in epoch milliseconds, or 0 before one. Lets an
+     * app redraw exactly when [checkedText]'s minute changes, rather than on
+     * a minute timer that started at some other time.
+     */
+    val checkedEpochMillis: Long = 0L,
     /** "9:41 PM" for [checkedText], or "". */
     val checkedClockText: String = "",
     /** "just now" / "2m ago" since Tandem last answered, or "". */
     val pumpCheckedText: String = "",
-    /** The estimated IOB is from a report too old to project; [iobText] is kept but should not be shown. */
-    val iobWithheld: Boolean = false,
     /**
      * Insulin remaining is a calculation (cartridge fill minus delivery logged
      * since, then projected forward at the basal rate), floored at zero and
@@ -241,6 +262,26 @@ data class DisplayModel(
     val tandemUpdatesMissed: Boolean = false,
     /** "1h ago" since [lastBolusText]'s time, or "". */
     val lastBolusAgeText: String = "",
+
+    // --- consumable countdowns: the other side of [siteAgeText] and
+    // [cgmSessionAgeText], so a screen can switch between "since" and "until"
+    // without a rebuild. Measured from the same pump-log times. ---
+    /** "1d 6h left", "due now", "3h overdue", or "---": next site change, [siteChangeDays] after the last. */
+    val siteDueText: String = "---",
+    /** "Ok" until the site change is due, "Warn" from then on. */
+    val siteDueLevel: String = StatusLevel.Ok.name,
+    /** When the site change is due: "9:30 PM" today, "10/17 9:30 PM" on another day, or "". */
+    val siteDueClockText: String = "",
+    /** "7d left", "due now", "2h overdue", or "---": end of the sensor's life, [sensorDays] after its session started. */
+    val sensorDueText: String = "---",
+    /** "Ok" until the sensor is due, "Warn" from then on. */
+    val sensorDueLevel: String = StatusLevel.Ok.name,
+    /** When the sensor is due, as [siteDueClockText]. */
+    val sensorDueClockText: String = "",
+    /** Days between site changes that [siteDueText] counts to (the app's setting). */
+    val siteChangeDays: Int = DisplayModelBuilder.DEFAULT_SITE_CHANGE_DAYS,
+    /** Days of sensor life that [sensorDueText] counts to (the app's setting). */
+    val sensorDays: Int = DisplayModelBuilder.DEFAULT_SENSOR_DAYS,
 
     // --- mmol/L variants, parallel to the mg/dL fields above so the UI can
     // switch units instantly without a rebuild. Empty / "---" with no value.
@@ -318,6 +359,12 @@ object DisplayModelBuilder {
 
     const val DISCLAIMER = "Not a medical device. Values may be delayed or estimated. Never dose from this screen."
 
+    /** Site-change interval when the app has not set one: the usual three days. */
+    const val DEFAULT_SITE_CHANGE_DAYS = 3
+
+    /** Sensor life when the app has not set one: ten days, as a Dexcom G6 or G7. */
+    const val DEFAULT_SENSOR_DAYS = 10
+
     fun build(
         snapshot: DashboardSnapshot?,
         trend: ComputedTrend?,
@@ -332,6 +379,10 @@ object DisplayModelBuilder {
         pumpCadence: Duration? = null,
         /** What the app has learned about the pump's uploads; FiveMinute unless told otherwise. */
         pumpUploadMode: UploadMode = UploadMode.FiveMinute,
+        /** Days between site changes, for the site countdown (the app's setting). */
+        siteChangeDays: Int = DEFAULT_SITE_CHANGE_DAYS,
+        /** Days of sensor life, for the sensor countdown (the app's setting). */
+        sensorDays: Int = DEFAULT_SENSOR_DAYS,
     ): DisplayModel {
         val s = snapshot ?: DashboardSnapshot()
         val ranges = s.ranges
@@ -360,7 +411,7 @@ object DisplayModelBuilder {
         val dataTime = GlucoseMath.pumpDataTime(pump)
         val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now, pumpCadence)
         // Each source judged on its own cadence; the pump never by the CGM link.
-        val pumpFresh = Freshness.pump(pump.dataTime, pump.lastUploadTime, now, pumpCadence)
+        val pumpFresh = Freshness.pump(pump.latestEventTime ?: pump.dataTime, pump.lastUploadTime, now, pumpCadence)
         // The check line is Tandem's last successful check, on its own schedule.
         val checkedAt = pumpCheckedAt
         val checkLimit = Freshness.pumpCheckDelayedAfter(pumpCadence)
@@ -370,9 +421,9 @@ object DisplayModelBuilder {
         // The sentence names IOB only from current pump data, and says it is an estimate.
         val summaryIob = if (pumpFresh == Freshness.FRESH) s.iob else null
         val summary = if (current != null && trend != null && !dim)
-            Summary.describe(s.history, current, summaryIob, trend, now, iobEstimated = pump.iobEstimated) ?: "" else ""
+            Summary.describe(s.history, current, summaryIob, trend, now) ?: "" else ""
         val summaryMmol = if (current != null && trend != null && !dim)
-            Summary.describe(s.history, current, summaryIob, trend, now, iobEstimated = pump.iobEstimated, mmol = true) ?: "" else ""
+            Summary.describe(s.history, current, summaryIob, trend, now, mmol = true) ?: "" else ""
 
         val (domainStart, domainEnd) = ChartData.xDomain(window.lastOrNull()?.timestamp, now, windowHours)
         val xMax = maxOf(now, window.lastOrNull()?.timestamp ?: now)
@@ -382,6 +433,8 @@ object DisplayModelBuilder {
         val rows = ChartData.glucoseRows(window)
         val yRange = ChartData.glucoseYRange(rows.map { it.value })
         val yRangeMmol = mmolYRange(yRange)
+        val siteDue = pump.lastSiteChange?.let { it + siteChangeDays.days }
+        val sensorDue = pump.cgmSessionStart?.let { it + sensorDays.days }
 
         return DisplayModel(
             glucoseText = current?.value?.toString() ?: "---",
@@ -449,7 +502,7 @@ object DisplayModelBuilder {
             pumpDataText = dataTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
             pumpDataLevel = dataTime?.let { GlucoseMath.uploadLevel(it, now, pumpCadence).name } ?: StatusLevel.Ok.name,
             pumpIsStale = pumpStale && dataTime != null,
-            pumpNoteText = pumpNote(pump.iobEstimated, pump.insulinEstimated, dataTime, pumpStale, zone),
+            pumpNoteText = pumpNote(pump.insulinEstimated, dataTime, pumpStale, zone),
             siteAgeText = pump.lastSiteChange?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
             cgmSessionAgeText = pump.cgmSessionStart?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
             lastChargeText = pump.lastChargeTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
@@ -460,7 +513,9 @@ object DisplayModelBuilder {
             snapshotIsStale = s.updatedAt?.let { now - it > DashboardEngine.SNAPSHOT_STALE } ?: true,
             updatedEpochSeconds = s.updatedAt?.epochSeconds ?: 0L,
             disclaimer = DISCLAIMER,
-            iobIsEstimated = pump.iobEstimated,
+            iobAgeTier = Freshness.ageTier(pump.dataTime, now).name,
+            iobAgeText = pump.dataTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            iobClockText = pump.dataTime?.let { clockOrDate(it, now, zone) } ?: "",
             insulinIsEstimated = pump.insulinEstimated,
             trendLevel = if (trend != null && !readingStale) trend.level.name else DisplayModel.TREND_UNKNOWN,
             eventLog = pump.chartEvents.sortedByDescending { it.t }.map { e ->
@@ -477,12 +532,13 @@ object DisplayModelBuilder {
             pumpFreshness = pumpFresh,
             checkFreshness = Freshness.check(checkedAt, checkLimit, now),
             pumpDataClockText = dataTime?.let { clockOrDate(it, now, zone) } ?: "",
-            pumpDataTimeIsUpload = pump.dataTime == null && pump.lastUploadTime != null,
+            pumpDataTimeIsUpload = pump.latestEventTime == null && pump.dataTime == null && pump.lastUploadTime != null,
             lastUploadClockText = pump.lastUploadTime?.let { clockOrDate(it, now, zone) } ?: "",
-            checkedText = checkedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            checkedText = checkedAt?.let { TimeFormat.timeSinceWords(it, now) } ?: "",
+            checkAgeTier = Freshness.ageTier(checkedAt, now).name,
+            checkedEpochMillis = checkedAt?.toEpochMilliseconds() ?: 0L,
             checkedClockText = checkedAt?.let { TimeFormat.clock(it, zone) } ?: "",
             pumpCheckedText = pumpCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
-            iobWithheld = s.iob != null && Freshness.withholdsIob(pump.iobEstimated, pump.dataTime, now),
             insulinAtFloor = pump.insulinRemaining == 0.0,
             insulinRoundsToZero = pump.insulinRemaining?.let { it > 0.0 && it.roundToInt() == 0 } ?: false,
             carbsCoverToday = s.dailyCarbs != null && pump.dataTime?.let { sameDay(it, now, zone) } == true,
@@ -497,6 +553,14 @@ object DisplayModelBuilder {
             pumpUploadsHourly = pumpUploadMode == UploadMode.Hourly,
             tandemUpdatesMissed = tandemMissed,
             lastBolusAgeText = s.lastBolus?.let { TimeFormat.timeSinceShort(it.timestamp, now) } ?: "",
+            siteDueText = siteDue?.let { TimeFormat.timeUntilShort(it, now) } ?: "---",
+            siteDueLevel = dueLevel(siteDue, now).name,
+            siteDueClockText = siteDue?.let { clockOrDate(it, now, zone) } ?: "",
+            sensorDueText = sensorDue?.let { TimeFormat.timeUntilShort(it, now) } ?: "---",
+            sensorDueLevel = dueLevel(sensorDue, now).name,
+            sensorDueClockText = sensorDue?.let { clockOrDate(it, now, zone) } ?: "",
+            siteChangeDays = siteChangeDays,
+            sensorDays = sensorDays,
             glucoseMmolValue = current?.let { mmol(it.value) } ?: 0.0,
             deltaMmolText = if (delta != null && !readingStale) {
                 val dm = mmol(delta)
@@ -540,6 +604,10 @@ object DisplayModelBuilder {
         return ChartData.YRange(bottom, ceiling, if (tick > mmol(ChartData.Y_TOP)) tick else 0.0)
     }
 
+    /** Warn once a consumable's change is due (from the minute [TimeFormat.timeUntilShort] says "due now"). */
+    private fun dueLevel(due: Instant?, now: Instant): StatusLevel =
+        if (due != null && (due - now).inWholeMinutes <= 0) StatusLevel.Warn else StatusLevel.Ok
+
     /** "9:30 PM" on the same day as [now], else "10/4 9:30 PM", in the phone's time zone. */
     private fun clockOrDate(t: Instant, now: Instant, zone: TimeZone): String =
         if (sameDay(t, now, zone)) TimeFormat.clock(t, zone) else TimeFormat.full(t, zone)
@@ -559,13 +627,8 @@ object DisplayModelBuilder {
     }
 
     /** Where the pump numbers come from, said once under the pump values. */
-    private fun pumpNote(iobEstimated: Boolean, insulinEstimated: Boolean, dataTime: Instant?, stale: Boolean, zone: TimeZone): String {
-        val what = when {
-            iobEstimated && insulinEstimated -> "IOB and insulin estimated since the last pump upload"
-            iobEstimated -> "IOB estimated since the last pump upload"
-            insulinEstimated -> "Insulin estimated since the last pump upload"
-            else -> null
-        }
+    private fun pumpNote(insulinEstimated: Boolean, dataTime: Instant?, stale: Boolean, zone: TimeZone): String {
+        val what = if (insulinEstimated) "Insulin estimated since the last pump upload" else null
         val whenText = dataTime?.let { "pump data from ${TimeFormat.full(it, zone)}" }
         return listOfNotNull(what, whenText, if (stale && dataTime != null) "not current" else null).joinToString(" · ")
     }

@@ -159,6 +159,44 @@ class DashboardTest {
     }
 
     @Test
+    fun siteAndSensorCountDownToTheirIntervals() {
+        val now = T0
+        val pump = PumpStatus(
+            lastUploadTime = now - 6.minutes,
+            lastSiteChange = now - 50.hours,
+            cgmSessionStart = now - 236.hours,
+        )
+        val snap = DashboardSnapshot(pump = pump)
+        val d = DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true)
+        assertEquals("2d 2h ago", d.siteAgeText)
+        assertEquals("22h left", d.siteDueText)
+        assertEquals("Ok", d.siteDueLevel)
+        assertTrue(d.siteDueClockText.endsWith("10:00 AM"), d.siteDueClockText)
+        assertEquals("4h left", d.sensorDueText)
+        assertEquals("Ok", d.sensorDueLevel)
+        assertEquals("4:00 PM", d.sensorDueClockText)
+        assertEquals(3, d.siteChangeDays)
+        assertEquals(10, d.sensorDays)
+
+        val custom = DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true, siteChangeDays = 2, sensorDays = 15)
+        assertEquals("2h overdue", custom.siteDueText)
+        assertEquals("Warn", custom.siteDueLevel)
+        assertEquals("5d left", custom.sensorDueText)
+        assertEquals("Ok", custom.sensorDueLevel)
+        assertEquals(2, custom.siteChangeDays)
+        assertEquals(15, custom.sensorDays)
+    }
+
+    @Test
+    fun noSiteOrSensorTimeMeansNoCountdown() {
+        val d = DisplayModelBuilder.build(null, null, T0, zone, 3, false)
+        assertEquals("---", d.siteDueText)
+        assertEquals("---", d.sensorDueText)
+        assertEquals("Ok", d.siteDueLevel)
+        assertEquals("", d.siteDueClockText)
+    }
+
+    @Test
     fun statsCoverTheLast24HoursWhateverTheChartWindow() {
         val engine = DashboardEngine()
         val feed = readings(*IntArray(48) { if (it < 12) 250 else 120 }, base = T0 - 4.hours)
@@ -275,26 +313,20 @@ class DashboardTest {
     }
 
     @Test
-    fun estimatedFlagsMirrorThePumpStatusAndThePumpNote() {
+    fun insulinEstimateFlagMirrorsThePumpStatusAndThePumpNote() {
         val feed = readings(100, 104, 108)
         val now = feed.last().timestamp + 2.minutes
-        for (iobEst in listOf(false, true)) {
-            for (insulinEst in listOf(false, true)) {
-                val pump = PumpStatus(
-                    insulinRemaining = 120.0, dataTime = now - 20.minutes,
-                    iobEstimated = iobEst, insulinEstimated = insulinEst,
-                )
-                val snap = DashboardSnapshot(feed.last(), feed, pump = pump, iob = 1.5, status = ConnectionStatus.Connected, updatedAt = now)
-                val d = DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true)
-                assertEquals(iobEst, d.iobIsEstimated, "iob flag for iob=$iobEst insulin=$insulinEst")
-                assertEquals(insulinEst, d.insulinIsEstimated, "insulin flag for iob=$iobEst insulin=$insulinEst")
-                // The flags and the sentence under the pump values never disagree.
-                assertEquals(iobEst, d.pumpNoteText.contains("IOB"), d.pumpNoteText)
-                assertEquals(insulinEst, d.pumpNoteText.contains("nsulin estimated"), d.pumpNoteText)
-                // Values themselves are untouched by the flags.
-                assertEquals("1.5 u", d.iobText)
-                assertEquals("120 u", d.insulinText)
-            }
+        for (insulinEst in listOf(false, true)) {
+            val pump = PumpStatus(insulinRemaining = 120.0, dataTime = now - 20.minutes, insulinEstimated = insulinEst)
+            val snap = DashboardSnapshot(feed.last(), feed, pump = pump, iob = 1.5, status = ConnectionStatus.Connected, updatedAt = now)
+            val d = DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true)
+            assertEquals(insulinEst, d.insulinIsEstimated, "insulin flag for insulin=$insulinEst")
+            // The flag and the sentence under the pump values never disagree; IOB is never called estimated.
+            assertEquals(insulinEst, d.pumpNoteText.contains("nsulin estimated"), d.pumpNoteText)
+            assertFalse(d.pumpNoteText.contains("IOB"), d.pumpNoteText)
+            // Values themselves are untouched by the flag; IOB is the pump's number.
+            assertEquals("1.5 u", d.iobText)
+            assertEquals("120 u", d.insulinText)
         }
     }
 
@@ -316,7 +348,6 @@ class DashboardTest {
         val empty = DisplayModelBuilder.build(null, null, T0, zone, 3, false)
         assertEquals("?", empty.trendArrow)
         assertEquals("Unknown", empty.trendLevel)
-        assertFalse(empty.iobIsEstimated)
         assertFalse(empty.insulinIsEstimated)
     }
 
@@ -524,14 +555,14 @@ class DashboardTest {
         val second = stack.refresh(force = true)
         assertEquals("Updated just now", second.updatedText)
         assertEquals("20m ago", second.pumpCheckedText)
-        assertEquals("20m ago", second.checkedText)
+        assertEquals("20 minutes ago", second.checkedText)
         assertEquals(Freshness.DELAYED, second.checkFreshness)
         assertTrue(stack.problems.any { it.startsWith("Tandem") }, stack.problems.toString())
 
         // Without any refresh the age keeps counting.
         now += 16.minutes
         val idle = stack.display()
-        assertEquals("36m ago", idle.checkedText)
+        assertEquals("36 minutes ago", idle.checkedText)
     }
 
     @Test

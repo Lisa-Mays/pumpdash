@@ -12,6 +12,18 @@ enum SourceFreshness: String, Equatable {
     init(shared name: String) { self = SourceFreshness(rawValue: name) ?? .delayed }
 }
 
+/// The shared module's AgeTier: how old IOB and the check line are, judged on
+/// the whole minutes the screen prints. Fresh is green (up to 10 minutes),
+/// aging yellow (11 to 15), old red (16 and over, or no time at all).
+enum AgeTier: String, Equatable {
+    case fresh = "Fresh"
+    case aging = "Aging"
+    case old = "Old"
+
+    /// A name this build does not know is old, so it is never shown as current.
+    init(shared name: String) { self = AgeTier(rawValue: name) ?? .old }
+}
+
 /// The navigation bar's line: when the app last heard back from Tandem.
 /// This is the app's check, not the age of any
 /// reading; the hero and the pump card carry those. Once Tandem has missed
@@ -19,7 +31,7 @@ enum SourceFreshness: String, Equatable {
 struct CheckStatusContent: Equatable {
 
     struct Input: Equatable {
-        /// "just now" / "2m ago" since Tandem last answered, or "".
+        /// "just now", "1 minute ago", "5 minutes ago" since Tandem last answered, or "".
         var checkedText: String
         /// "9:41 PM", or "".
         var checkedClockText: String
@@ -29,14 +41,18 @@ struct CheckStatusContent: Equatable {
         var sourceName: String
         /// The shared module's flag: Tandem has missed more than two uploads in a row.
         var tandemUpdatesMissed: Bool = false
+        /// The shared module's AgeTier for [checkedText]: the line's colour, by the same rule as IOB.
+        var checkAgeTier: String = AgeTier.old.rawValue
     }
 
-    /// "Checked 2m ago", "Last check 20m ago", "Disconnected - Stale Data", "Not checked yet", or "Refreshing".
+    /// "Checked just now", "Checked 5 minutes ago", "Disconnected - Stale Data", "Not checked yet", or "Refreshing".
     let text: String
     let freshness: SourceFreshness
     let spoken: String
     /// Drawn in the critical red: Tandem updates have stopped.
     let critical: Bool
+    /// The colour of a "Checked ..." line: green to 10 minutes, yellow to 15, red after. Nil otherwise.
+    let ageTier: AgeTier?
 
     init(_ i: Input) {
         let state = SourceFreshness(shared: i.checkFreshness)
@@ -45,6 +61,7 @@ struct CheckStatusContent: Equatable {
         if i.tandemUpdatesMissed && !i.refreshing {
             freshness = .delayed
             critical = true
+            ageTier = nil
             text = "Disconnected - Stale Data"
             var spoken = "Disconnected, stale data. Tandem has missed more than two updates in a row"
             if !i.checkedText.isEmpty {
@@ -57,17 +74,18 @@ struct CheckStatusContent: Equatable {
         critical = false
         if i.checkedText.isEmpty {
             freshness = .unavailable
+            ageTier = nil
             text = i.refreshing ? "Refreshing" : "Not checked yet"
             spoken = i.refreshing ? "Refreshing" : "Not checked yet"
             return
         }
         freshness = state
-        switch state {
-        case .fresh: text = "Checked \(i.checkedText)"
-        case .delayed, .unavailable: text = "Last check \(i.checkedText)"
-        }
+        let tier = AgeTier(shared: i.checkAgeTier)
+        ageTier = tier
+        // Always "Checked" and whole minutes; the colour says when it is getting old.
+        text = "Checked \(i.checkedText)"
         let check = "successful \(i.sourceName) check \(DayStatsContent.speakable(i.checkedText))"
-        var spoken = state == .fresh ? "Last \(check)" : "Checks delayed, last \(check)"
+        var spoken = tier == .fresh ? "Last \(check)" : "Checks delayed, last \(check)"
         if !i.checkedClockText.isEmpty { spoken += ", at \(i.checkedClockText)" }
         if i.refreshing { spoken += ", refreshing" }
         self.spoken = spoken

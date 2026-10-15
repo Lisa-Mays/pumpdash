@@ -29,6 +29,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var fiveMinuteUploadsConfirmed = PumpDashConfig.fiveMinuteUploadsConfirmed
     /// The pump uploads hourly: suggest linking Sugarmate (see considerSugarmatePrompt).
     @Published var showSugarmatePrompt = false
+    /// Days between site changes, and of sensor life, that Home's countdowns run to.
+    @Published private(set) var siteChangeDays = PumpDashConfig.siteChangeDays
+    @Published private(set) var sensorDays = PumpDashConfig.sensorDays
 
     /// Settings asked for the Tandem sign-in; it opens once Settings has closed,
     /// so two sheets never swap in one step.
@@ -65,6 +68,8 @@ final class AppModel: ObservableObject {
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = demoMode
         stack.fiveMinuteUploadsConfirmed = fiveMinuteUploadsConfirmed
+        stack.siteChangeDays = Int32(siteChangeDays)
+        stack.sensorDays = Int32(sensorDays)
         Task { await bootstrap() }
     }
 
@@ -119,16 +124,34 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Re-renders "x minutes ago" every minute without touching the network,
-    /// over the chart window the user picked.
+    /// Re-renders "x minutes ago" without touching the network, over the
+    /// chart window the user picked. It fires when the check line's whole
+    /// minute changes, measured from the last successful check, so "Checked
+    /// just now" becomes "Checked 1 minute ago" on time; a plain 60-second
+    /// timer started at some other moment could leave "just now" up for almost
+    /// two minutes. Re-armed after every redraw and every refresh, so it
+    /// realigns by itself after each new check.
     private func startMinuteTimer() {
         minuteTimer?.invalidate()
-        minuteTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: Self.secondsUntilCheckMinuteChanges(display), repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.display = self.stack.display(windowHours: Int32(self.chartHours))
+                self.startMinuteTimer()
             }
         }
+        // Common modes: keeps ticking while a list or the chart is being scrolled.
+        RunLoop.main.add(timer, forMode: .common)
+        minuteTimer = timer
+    }
+
+    /// Seconds until the check's whole-minute age next goes up, plus a quarter
+    /// second so the rebuild is past the boundary. A minute with no check yet.
+    static func secondsUntilCheckMinuteChanges(_ d: DisplayModel?) -> TimeInterval {
+        guard let checked = d?.checkedEpochMillis, checked > 0 else { return 60 }
+        let ageMs = Date().timeIntervalSince1970 * 1000 - Double(checked)
+        if ageMs < 0 { return 60 }
+        return (60_000 - ageMs.truncatingRemainder(dividingBy: 60_000)) / 1000 + 0.25
     }
 
     // MARK: refresh
@@ -170,6 +193,8 @@ final class AppModel: ObservableObject {
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
         considerSugarmatePrompt()
+        // A new check restarts the minute count; time the next redraw from it.
+        startMinuteTimer()
     }
 
     private func refreshAccountState() async {
@@ -213,6 +238,26 @@ final class AppModel: ObservableObject {
         display = stack.display(windowHours: Int32(chartHours))
         // Polls now unless polled seconds ago, so the new schedule starts at once.
         if on && !demoMode { Task { await refreshOnOpen() } }
+    }
+
+    // MARK: consumables
+
+    /// Settings' site-change interval (1 to 3 days): Site's countdown follows at once.
+    func setSiteChangeDays(_ days: Int) {
+        guard days != siteChangeDays else { return }
+        PumpDashConfig.setSiteChangeDays(days)
+        siteChangeDays = days
+        stack.siteChangeDays = Int32(days)
+        display = stack.display(windowHours: Int32(chartHours))
+    }
+
+    /// Settings' sensor life (10 or 15 days): Sensor's countdown follows at once.
+    func setSensorDays(_ days: Int) {
+        guard days != sensorDays else { return }
+        PumpDashConfig.setSensorDays(days)
+        sensorDays = days
+        stack.sensorDays = Int32(days)
+        display = stack.display(windowHours: Int32(chartHours))
     }
 
     // MARK: first run
@@ -285,6 +330,14 @@ final class AppModel: ObservableObject {
             PumpDashConfig.clearSugarmatePromptDismissed()
             fiveMinuteUploadsConfirmed = false
             stack.fiveMinuteUploadsConfirmed = false
+            PumpDashConfig.clearConsumables()
+            // Home's own arrangement too: deleting erases everything stored on the phone.
+            UserDefaults.standard.removeObject(forKey: BoardLayout.storageKey)
+            UserDefaults.standard.removeObject(forKey: CardLayout.storageKey)
+            siteChangeDays = PumpDashConfig.defaultSiteChangeDays
+            sensorDays = PumpDashConfig.defaultSensorDays
+            stack.siteChangeDays = Int32(siteChangeDays)
+            stack.sensorDays = Int32(sensorDays)
             sugarmatePromptShownThisLaunch = false
             await refreshAccountState()
             display = stack.display(windowHours: Int32(chartHours))

@@ -21,7 +21,10 @@ struct PumpStatusContent: Equatable {
         var insulinLevel: String
         var insulinIsEstimated: Bool
         var iobText: String
-        var iobIsEstimated: Bool
+        /// The shared module's AgeTier for IOB, by the age of the pump report it came from.
+        var iobAgeTier: String
+        /// "4m ago" since that report, or "" without a report time.
+        var iobAgeText: String
         var basalText: String
         var controlIqText: String
         var userModeText: String
@@ -44,7 +47,6 @@ struct PumpStatusContent: Equatable {
         var lastUploadClockText: String
         /// "2m ago" since Tandem last answered, or "".
         var pumpCheckedText: String
-        var iobWithheld: Bool
         var insulinAtFloor: Bool
         var insulinRoundsToZero: Bool
         /// "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time.
@@ -53,6 +55,21 @@ struct PumpStatusContent: Equatable {
         var uploadCadenceText: String = "about every 5 minutes"
         /// The expected upload interval in minutes; 0 while the rhythm is still being learned.
         var uploadIntervalMinutes: Int = 5
+        /// "1d 6h left", "due now", "3h overdue", or "---": the next site change, by the interval set in Settings.
+        var siteDueText: String = "---"
+        /// "Ok" until the site change is due, "Warn" from then on.
+        var siteDueLevel: String = "Ok"
+        /// "9:30 PM" or "10/17 9:30 PM" for [siteDueText], or "".
+        var siteDueClockText: String = ""
+        /// "7d left", "due now", "2h overdue", or "---": the sensor's end, by the sensor life set in Settings.
+        var sensorDueText: String = "---"
+        var sensorDueLevel: String = "Ok"
+        var sensorDueClockText: String = ""
+        /// The intervals those count to, in days.
+        var siteChangeDays: Int = 3
+        var sensorDays: Int = 10
+        /// When the pump reported its IOB: "9:30 PM", "10/4 9:30 PM", or "".
+        var iobClockText: String = ""
     }
 
     /// The shared module's StatusLevel names.
@@ -78,6 +95,9 @@ struct PumpStatusContent: Equatable {
         /// Projected forward from the pump's last report rather than reported.
         let estimated: Bool
         let spoken: String
+        /// How old the value's report is, as a colour that replaces the tier and
+        /// the last-known grey; nil for values judged otherwise. IOB only.
+        var ageTier: AgeTier? = nil
     }
 
     struct ItemGroup: Equatable, Identifiable {
@@ -88,6 +108,9 @@ struct PumpStatusContent: Equatable {
     }
 
     static let noValue = "---"
+
+    /// "1 day", "3 days".
+    static func days(_ n: Int) -> String { n == 1 ? "1 day" : "\(n) days" }
 
     /// "Pump data 26m ago", "Delayed · pump data 2h ago", "Report time unknown · uploaded 5m ago", or "No pump data yet".
     let freshness: String
@@ -104,7 +127,7 @@ struct PumpStatusContent: Equatable {
     let spokenFreshness: String
     /// Home's pump row under the glucose: insulin on board and when the pump last reported.
     struct Strip: Equatable {
-        /// The same item the Pump screen shows (estimate mark, withheld reason).
+        /// The same item the Pump screen shows (its age colour and word).
         let iob: Item
         /// "26m ago", or "---" with no pump data.
         let updatedValue: String
@@ -156,7 +179,7 @@ struct PumpStatusContent: Equatable {
             detail: String? = nil, level: String = "Ok", words: (warn: String, danger: String)? = nil,
             estimated: Bool = false, spokenLabel: String? = nil,
             withheld: Bool = false, unavailableReason: String? = nil,
-            noTier: Bool = false, muted: Bool = false
+            noTier: Bool = false, muted: Bool = false, ageTier: AgeTier? = nil
         ) -> Item {
             let available = value != Self.noValue && !withheld
             let shownValue = available ? value : Self.noValue
@@ -175,7 +198,7 @@ struct PumpStatusContent: Equatable {
             if let shownDetail { spoken += ", \(DayStatsContent.speakable(shownDetail))" }
             return Item(id: id, symbol: symbol, label: label, value: shownValue, available: available,
                         valueIsMuted: !available || muted, detail: shownDetail, level: tier, levelWord: word,
-                        estimated: available && estimated, spoken: spoken)
+                        estimated: available && estimated, spoken: spoken, ageTier: available ? ageTier : nil)
         }
 
         let low = (warn: "Low", danger: "Very low")
@@ -204,10 +227,22 @@ struct PumpStatusContent: Equatable {
         let checked = item("checked", "arrow.clockwise", "Tandem checked",
                            i.pumpCheckedText.isEmpty ? Self.noValue : i.pumpCheckedText,
                            unavailableReason: "Not checked yet")
-        let iobWithheld = i.iobWithheld && i.iobText != Self.noValue
-        let iob = item("iob", "drop.circle", "Insulin on board", i.iobText, estimated: i.iobIsEstimated,
-                       withheld: iobWithheld,
-                       unavailableReason: iobWithheld ? "Pump data too old to estimate" : nil)
+        // The pump's own IOB at any age, never estimated or hidden. Its colour
+        // and its word say how old the report is: green to 10 minutes, yellow
+        // to 15, red after (or with no report time).
+        let iobTier = AgeTier(shared: i.iobAgeTier)
+        let iobTimeKnown = !i.iobAgeText.isEmpty
+        let iobLevel: String
+        switch iobTier {
+        case .fresh: iobLevel = "Ok"
+        case .aging: iobLevel = "Warn"
+        case .old: iobLevel = "Danger"
+        }
+        let iob = item("iob", "drop.circle", "Insulin on board", i.iobText,
+                       detail: iobTimeKnown ? "Pump report \(i.iobAgeText)" : "Report time unknown",
+                       level: iobLevel,
+                       words: (warn: "Over 10 min old", danger: iobTimeKnown ? "Over 15 min old" : "Time unknown"),
+                       ageTier: iobTier)
         let basal = item("basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText)
         // The pump log covers a week: the clock time alone could read as today.
         let bolusDetail = [i.lastBolusDayText, i.lastBolusType].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -219,6 +254,13 @@ struct PumpStatusContent: Equatable {
         let extended = item("extended", "timer", "Extended bolus", extendedValue)
         let site = item("site", "bandage", "Site changed", i.siteAgeText, spokenLabel: "Infusion site changed")
         let sensor = item("sensor", "sensor.tag.radiowaves.forward", "Sensor started", i.cgmSessionAgeText)
+        // The countdowns: "due now" and "overdue" say the tier in words, so no extra word is added.
+        let siteDue = item("siteDue", "calendar.badge.clock", "Next site change", i.siteDueText,
+                           detail: i.siteDueClockText.isEmpty ? nil : "Due \(i.siteDueClockText)",
+                           level: i.siteDueLevel, spokenLabel: "Next infusion site change")
+        let sensorDue = item("sensorDue", "calendar.badge.clock", "Sensor due", i.sensorDueText,
+                             detail: i.sensorDueClockText.isEmpty ? nil : "Due \(i.sensorDueClockText)",
+                             level: i.sensorDueLevel, spokenLabel: "Sensor change due")
 
         // The consumables to watch, on Home; everything else is on the Pump screen.
         summary = [reservoir, battery, site]
@@ -268,10 +310,8 @@ struct PumpStatusContent: Equatable {
             if !i.lastUploadClockText.isEmpty { lines.append("Uploaded to Tandem at \(i.lastUploadClockText)") }
         }
         if !i.pumpCheckedText.isEmpty { lines.append("Tandem checked \(i.pumpCheckedText)") }
-        let estimatedNames = [iob.estimated ? "IOB" : nil, reservoir.estimated ? "reservoir" : nil].compactMap { $0 }
-        if !estimatedNames.isEmpty {
-            lines.append("\(estimatedNames.joined(separator: " and ")) estimated from that report")
-        }
+        // IOB is never estimated; only the reservoir is run forward from the report.
+        if reservoir.estimated { lines.append("Reservoir estimated from that report") }
         timeLines = lines
         spokenFreshness = ([freshness] + lines).map { DayStatsContent.speakable($0) }.joined(separator: ", ")
 
@@ -290,8 +330,9 @@ struct PumpStatusContent: Equatable {
                   footer: "\(asOf) The pump uploads \(i.uploadCadenceText). The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."),
             ItemGroup(id: "delivery", title: "Insulin delivery", items: [iob, basal, controlIq, lastBolus, extended],
                   footer: asOf),
-            ItemGroup(id: "consumables", title: "Consumables", items: [site, sensor],
-                  footer: hasData ? "\(asOf) A change made since then shows after the next upload." : asOf),
+            ItemGroup(id: "consumables", title: "Consumables", items: [site, siteDue, sensor, sensorDue],
+                  footer: (hasData ? "\(asOf) A change made since then shows after the next upload." : asOf)
+                    + " Due times count \(Self.days(i.siteChangeDays)) from a site change and \(Self.days(i.sensorDays)) from a sensor start, as set in Settings."),
         ]
 
         // Everything Home shows, in the order it shows it.

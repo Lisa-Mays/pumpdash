@@ -5,15 +5,23 @@ import PumpDashCore
 /// form. The board stays together at the top (the top bar, the glucose
 /// reading and chart, the bottom bar); the detail cards start right below it.
 /// Tapping anything in the overview opens its card, scrolls to it and marks it
-/// briefly. Cards open and close independently, and several can stay open.
+/// briefly, except Site and Sensor: a tap switches each between the time since
+/// the last change and the time until the next, and a long press opens its
+/// card. Cards open and close independently, and several can stay open.
 /// The user picks the cards' order and which are shown (Edit cards); a hidden
-/// card still opens from the overview, in a sheet. The overview never changes.
+/// card still opens from the overview, in a sheet. The board's items are
+/// arranged in Settings > Home layout.
 /// The bar carries only the app's check line (centre) and Settings.
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Same key Settings writes; observed, so the Glucose card follows the unit at once.
     @AppStorage("units.mmol") private var showMmol = false
+    /// Site and Sensor show the time until the next change rather than since the last. Each keeps its own choice.
+    @AppStorage(PumpDashConfig.siteShowsDueKey) private var siteShowsDue = false
+    @AppStorage(PumpDashConfig.sensorShowsDueKey) private var sensorShowsDue = false
+    /// Where each board item goes (Settings > Home layout), saved on the phone.
+    @AppStorage(BoardLayout.storageKey) private var boardStored = ""
 
     /// Cards the user has open. Kept across refreshes; never cleared by data arriving.
     @State private var expanded: Set<DashboardContent.CardID> = []
@@ -192,16 +200,23 @@ struct HomeView: View {
             .padding(.top, Spacing.xs)
     }
 
-    /// The board, as on the desktop in phone form: the top bar (IOB, last
-    /// bolus, battery, pump data), the glucose reading and chart on black, then
-    /// the bottom bar (site, sensor, carbs, insulin, average) straight under the
-    /// graph's time axis, with no colour key between. Thin full-width rules
-    /// frame the bars. Every item opens its card; an event's bubble on the
-    /// chart opens Events.
+    /// The board, as on the desktop in phone form: the large tiles (by default
+    /// IOB, pump charge, cartridge insulin), the top bar (last bolus, pump
+    /// data), the glucose reading and chart on black, then the bottom bar (site,
+    /// sensor, carbs, average) straight under the graph's time axis, with no
+    /// colour key between. Settings > Home layout moves items between these or
+    /// off the board. Thin full-width rules frame the bars. Every item opens its
+    /// card, except Site and Sensor (a tap switches them, a long press opens the
+    /// card); an event's bubble on the chart opens Events.
     private func overview(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
+            if !c.largeTiles.isEmpty {
+                GlanceTiles(items: c.largeTiles, onOpen: { open($0, proxy) }, onToggle: switchTile)
+                    .padding(.bottom, Spacing.xs)
+            }
+
             if !c.topBar.isEmpty {
-                BarStack(items: c.topBar) { open($0, proxy) }
+                BarStack(items: c.topBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
                     .padding(.bottom, Spacing.xs)
                     .barRule(.bottom)
             }
@@ -218,7 +233,7 @@ struct HomeView: View {
             .padding(.bottom, Spacing.s)
 
             if !c.bottomBar.isEmpty {
-                BarStack(items: c.bottomBar) { open($0, proxy) }
+                BarStack(items: c.bottomBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
                     .padding(.vertical, Spacing.xs)
                     .barRule(.top)
                     .barRule(.bottom)
@@ -247,6 +262,17 @@ struct HomeView: View {
             try? await Task.sleep(for: .seconds(1.6))
             if highlighted == id {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.6)) { highlighted = nil }
+            }
+        }
+    }
+
+    /// Site and Sensor: switch between since the last change and until the next.
+    private func switchTile(_ id: String) {
+        withAnimation(motion) {
+            switch id {
+            case "site": siteShowsDue.toggle()
+            case "sensor": sensorShowsDue.toggle()
+            default: break
             }
         }
     }
@@ -346,7 +372,7 @@ struct HomeView: View {
         let check = CheckStatusContent(.init(
             checkedText: d.checkedText, checkedClockText: d.checkedClockText,
             checkFreshness: d.checkFreshness, refreshing: model.refreshing, sourceName: sourceName,
-            tandemUpdatesMissed: d.tandemUpdatesMissed
+            tandemUpdatesMissed: d.tandemUpdatesMissed, checkAgeTier: d.checkAgeTier
         ))
         return DashboardContent.Input(
             hero: GlucoseHeroContent(GlucoseHeroContent.Input(d, showMmol: showMmol)),
@@ -370,7 +396,9 @@ struct HomeView: View {
             glucoseSource: d.glucoseSource,
             checkLine: model.demoMode ? "Demo Mode · not checked" : check.text,
             problems: model.problems, showsPump: pumpConnected,
-            showMmol: showMmol, rangeMmolText: d.rangeMmolText
+            showMmol: showMmol, rangeMmolText: d.rangeMmolText,
+            siteShowsDue: siteShowsDue, sensorShowsDue: sensorShowsDue,
+            board: BoardLayout(stored: boardStored)
         )
     }
 

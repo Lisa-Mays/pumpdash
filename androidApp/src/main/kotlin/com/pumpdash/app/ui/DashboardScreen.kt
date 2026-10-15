@@ -31,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -80,7 +81,13 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
             GlucoseChart(d, state.chartHours) { vm.changeWindow(it) }
             StatsRow(d, state.showMmol)
             if (d.pumpConfigured || state.tandemSignedIn) {
-                PumpCards(d)
+                PumpCards(
+                    d,
+                    siteShowsDue = state.siteShowsDue,
+                    sensorShowsDue = state.sensorShowsDue,
+                    onToggleSite = vm::toggleSiteShowsDue,
+                    onToggleSensor = vm::toggleSensorShowsDue,
+                )
             } else if (!state.demoMode) {
                 ConnectCard(
                     title = "Connect your Tandem pump",
@@ -98,23 +105,24 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
             // The app's last successful check of Tandem,
             // or "Disconnected - Stale Data" in red once Tandem has missed more than two
             // uploads in a row. A refresh in progress may be about to answer, so it waits for it.
+            // "Checked just now", "Checked 1 minute ago", "Checked 5 minutes ago": whole
+            // minutes from the shared module, coloured by the same rule as IOB
+            // (green to 10 minutes, yellow to 15, red after).
             val missed = d.tandemUpdatesMissed && !state.demoMode && !state.refreshing
-            val checkFresh = d.checkFreshness == "Fresh"
             Text(
                 when {
                     state.demoMode -> "Demo Mode · not checked"
                     missed -> "Disconnected - Stale Data"
                     d.checkedText.isEmpty() -> if (state.refreshing) "Refreshing" else "Not checked yet"
-                    checkFresh -> "Checked ${d.checkedText}"
-                    else -> "Last check ${d.checkedText}"
+                    else -> "Checked ${d.checkedText}"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (missed) FontWeight.SemiBold else null,
                 color = when {
                     state.demoMode -> MaterialTheme.colorScheme.onSurfaceVariant
                     missed -> Zones.urgentLow
-                    d.checkedText.isNotEmpty() && !checkFresh -> Zones.high
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    d.checkedText.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> Zones.age(d.checkAgeTier)
                 },
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -210,27 +218,26 @@ fun StatsRow(d: DisplayModel, showMmol: Boolean) {
     // Average and time in range always cover the last 24 hours, whatever the chart shows.
     val avgLabel = if (showMmol) "24h avg mmol/L" else "24h avg mg/dL"
     val avgValue = if (showMmol) d.averageMmolText else d.averageText
-    // Withheld / unknown values must never read as a current number.
-    val iobLabel = if (d.iobIsEstimated && !d.iobWithheld) "IOB · est" else "IOB"
-    val iobValue = if (d.iobWithheld) "---" else d.iobText
+    // IOB is the pump's own number at any age; its colour says how old the report is.
+    val iobColor = if (d.iobText == "---") null else Zones.age(d.iobAgeTier)
     val carbsValue = if (d.carbsCoverToday) d.carbsText else "---"
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Stat(avgLabel, avgValue, Modifier.weight(1f))
         Stat("24h in range %", d.timeInRangeText, Modifier.weight(1f))
-        Stat(iobLabel, iobValue, Modifier.weight(1f), dim = pumpStale)
+        Stat("IOB", d.iobText, Modifier.weight(1f), valueColor = iobColor)
         Stat("Carbs today", carbsValue, Modifier.weight(1f), dim = pumpStale)
     }
 }
 
-/** [dim]: a last-known value that is no longer current. */
+/** [dim]: a last-known value that is no longer current. [valueColor]: a colour that already says how old it is. */
 @Composable
-private fun Stat(label: String, value: String, modifier: Modifier, dim: Boolean = false) {
+private fun Stat(label: String, value: String, modifier: Modifier, dim: Boolean = false, valueColor: Color? = null) {
     Card(modifier = modifier) {
         Column(
             Modifier.padding(vertical = 10.dp).fillMaxWidth().alpha(if (dim) 0.55f else 1f),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = valueColor ?: Color.Unspecified)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
