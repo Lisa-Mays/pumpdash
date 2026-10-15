@@ -1,0 +1,447 @@
+package com.pumpdash.app.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.pumpdash.app.AppViewModel
+import com.pumpdash.app.Screen
+import com.pumpdash.app.UiState
+import com.pumpdash.core.dashboard.DisplayModel
+import com.pumpdash.core.presentation.BoardLayout
+import com.pumpdash.core.presentation.CardLayout
+import com.pumpdash.core.presentation.CheckStatusContent
+import com.pumpdash.core.presentation.DashboardContent
+import com.pumpdash.core.presentation.DashboardContent.CardID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+private const val SOURCE_NAME = "Tandem"
+
+/** The app's check line, from one display. */
+fun checkContent(d: DisplayModel?, refreshing: Boolean): CheckStatusContent = CheckStatusContent(
+    CheckStatusContent.Input(
+        checkedText = d?.checkedText ?: "",
+        checkedClockText = d?.checkedClockText ?: "",
+        checkFreshness = d?.checkFreshness ?: "Unavailable",
+        refreshing = refreshing,
+        sourceName = SOURCE_NAME,
+        tandemUpdatesMissed = d?.tandemUpdatesMissed ?: false,
+        checkAgeTier = d?.checkAgeTier ?: "Old",
+    ),
+)
+
+/**
+ * The centre of Home's top bar: when the app last heard back from Tandem
+ * ("Checked 5 minutes ago"), green to 10 minutes, yellow to 15 and red after.
+ * In Demo Mode no check runs, so it says "Sample data".
+ */
+@Composable
+fun FreshnessLine(state: UiState) {
+    if (state.demoMode) {
+        Row(
+            Modifier.semantics(mergeDescendants = true) { contentDescription = "Demo Mode, sample data" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xxs + 2.dp),
+        ) {
+            Icon(Symbols.of("theatermasks.fill"), null, Modifier.size(16.dp), tint = Palette.demo)
+            RoleText("Sample data", TextRole.Callout, color = Palette.demo, maxLines = 1)
+        }
+        return
+    }
+    val c = checkContent(state.display, state.refreshing)
+    val kind = when {
+        c.critical -> FreshnessKind.Late(true)
+        c.ageTier != null -> FreshnessKind.Age(c.ageTier!!)
+        else -> FreshnessKind.of(c.freshness)
+    }
+    FreshnessLabel(c.text, kind, Modifier.semantics(mergeDescendants = true) { contentDescription = c.spoken }, refreshing = state.refreshing, maxLines = 1)
+}
+
+private fun shortClock(epochSeconds: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochSeconds * 1000))
+
+/** Everything Home shows, from one display and the user's settings. */
+fun dashboardContent(state: UiState, d: DisplayModel): DashboardContent {
+    val check = checkContent(d, state.refreshing)
+    return DashboardContent(
+        DashboardContent.Input.from(
+            d = d,
+            showMmol = state.showMmol,
+            checkLine = if (state.demoMode) "Demo Mode · not checked" else check.text,
+            problems = state.problems,
+            showsPump = pumpConnected(state),
+            siteShowsDue = state.siteShowsDue,
+            sensorShowsDue = state.sensorShowsDue,
+            board = BoardLayout.parse(state.boardLayout),
+            clock = ::shortClock,
+        ),
+    )
+}
+
+fun pumpConnected(state: UiState): Boolean = state.display?.pumpConfigured == true || state.tandemSignedIn
+
+/**
+ * Home: one scrolling dashboard laid out like the desktop board in phone
+ * form. The board stays together at the top (large tiles, the top bar, the
+ * glucose reading and chart, the bottom bar); the detail cards start right
+ * below it. Tapping anything on the board opens its card, scrolls to it and
+ * marks it briefly, except Site and Sensor: a tap switches each between the
+ * time since the last change and the time until the next, and a long press
+ * opens its card.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = rememberLazyListState()) {
+    val d = state.display
+    if (d == null) {
+        Box(Modifier.fillMaxSize().background(Palette.page)) { LoadingState("Starting") }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val content = remember(d, state) { dashboardContent(state, d) }
+    val layout = remember(state.cardsLayout) { CardLayout.parse(state.cardsLayout) }
+    val present = content.cards.map { it.id }
+    val shown = layout.shown(present).mapNotNull { id -> content.cards.firstOrNull { it.id == id } }
+    val hiddenCount = layout.hiddenCards(present).size
+    val nothingConnected = !state.demoMode && !pumpConnected(state)
+
+    var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var highlighted by remember { mutableStateOf<CardID?>(null) }
+    var menuFor by remember { mutableStateOf<CardID?>(null) }
+    var sheetCard by remember { mutableStateOf<CardID?>(null) }
+
+    // Item positions, for scrolling to a card.
+    val banners = (if (state.tandemNeedsSignIn) 1 else 0) + state.problems.size
+    val boardIndex = banners + (if (nothingConnected) 1 else 0)
+    val firstCardIndex = boardIndex + 2
+
+    fun open(id: CardID) {
+        if (layout.isHidden(id)) {
+            sheetCard = id
+            return
+        }
+        expanded = expanded + id.raw
+        highlighted = id
+        val at = shown.indexOfFirst { it.id == id }
+        if (at >= 0) scope.launch {
+            listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
+            delay(1600)
+            if (highlighted == id) highlighted = null
+        }
+    }
+
+    fun toggleTile(id: String) = when (id) {
+        "site" -> vm.toggleSiteShowsDue()
+        "sensor" -> vm.toggleSensorShowsDue()
+        else -> Unit
+    }
+
+    fun changeLayout(next: CardLayout) = vm.setCardsLayout(next.stored)
+
+    var pulled by remember { mutableStateOf(false) }
+    LaunchedEffect(state.refreshing) { if (!state.refreshing) pulled = false }
+    val pullState = rememberPullToRefreshState()
+    val showsReturn by remember { derivedStateOf { listState.firstVisibleItemIndex > boardIndex } }
+
+    Box(Modifier.fillMaxSize().background(Palette.page)) {
+        PullToRefreshBox(
+            isRefreshing = pulled,
+            onRefresh = { pulled = true; vm.refresh(force = true) },
+            state = pullState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState, isRefreshing = pulled, modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = Palette.elevated, color = Palette.accent,
+                )
+            },
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xxl * 2),
+                verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+            ) {
+                if (state.tandemNeedsSignIn) item("signin") {
+                    StatusBanner(
+                        "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
+                        actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
+                    )
+                }
+                state.problems.forEachIndexed { n, p ->
+                    item("problem-$n") { StatusBanner("exclamationmark.triangle", p, BannerKind.Critical) }
+                }
+                if (nothingConnected) item("setup-top") { TandemSetupCard { vm.show(Screen.TandemSignIn) } }
+
+                item("board") { Board(state, d, content, ::open, ::toggleTile, vm) }
+
+                item("details") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).clickable { vm.showCardEditor(fromHome = true) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
+                    }
+                }
+
+                shown.forEach { card ->
+                    item(card.id.raw) {
+                        Box {
+                            DetailCard(
+                                card = card,
+                                expanded = card.id.raw in expanded,
+                                highlighted = highlighted == card.id,
+                                onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
+                                onLongPress = { menuFor = card.id },
+                            )
+                            CardMenu(
+                                open = menuFor == card.id,
+                                onDismiss = { menuFor = null },
+                                canUp = layout.canMove(card.id, -1, present),
+                                canDown = layout.canMove(card.id, 1, present),
+                                onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
+                                onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
+                                onHide = { changeLayout(layout.withHidden(card.id, true)) },
+                                onEdit = { vm.showCardEditor(fromHome = true) },
+                            )
+                        }
+                    }
+                }
+
+                if (hiddenCount > 0) item("hidden") {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable { vm.showCardEditor(fromHome = true) },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconLabel(
+                            if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
+                            "eye.slash", TextRole.Callout, color = Palette.accent,
+                        )
+                    }
+                }
+                item("disclaimer") {
+                    RoleText(
+                        d.disclaimer, TextRole.Caption,
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.m).padding(top = Spacing.xs),
+                        align = TextAlign.Center,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showsReturn,
+            enter = fadeIn(), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = Metrics.pageInset, bottom = Spacing.m),
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(androidx.compose.ui.graphics.Color(0xF21C1D22), CircleShape)
+                    .border(0.5.dp, Palette.edgeHighlight, CircleShape)
+                    .clickable { scope.launch { listState.animateScrollToItem(boardIndex) } }
+                    .semantics { contentDescription = "Back to top" },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Symbols.of("arrow.up"), null, Modifier.size(20.dp), tint = Palette.textPrimary) }
+        }
+    }
+
+    sheetCard?.let { id ->
+        HiddenCardSheet(
+            card = content.card(id),
+            onDismiss = { sheetCard = null },
+            onShow = {
+                changeLayout(layout.withHidden(id, false))
+                sheetCard = null
+                expanded = expanded + id.raw
+                highlighted = id
+                scope.launch {
+                    delay(350)
+                    val at = CardLayout.parse(vm.state.value.cardsLayout).shown(present).indexOf(id)
+                    if (at >= 0) listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
+                    delay(1600)
+                    if (highlighted == id) highlighted = null
+                }
+            },
+        )
+    }
+}
+
+/**
+ * The board, as on the desktop in phone form: the large tiles, the top bar,
+ * the glucose reading and chart on black, then the bottom bar straight under
+ * the graph's time axis. Thin full-width rules frame the bars.
+ */
+@Composable
+private fun Board(
+    state: UiState,
+    d: DisplayModel,
+    c: DashboardContent,
+    open: (CardID) -> Unit,
+    toggle: (String) -> Unit,
+    vm: AppViewModel,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (c.largeTiles.isNotEmpty()) {
+            GlanceTiles(c.largeTiles, open, Modifier.padding(bottom = Spacing.xs), onToggle = toggle)
+        }
+        if (c.topBar.isNotEmpty()) {
+            BarStack(c.topBar, open, Modifier.barRule(top = false).padding(bottom = Spacing.xs), onToggle = toggle)
+        }
+        GlucoseHero(d, state.showMmol, onOpen = { open(CardID.Glucose) }, modifier = Modifier.padding(vertical = Spacing.s))
+        GlucoseChartPanel(
+            display = d,
+            hours = state.chartHours,
+            showMmol = state.showMmol,
+            onWindowChange = { vm.changeWindow(it) },
+            modifier = Modifier.padding(bottom = Spacing.s),
+            chartHeight = 150.dp,
+            showsTitle = false,
+            showsKey = false,
+            onOpenEvents = if (c.card(CardID.Events) == null) null else ({ open(CardID.Events) }),
+        )
+        if (c.bottomBar.isNotEmpty()) {
+            BarStack(
+                c.bottomBar, open,
+                Modifier.barRule(top = true).barRule(top = false).padding(vertical = Spacing.xs),
+                onToggle = toggle,
+            )
+        }
+    }
+}
+
+/** Long press on a card: move it among the shown cards, hide it, or edit all. */
+@Composable
+private fun CardMenu(
+    open: Boolean,
+    onDismiss: () -> Unit,
+    canUp: Boolean,
+    canDown: Boolean,
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onHide: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = open,
+        onDismissRequest = onDismiss,
+        containerColor = Palette.elevated,
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        @Composable
+        fun entry(text: String, symbol: String, enabled: Boolean = true, action: () -> Unit) = DropdownMenuItem(
+            text = { Text(text, style = Type.of(Type.body)) },
+            trailingIcon = { Icon(Symbols.of(symbol), null, Modifier.size(20.dp)) },
+            onClick = { onDismiss(); action() },
+            enabled = enabled,
+            colors = MenuDefaults.itemColors(
+                textColor = Palette.textPrimary, trailingIconColor = Palette.textPrimary,
+                disabledTextColor = Palette.textTertiary, disabledTrailingIconColor = Palette.textTertiary,
+            ),
+        )
+        entry("Move up", "arrow.up", canUp, onUp)
+        entry("Move down", "arrow.down", canDown, onDown)
+        entry("Hide card", "eye.slash", action = onHide)
+        HorizontalDivider(color = Palette.gridLine, thickness = 6.dp)
+        entry("Edit cards", "slider.horizontal.3", action = onEdit)
+    }
+}
+
+/** A hidden card, opened from its board item: the full card, always expanded. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HiddenCardSheet(card: DashboardContent.Card?, onDismiss: () -> Unit, onShow: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        containerColor = Palette.page,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Metrics.pageInset).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+        ) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                Text(
+                    "Hidden from Home", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) {
+                    Text("Done", color = Palette.accent, style = Type.of(Type.body, FontWeight.SemiBold))
+                }
+            }
+            if (card != null) {
+                DetailCard(card, expanded = true, highlighted = false, collapsible = false)
+            } else {
+                RoleText("No data for this card yet.", TextRole.Callout)
+            }
+            OutlinedButton(
+                onClick = onShow,
+                modifier = Modifier.heightIn(min = 50.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.accent.copy(alpha = 0.15f), contentColor = Palette.accent),
+                border = null,
+            ) { Text("Show on Home", style = Type.of(Type.body, FontWeight.SemiBold)) }
+            Spacer(Modifier.heightIn(min = Spacing.m))
+        }
+    }
+}
