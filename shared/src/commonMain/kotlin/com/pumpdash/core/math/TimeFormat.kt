@@ -63,6 +63,26 @@ object TimeFormat {
         }
     }
 
+    /**
+     * Whole units in words, for the check line: "just now" under a minute,
+     * then "1 minute ago", "14 minutes ago", "1 hour ago", "3 hours ago",
+     * "1 day ago", "2 days ago". Always rounded down, never seconds or
+     * fractions, so the number only ever grows while the time stays the same.
+     */
+    fun timeSinceWords(instant: Instant, now: Instant): String {
+        val mins = ageMinutes(instant, now)
+        val hrs = mins / 60
+        val days = hrs / 24
+        return when {
+            mins < 1 -> "just now"
+            mins < 60 -> plural(mins, "minute")
+            hrs < 24 -> plural(hrs, "hour")
+            else -> plural(days, "day")
+        }
+    }
+
+    private fun plural(n: Long, unit: String): String = if (n == 1L) "1 $unit ago" else "$n ${unit}s ago"
+
     /** Compact form for status rows: "26m ago", "3h ago", "2d 4h ago". */
     fun timeSinceShort(instant: Instant, now: Instant): String {
         val mins = ageMinutes(instant, now)
@@ -73,6 +93,29 @@ object TimeFormat {
         val days = hrs / 24
         val remH = hrs % 24
         return if (days < 3 && remH > 0) "${days}d ${remH}h ago" else "${days}d ago"
+    }
+
+    /**
+     * Countdown to [due], in the same compact units as [timeSinceShort]:
+     * "45m left", "6h left", "1d 6h left", "9d left". Once [due] has passed:
+     * "due now" for its first minute, then "3h overdue", "1d 2h overdue".
+     * Units are whole and rounded down, so it never shows more time than is left.
+     */
+    fun timeUntilShort(due: Instant, now: Instant): String {
+        val mins = (due - now).inWholeMinutes
+        if (mins > 0) return "${spanShort(mins)} left"
+        val over = -mins
+        return if (over < 1) "due now" else "${spanShort(over)} overdue"
+    }
+
+    /** "45m", "6h", "1d 6h", "9d": hours stay beside days only under three days. */
+    private fun spanShort(mins: Long): String {
+        if (mins < 60) return "${mins}m"
+        val hrs = mins / 60
+        if (hrs < 24) return "${hrs}h"
+        val days = hrs / 24
+        val remH = hrs % 24
+        return if (days < 3 && remH > 0) "${days}d ${remH}h" else "${days}d"
     }
 
     fun elapsedWithClock(
@@ -99,7 +142,7 @@ object TimeFormat {
     }
 
     /** Whole minutes since [instant]; a time dated ahead of [now] (pump clock skew) is "just now". */
-    private fun ageMinutes(instant: Instant, now: Instant): Long = maxOf(0L, (now - instant).inWholeMinutes)
+    internal fun ageMinutes(instant: Instant, now: Instant): Long = maxOf(0L, (now - instant).inWholeMinutes)
 }
 
 /**

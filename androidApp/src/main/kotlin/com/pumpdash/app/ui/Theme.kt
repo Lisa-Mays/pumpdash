@@ -30,6 +30,17 @@ object Zones {
         else -> fallback
     }
 
+    /**
+     * An age tier from the shared module (AgeTier): "Fresh" green, "Aging"
+     * yellow, anything else red, so an unknown name is never shown as current.
+     * IOB and the check line use it.
+     */
+    fun age(tier: String): Color = when (tier) {
+        "Fresh" -> inRange
+        "Aging" -> high
+        else -> urgentLow
+    }
+
     fun marker(type: String): Color = when (type) {
         "Food" -> Color(0xFF3B82F6)
         "Correction" -> Color(0xFF8B5CF6)

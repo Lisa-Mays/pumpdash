@@ -60,6 +60,19 @@ class TimeFormatTest {
         assertEquals("3d ago", TimeFormat.timeSinceShort(T0, T0 + 72.hours))
     }
 
+    @Test
+    fun timeUntilShortCountsDownThenOverdue() {
+        assertEquals("45m left", TimeFormat.timeUntilShort(T0 + 45.minutes, T0))
+        // Rounded down: never more time than is left.
+        assertEquals("6h left", TimeFormat.timeUntilShort(T0 + 6.hours + 59.minutes, T0))
+        assertEquals("1d 6h left", TimeFormat.timeUntilShort(T0 + 30.hours, T0))
+        assertEquals("9d left", TimeFormat.timeUntilShort(T0 + 239.hours, T0))
+        assertEquals("due now", TimeFormat.timeUntilShort(T0, T0))
+        assertEquals("due now", TimeFormat.timeUntilShort(T0, T0 + 30.seconds))
+        assertEquals("3h overdue", TimeFormat.timeUntilShort(T0, T0 + 3.hours))
+        assertEquals("1d 2h overdue", TimeFormat.timeUntilShort(T0, T0 + 26.hours))
+    }
+
     // --- combined ------------------------------------------------------------
 
     @Test

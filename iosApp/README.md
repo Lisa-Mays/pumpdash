@@ -88,11 +88,16 @@ background. The web view's own cookie store still dies with the sheet.
   upload is learned to land in (about every 5 minutes, give or take, with Sugarmate
   connected; every 5 minutes until the rhythm is learned), with the event log only when a
   new upload appears. Glucose comes from the CGM readings the pump uploads.
-- The navigation bar's "Checked 2m ago" is Tandem's last successful check. Once Tandem
-  has missed more than two uploads in a row (nothing new for 17 minutes) it reads
-  "Disconnected - Stale Data" in red until Tandem updates again.
-- IOB and the reservoir are the pump's own values while its newest report is 10 minutes
-  old or less; only after that are they projected forward and marked "Est.".
+- The navigation bar's "Checked 5 minutes ago" is Tandem's last successful check, in
+  whole minutes ("just now", "1 minute ago", then hours past 59 minutes). It is green
+  up to 10 minutes, yellow to 15 and red after, and it redraws as each minute passes,
+  timed from the check itself. Once Tandem has missed more than two uploads in a row
+  (nothing new for 17 minutes) it reads "Disconnected - Stale Data" in red until Tandem
+  updates again.
+- IOB is always the pump's own number, never estimated or hidden, coloured by the age
+  of the report it came from by the same rule (green to 10 minutes, yellow to 15, red
+  after). The reservoir is a calculation; once the pump's newest report is more than 10
+  minutes old it is also run forward at the basal rate and marked "Est.".
 - Nothing runs while the app is closed, and nothing leaves the phone except requests to
   Tandem itself.
 

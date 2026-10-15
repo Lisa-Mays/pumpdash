@@ -12,6 +12,7 @@ compose-bom = "2026.08.00"
 activity-compose = "1.13.0"
 lifecycle = "2.11.0"
 core-ktx = "1.19.0"
+play-billing = "9.1.0"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -36,6 +37,8 @@ compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }
+# Tip Jar: one-time in-app products through Google Play
+play-billing = { module = "com.android.billingclient:billing", version.ref = "play-billing" }
 
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

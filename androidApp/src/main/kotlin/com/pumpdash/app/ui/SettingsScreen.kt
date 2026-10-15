@@ -36,8 +36,10 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.pumpdash.app.AppViewModel
 import com.pumpdash.app.Links
+import com.pumpdash.app.Prefs
 import com.pumpdash.app.Screen
 import com.pumpdash.app.UiState
+import com.pumpdash.core.tips.TipJar
 import java.text.DateFormat
 import java.util.Date
 
@@ -107,6 +109,25 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             }
             HorizontalDivider()
 
+            Text("Consumables", style = MaterialTheme.typography.titleMedium)
+            Text("Site change")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Prefs.SITE_DAY_CHOICES.forEach { days ->
+                    FilterChip(selected = state.siteChangeDays == days, onClick = { vm.setSiteChangeDays(days) }, label = { Text(dayText(days)) })
+                }
+            }
+            Text("Sensor life")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Prefs.SENSOR_DAY_CHOICES.forEach { days ->
+                    FilterChip(selected = state.sensorDays == days, onClick = { vm.setSensorDays(days) }, label = { Text(dayText(days)) })
+                }
+            }
+            Text(
+                "What Site and Sensor count down to. Tap Site or Sensor on the dashboard to switch between the time since the last change and the time until the next. This does not change any reminder on your pump.",
+                style = MaterialTheme.typography.bodySmall, color = muted,
+            )
+            HorizontalDivider()
+
             Text("Demo", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Demo Mode")
@@ -153,6 +174,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             OutlinedButton(onClick = { showDeleteConfirm = true }) { Text("Delete all data") }
             HorizontalDivider()
 
+            Text("Support PumpDash", style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { vm.show(Screen.TipJar) }) { Text(TipJar.title) }
+            Text(TipJar.settingsFooter, style = MaterialTheme.typography.bodySmall, color = muted)
+            HorizontalDivider()
+
             Text("About", style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { vm.show(Screen.AboutNumbers) }) { Text("About the numbers") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -167,3 +193,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         }
     }
 }
+
+/** "1 day", "3 days". */
+private fun dayText(days: Int): String = if (days == 1) "1 day" else "$days days"

@@ -18,7 +18,6 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -29,7 +28,7 @@ import kotlin.time.Instant
 data class PumpInterpretation(
     val status: PumpStatus,
     val lastBolus: BolusEvent? = null,
-    /** Insulin on board, projected forward from the last value the pump reported. */
+    /** Insulin on board exactly as the pump last reported it (event 81). Never projected. */
     val iob: Double? = null,
     /** Carbs logged today, by the pump's own clock. */
     val dailyCarbs: Int? = null,
@@ -55,17 +54,7 @@ fun interface PumpEventInterpreter {
     fun interpret(events: List<PumpLogEvent>, meta: PumpMeta?, zone: TimeZone, now: Instant): PumpInterpretation
 }
 
-/** A bolus within the insulin-action window, kept for per-dose IOB decay. */
-data class RecentBolus(
-    val units: Double,
-    /** Pump clock. */
-    val at: LocalDateTime,
-    val extended: Boolean,
-    /** The pump's newest IOB snapshot does not include this bolus yet. */
-    val afterSnapshot: Boolean = false,
-)
-
-/** An extended bolus still running. [at] is the pump clock, for the estimate; [shown] is for display. */
+/** An extended bolus still running. [at] is the pump clock, for the insulin-remaining estimate; [shown] is for display. */
 data class RunningExtendedBolus(
     val bolusId: Long?,
     val units: Double,
@@ -92,8 +81,9 @@ data class PumpExtract(
     val lastEventLocal: LocalDateTime? = null,
     /** The same moment in UTC, which maps the pump clock onto real time. */
     val lastEventUtc: Instant? = null,
+    /** Tandem's UTC time of the newest event of any type: how current the feed is (81 only lands every 10 min). */
+    val latestEventUtc: Instant? = null,
     val activeExtendedBolus: RunningExtendedBolus? = null,
-    val recentBoluses: List<RecentBolus> = emptyList(),
     val cgmReadings: List<GlucoseReading> = emptyList(),
     val userMode: UserMode? = null,
     val controlIq: ControlIqState? = null,
@@ -110,8 +100,9 @@ data class PumpExtract(
 
 /**
  * The real interpreter: [TandemExtractor] reads the log, [PumpEstimator]
- * projects the drifting values (IOB, insulin remaining, carbs today) to now.
- * Estimates are labelled as estimates; nothing here is a dosing input.
+ * carries insulin remaining and carbs today forward to now. IOB is passed
+ * through as the pump reported it. Estimates are labelled as estimates;
+ * nothing here is a dosing input.
  */
 class TandemInterpreter : PumpEventInterpreter {
     override fun interpret(events: List<PumpLogEvent>, meta: PumpMeta?, zone: TimeZone, now: Instant): PumpInterpretation {
@@ -148,6 +139,7 @@ object TandemExtractor {
         var lastBasalRate: Double? = null
         var lastEventLocal: LocalDateTime? = null
         var lastEventUtc: Instant? = null
+        var latestEventUtc: Instant? = null
         var lastCharge: Instant? = null
         var lastSite: Instant? = null
         var lastBolus: BolusEvent? = null
@@ -177,9 +169,6 @@ object TandemExtractor {
         var cgmStartSeq = -1L
         var cgmStopSeq = -1L
 
-        val recentBoluses = ArrayList<RecentBolus>()
-        // Boluses logged before the newest daily-basal event; its IOB already includes them.
-        var bolusesInSnapshot = 0
         val chartBoluses = ArrayList<ChartBolus>()
         val requestCarbs = HashMap<Long, Double?>()
         val chartSuspends = ArrayList<Pair<LocalDateTime, Instant>>()
@@ -194,6 +183,8 @@ object TandemExtractor {
         for (e in sorted) {
             val at = e.pumpTime
             val shown = e.shown(zone)
+            // Newest by time, not log order: a pump clock set back logs older times later.
+            e.utc?.let { u -> if (latestEventUtc == null || u > latestEventUtc!!) latestEventUtc = u }
 
             // ibc is the pump's own displayed percent; the newest one seen wins.
             e.num("ibc")?.let { latestIbc = it.roundToInt() }
@@ -208,7 +199,6 @@ object TandemExtractor {
                     lastBasalRate = e.num("lastBasalRate")
                     lastEventLocal = at
                     lastEventUtc = e.utc
-                    bolusesInSnapshot = recentBoluses.size
 
                     // A <=95 to 100 step: fallback charge time for uploads without charge events.
                     if (pct == 100 && prevBatteryPct != null && prevBatteryPct <= 95) lastCharge = shown
@@ -237,7 +227,6 @@ object TandemExtractor {
                     val fill = fillAt
                     if (fill != null && at != null && at >= fill) bolusSinceFill += delivered
                     if (delivered > 0 && at != null && shown != null) {
-                        recentBoluses += RecentBolus(round(delivered, 2), at, extended = false)
                         chartBoluses += ChartBolus(at, shown, delivered, bolusId)
                     }
                 }
@@ -260,7 +249,6 @@ object TandemExtractor {
                     val fill = fillAt
                     if (fill != null && at != null && at >= fill) bolusSinceFill += delivered
                     if (delivered > 0 && at != null && shown != null) {
-                        recentBoluses += RecentBolus(round(delivered, 2), at, extended = true)
                         chartBoluses += ChartBolus(at, shown, delivered, bolusId)
                     }
                 }
@@ -403,16 +391,6 @@ object TandemExtractor {
             null
         }
 
-        // By log order, not time: a pump clock set back would make a bolus from
-        // before the snapshot look newer. An extended bolus is logged at
-        // completion but delivered over hours, so the snapshot already holds
-        // nearly all of it.
-        var boluses = recentBoluses.mapIndexed { i, b -> b.copy(afterSnapshot = i >= bolusesInSnapshot && !b.extended) }
-        // Only the insulin-action window matters.
-        lastEventLocal?.let { last ->
-            val diaCutoff = last.shift(-(5.hours))
-            boluses = boluses.filter { it.at >= diaCutoff }
-        }
 
         // A bolus with carbs from its wizard request shows them.
         val bolus = lastBolus
@@ -438,8 +416,8 @@ object TandemExtractor {
             lastBasalRate = lastBasalRate,
             lastEventLocal = lastEventLocal,
             lastEventUtc = lastEventUtc,
+            latestEventUtc = latestEventUtc,
             activeExtendedBolus = activeExt,
-            recentBoluses = boluses,
             cgmReadings = cgm.takeLast(CGM_KEEP),
             userMode = userMode,
             controlIq = controlIq,
@@ -467,45 +445,28 @@ object TandemExtractor {
 }
 
 /**
- * Shows the pump's own IOB and insulin remaining while its newest report is
- * at most [ESTIMATE_AFTER_MINUTES] old. Past that (Tandem updates have stopped
- * arriving) it projects them forward to now with the Tidepool/LoopKit
- * exponential insulin curve (DIA 300 min, peak 75 min) and marks them as
- * estimates. Snaps back to ground truth when real data arrives. Ported from
- * pump_estimator.py.
+ * Carries the drifting values forward to now. IOB is never touched: it is
+ * shown exactly as the pump last reported it, dated by that report, and the
+ * screens colour it by the report's age (see Freshness.ageTier). Insulin
+ * remaining is a calculation either way (fill minus logged delivery); once
+ * the pump's newest report is more than [ESTIMATE_AFTER_MINUTES] old it is
+ * also run forward at the basal rate and marked estimated. Carbs today are
+ * re-picked for the pump's current date so the total resets at midnight.
  */
 object PumpEstimator {
 
-    const val DIA_MINUTES = 300.0
-    const val PEAK_ACTIVITY_MINUTES = 75.0
-
     /**
      * The pump uploads about every 5 minutes, so its newest report is normally
-     * a few minutes old. Up to this many minutes its own numbers are shown as
-     * reported; only older reports are projected forward and marked estimated.
+     * a few minutes old. Up to this many minutes insulin remaining is shown as
+     * calculated from the log; only older reports are run forward and marked
+     * estimated.
      */
     const val ESTIMATE_AFTER_MINUTES = 10.0
 
     /** An extended bolus older than this has long finished; drop it. */
     private const val EXTENDED_MAX_MINUTES = 8 * 60.0
 
-    /** LoopKit exponential IOB curve: share of a dose still active after [minutes]. */
-    fun percentEffectRemaining(
-        minutes: Double,
-        actionDuration: Double = DIA_MINUTES,
-        peakActivity: Double = PEAK_ACTIVITY_MINUTES,
-    ): Double {
-        if (minutes <= 0) return 1.0
-        if (minutes > actionDuration) return 0.0
-        val tau = peakActivity * (1 - peakActivity / actionDuration) / (1 - 2 * peakActivity / actionDuration)
-        val a = 2 * tau / actionDuration
-        val s = 1 / (1 - a + (1 + a) * exp(-actionDuration / tau))
-        return 1 - s * (1 - a) * ((minutes.pow(2) / (tau * actionDuration * (1 - a)) - minutes / tau - 1) * exp(-minutes / tau) + 1)
-    }
-
     data class Estimate(
-        val iob: Double?,
-        val iobEstimated: Boolean,
         val insulinRemaining: Double?,
         val insulinEstimated: Boolean,
         val dailyCarbs: Int,
@@ -531,49 +492,17 @@ object PumpEstimator {
         val dailyCarbs = x.carbsByDay[pumpNow.date] ?: 0
 
         val last = x.lastEventLocal
-            ?: return Estimate(x.iob, false, x.insulinRemaining, false, dailyCarbs, null)
+            ?: return Estimate(x.insulinRemaining, false, dailyCarbs, null)
         // A pump clock ahead of the phone, with no UTC time to correct it, would make this negative.
         val elapsedMinutes = max(0.0, pumpNow.since(last).inWholeSeconds / 60.0)
 
-        // A recent report: show what the pump said, not a projection.
+        // A recent report: show the calculation as of the log, not a projection.
         if (elapsedMinutes <= ESTIMATE_AFTER_MINUTES) {
-            return Estimate(x.iob, false, x.insulinRemaining, false, dailyCarbs, round(elapsedMinutes, 1))
+            return Estimate(x.insulinRemaining, false, dailyCarbs, round(elapsedMinutes, 1))
         }
 
         // Ignore a stale extended bolus: a real one would have completed long before.
         val ext = x.activeExtendedBolus?.takeIf { pumpNow.since(it.at).inWholeSeconds / 60.0 <= EXTENDED_MAX_MINUTES }
-
-        var iob = x.iob
-        var iobEstimated = false
-        val pumpIob = x.iob
-        if (pumpIob != null) {
-            // The pump logs IOB with event 81 about every 5 minutes, so a bolus
-            // delivered after the last 81 is not in its number yet.
-            val after = x.recentBoluses.filter { it.afterSnapshot }
-            val before = x.recentBoluses.filter { !it.afterSnapshot }
-
-            // The pump's IOB includes insulin from Control-IQ's elevated basal,
-            // not just boluses. Split it: the bolus part decays on the curve; the
-            // rest is basal-driven and Control-IQ keeps it up, so it is held flat
-            // while basal runs. Decaying the whole number at an old bolus's tail
-            // speed collapses IOB to near zero while the pump reports it rising.
-            val bolusAtData = bolusIob(before, last)
-            var bolusNow = bolusIob(before, pumpNow)
-            var basalPart = max(0.0, pumpIob - bolusAtData)
-            if (bolusAtData > pumpIob) {
-                // The curve gives more bolus IOB than the pump reported: scale the
-                // projection down so it never exceeds the pump's own number.
-                bolusNow *= pumpIob / bolusAtData
-            }
-            // While suspended nothing replenishes basal IOB, so it decays too.
-            if (x.currentBasalRate == 0.0) basalPart *= percentEffectRemaining(elapsedMinutes)
-
-            var estimated = basalPart + bolusNow + bolusIob(after, pumpNow)
-            // A running extended bolus counts in full: it is being delivered now.
-            if (ext != null) estimated += ext.units
-            iob = round(max(0.0, estimated), 2)
-            iobEstimated = true
-        }
 
         var insulin = x.insulinRemaining
         var insulinEstimated = false
@@ -587,17 +516,10 @@ object PumpEstimator {
             insulinEstimated = true
         }
 
-        return Estimate(iob, iobEstimated, insulin, insulinEstimated, dailyCarbs, round(elapsedMinutes, 1))
+        return Estimate(insulin, insulinEstimated, dailyCarbs, round(elapsedMinutes, 1))
     }
 
-    /** IOB from boluses, each decayed individually from its delivery time. */
-    private fun bolusIob(boluses: List<RecentBolus>, at: LocalDateTime): Double =
-        boluses.filter { it.units > 0 }.sumOf { b ->
-            val age = max(0.0, at.since(b.at).inWholeSeconds / 60.0)
-            b.units * percentEffectRemaining(age)
-        }
-
-    /** Raw state plus projection, in the shape the dashboard consumes. */
+    /** Raw state plus the insulin-remaining projection, in the shape the dashboard consumes. */
     fun interpretation(x: PumpExtract, zone: TimeZone, now: Instant): PumpInterpretation {
         val est = estimate(x, zone, now)
         val dataTime = x.lastEventUtc ?: x.lastEventLocal?.toInstant(zone)
@@ -609,7 +531,7 @@ object PumpEstimator {
             lastUploadTime = x.lastUploadedAt,
             activeExtendedBolus = x.activeExtendedBolus?.let { ActiveExtendedBolus(it.bolusId ?: 0L, it.units, it.shown) },
             dataTime = dataTime,
-            iobEstimated = est.iobEstimated,
+            latestEventTime = x.latestEventUtc,
             insulinEstimated = est.insulinEstimated,
             highThreshold = x.highThreshold,
             lowThreshold = x.lowThreshold,
@@ -624,7 +546,7 @@ object PumpEstimator {
         return PumpInterpretation(
             status = status,
             lastBolus = x.lastBolus,
-            iob = est.iob,
+            iob = x.iob,
             dailyCarbs = est.dailyCarbs,
             pumpCgm = x.cgmReadings,
         )

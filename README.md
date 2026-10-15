@@ -50,7 +50,7 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
                               PumpLog events, TandemExtractor + PumpEstimator, TandemSourceProvider,
                               TandemStack
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             265 tests; run on the JVM, so on Windows
+  src/commonTest/             289 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
@@ -107,6 +107,15 @@ TestFlight build; the user-facing version is `expo.version` in `app.json`.
 iOS targets are declared on every host so `iosMain` stays editable on Windows, but they
 only compile on macOS. Keep the `expect`/`actual` surface small for that reason — the
 fewer platform actuals there are, the less there is that Windows cannot typecheck.
+
+### Google Play builds from Windows
+
+`build.bat` option 10 builds a signed release bundle (`.aab`) for Play Console, locally.
+The first run creates the upload key in `%USERPROFILE%\.pumpdash-signing\`, outside the
+repo. The version name is the same `expo.version` the iPhone uses; the `versionCode` is
+stamped per bundle. Upload to the Internal testing track, the TestFlight equivalent.
+Details, and testing in the Android Emulator without a phone, are in
+`androidApp/README.md`.
 
 ### How the pieces fit
 
@@ -174,11 +183,12 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 | Shared models, math, provider contracts | done, tested |
 | Tandem sign-in (OIDC + PKCE on Tandem's page), token refresh, polling policy | done, tested |
 | Pump-logs extraction: boluses, basal, suspend, site, battery, Control-IQ, pump CGM, carbs, insulin remaining | done, tested |
-| Estimate once pump data is over 10 minutes old: IOB (bolus part on the insulin curve, Control-IQ basal part held), insulin remaining; the pump's own values before that | done, tested |
+| IOB: the pump's own number at any age, never estimated or hidden, coloured by its report's age (green to 10 minutes, yellow to 15, red after); insulin remaining run forward at the basal rate once pump data is over 10 minutes old | done, tested |
 | Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
 | Demo Mode: sample data, no network, DEMO on every screen | done, tested |
 | Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
 | iPhone builds from Windows (EAS cloud build, TestFlight) | configured; needs first run |
+| Google Play bundle from Windows (signed `.aab`, Internal testing) | configured; needs first run |
 | iOS app: dashboard, chart, sign-ins, settings | written; first compile is the first EAS cloud build |
 
 Deliberately not built: widgets, Live Activities, background refresh jobs and any push
@@ -202,6 +212,34 @@ raise `noticeVersion` / `NOTICE_VERSION` to ask again after a substantive wordin
 and Tandem Source sign-in. Signing out later returns to the sign-in step; Delete all data
 returns to Welcome. Settings, reachable from the sign-in step, holds the Tandem region and
 Demo Mode.
+
+## Tip Jar
+
+Settings > Tip Jar offers four optional tips. Each is an in-app purchase that unlocks
+nothing (App Store Review Guideline 3.1.1 allows tipping the developer; Google Play bills it
+as a one-time product). It is always called a tip, never a donation: both stores treat
+"donation" as charity fundraising, which needs nonprofit status.
+
+| Product ID | Name | US price |
+|---|---|---|
+| `tip_small` | Small coffee | $0.99 |
+| `tip_coffee` | Coffee | $2.99 |
+| `tip_lunch` | Lunch | $4.99 |
+| `tip_big` | Big thanks | $9.99 (the cap: no larger product exists) |
+
+The IDs, names and wording live in `shared/.../tips/TipJar.kt` (tested in `TipJarTest`); the
+screens show each store's own localized price. iOS uses StoreKit 2 (`iosApp/PumpDash/TipJar/`):
+every transaction is finished on arrival, and a listener started at launch finishes Ask to
+Buy approvals and interrupted purchases. Android uses Play Billing
+(`androidApp/.../TipJarViewModel.kt`): every purchase is consumed as soon as Play reports it,
+which also acknowledges it (Play refunds anything unacknowledged after three days); a pending
+tip is settled on the next resume. The icons are drawn in code from the same numbers on both
+platforms (`TipIcons.swift`, `TipIcons.kt`) and are the only motion in the app, on that screen
+only, and still with Reduce Motion / animations off.
+
+Store setup: App Store Connect > the app > Monetization > In-App Purchases, one
+**Consumable** per ID; Play Console > the app > Monetize with Play > Products > One-time
+products, one per ID. The product IDs must match exactly.
 
 ## Safety & Disclaimer
 

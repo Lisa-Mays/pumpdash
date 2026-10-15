@@ -122,8 +122,12 @@ object GlucoseMath {
         }
     }
 
-    /** When the pump's numbers are from: its last reported snapshot, else its last upload. */
-    fun pumpDataTime(pump: PumpStatus): Instant? = pump.dataTime ?: pump.lastUploadTime
+    /**
+     * How current the pump feed is, for its age, colour and dimming: the newest
+     * event of any type, else the newest IOB snapshot (only every 10 minutes, so
+     * it read 10-16 minutes old between snapshots), else the last upload.
+     */
+    fun pumpDataTime(pump: PumpStatus): Instant? = pump.latestEventTime ?: pump.dataTime ?: pump.lastUploadTime
 
     /** Pump values are shown as last known (dimmed) when old, or when the live link is down. */
     fun isPumpDataStale(pump: PumpStatus, connected: Boolean, now: Instant, cadence: Duration? = null): Boolean {

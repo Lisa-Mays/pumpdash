@@ -2,6 +2,7 @@ package com.pumpdash.app
 
 import android.content.Context
 import android.os.Build
+import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.dashboard.PumpDashStack
 
 /** One stack per process, built on first use and kept for the activity's lifetime. */
@@ -66,6 +67,33 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("uploads.fiveMinuteConfirmed", false)
         set(v) = sp.edit().putBoolean("uploads.fiveMinuteConfirmed", v).apply()
 
+    /** Days between infusion site changes (1, 2 or 3) that the Site countdown runs to. */
+    var siteChangeDays: Int
+        get() = sp.getInt("consumables.siteDays", DisplayModelBuilder.DEFAULT_SITE_CHANGE_DAYS)
+            .takeIf { it in SITE_DAY_CHOICES } ?: DisplayModelBuilder.DEFAULT_SITE_CHANGE_DAYS
+        set(v) = sp.edit().putInt("consumables.siteDays", v).apply()
+
+    /** Days of sensor life (10 or 15) that the Sensor countdown runs to. */
+    var sensorDays: Int
+        get() = sp.getInt("consumables.sensorDays", DisplayModelBuilder.DEFAULT_SENSOR_DAYS)
+            .takeIf { it in SENSOR_DAY_CHOICES } ?: DisplayModelBuilder.DEFAULT_SENSOR_DAYS
+        set(v) = sp.edit().putInt("consumables.sensorDays", v).apply()
+
+    /** Site and Sensor show the time until the next change instead of since the last; each is switched by tapping it. */
+    var siteShowsDue: Boolean
+        get() = sp.getBoolean("home.siteShowsDue", false)
+        set(v) = sp.edit().putBoolean("home.siteShowsDue", v).apply()
+
+    var sensorShowsDue: Boolean
+        get() = sp.getBoolean("home.sensorShowsDue", false)
+        set(v) = sp.edit().putBoolean("home.sensorShowsDue", v).apply()
+
+    /** Back to a new install's intervals and the usual "since" view (Delete all data). */
+    fun clearConsumables() {
+        sp.edit().remove("consumables.siteDays").remove("consumables.sensorDays")
+            .remove("home.siteShowsDue").remove("home.sensorShowsDue").apply()
+    }
+
     /** When the hourly-uploads suggestion was last put away (epoch ms, 0 = never); it comes back after a week. */
     var sugarmatePromptDismissedAt: Long
         get() = sp.getLong("sugarmatePrompt.dismissedAt", 0L)
@@ -78,6 +106,12 @@ class Prefs(context: Context) {
          * to agree again before the dashboard.
          */
         const val NOTICE_VERSION = 1
+
+        /** Site-change intervals Settings offers, in days. */
+        val SITE_DAY_CHOICES = listOf(1, 2, 3)
+
+        /** Sensor lives Settings offers, in days: 10 (Dexcom G6 and G7) or 15 (15-day sensors). */
+        val SENSOR_DAY_CHOICES = listOf(10, 15)
 
         /** The demo account App Review signs in with (and anyone can): it opens Demo Mode. */
         const val DEMO_USERNAME = "demo"

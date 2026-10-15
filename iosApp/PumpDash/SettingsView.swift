@@ -13,6 +13,39 @@ struct SettingsView: View {
         SegmentOption(value: true, label: "mmol/L", spoken: "millimoles per liter"),
     ]
 
+    private static let siteDayOptions: [SegmentOption<Int>] = PumpDashConfig.siteChangeDayChoices.map {
+        SegmentOption(value: $0, label: PumpStatusContent.days($0))
+    }
+
+    private static let sensorDayOptions: [SegmentOption<Int>] = PumpDashConfig.sensorDayChoices.map {
+        SegmentOption(value: $0, label: PumpStatusContent.days($0))
+    }
+
+    private var siteDaysPicker: some View {
+        SegmentedPicker(title: "Site change", options: Self.siteDayOptions, selection: Binding(
+            get: { model.siteChangeDays },
+            set: { model.setSiteChangeDays($0) }
+        ))
+    }
+
+    private var sensorDaysPicker: some View {
+        SegmentedPicker(title: "Sensor life", options: Self.sensorDayOptions, selection: Binding(
+            get: { model.sensorDays },
+            set: { model.setSensorDays($0) }
+        ))
+    }
+
+    /// A picker beside its label where it fits, under it at large text sizes.
+    private func choiceRow<Content: View>(_ label: String, _ picker: Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            LabeledContent(label) { picker }
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(label).accessibilityHidden(true)
+                picker
+            }
+        }
+    }
+
     /// How often the pump uploads, as PumpDash has learned it.
     private var uploadRhythm: String {
         if model.demoMode { return "Every 5 minutes (demo)" }
@@ -73,9 +106,20 @@ struct SettingsView: View {
                         }
                     }
                     .onChange(of: showMmol) { _, v in PumpDashConfig.setShowMmol(v) }
+                    NavigationLink("Home layout") { BoardEditorView() }
                     NavigationLink("Dashboard cards") { CardEditorView() }
                 } header: {
                     ListHeader(text: "Display")
+                }
+                .clinicalRow()
+
+                Section {
+                    choiceRow("Site change", siteDaysPicker)
+                    choiceRow("Sensor life", sensorDaysPicker)
+                } header: {
+                    ListHeader(text: "Consumables")
+                } footer: {
+                    ListFooter(text: "What Home's Site and Sensor count down to. Tap Site or Sensor on Home to switch between the time since the last change and the time until the next. This does not change any reminder on your pump.")
                 }
                 .clinicalRow()
 
@@ -127,6 +171,8 @@ struct SettingsView: View {
                     ListFooter(text: "Your Tandem sign-in and all glucose, insulin and pump data stay on this device and are sent only to Tandem. Deleting signs you out, erases everything stored here and returns PumpDash to its first-run screens.")
                 }
                 .clinicalRow()
+
+                TipJarSettingsSection()
 
                 Section {
                     NavigationLink("About the numbers") { AboutNumbersView() }

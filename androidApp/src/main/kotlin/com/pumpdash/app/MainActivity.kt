@@ -1,7 +1,6 @@
 package com.pumpdash.app
 
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -29,20 +28,25 @@ import com.pumpdash.app.ui.OnboardingScreen
 import com.pumpdash.app.ui.PumpDashTheme
 import com.pumpdash.app.ui.SettingsScreen
 import com.pumpdash.app.ui.TandemSignInScreen
+import com.pumpdash.app.ui.TipJarScreen
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
+    private val tips: TipJarViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep glucose, insulin and the Tandem sign-in page out of the recents
-        // thumbnail and screenshots.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             PumpDashTheme {
                 Root(vm)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // A tip paid with a method that settles later is finished here once Play reports it.
+        tips.reconcileIfPending()
     }
 }
 
@@ -67,7 +71,7 @@ private fun Root(vm: AppViewModel) {
     }
 
     if (state.screen != Screen.Dashboard) {
-        BackHandler { vm.show(if (state.screen == Screen.AboutNumbers) Screen.Settings else Screen.Dashboard) }
+        BackHandler { vm.show(if (state.screen == Screen.AboutNumbers || state.screen == Screen.TipJar) Screen.Settings else Screen.Dashboard) }
     }
 
     // First run: the notice must be agreed, then Tandem connected (or Demo Mode
@@ -77,6 +81,7 @@ private fun Root(vm: AppViewModel) {
         state.screen == Screen.TandemSignIn -> TandemSignInScreen(vm)
         state.screen == Screen.Settings -> SettingsScreen(state, vm)
         state.screen == Screen.AboutNumbers -> AboutNumbersScreen(vm)
+        state.screen == Screen.TipJar -> TipJarScreen(state, vm)
         !state.agreedToNotice || needsTandem -> OnboardingScreen(state, vm)
         // Reading the saved sign-in: a blank page rather than a flash of the sign-in step.
         !state.demoMode && !state.accountStateKnown ->

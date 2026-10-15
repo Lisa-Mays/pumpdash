@@ -82,6 +82,38 @@ enum Palette {
     static let demo = dynamic(light: 0x5B32C7, dark: 0xC4A8FF, lightHighContrast: 0x45229F, darkHighContrast: 0xD7C4FF)
     static let onDemo = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
+    // MARK: Tip Jar art
+
+    /// The Tip Jar's four characters (TipIcons.swift). Decorative only: they
+    /// appear on the Tip Jar screen and nowhere near health data, so they
+    /// borrow none of the accents' meanings and stay the same in light and
+    /// dark mode. Same values as the Android app's TipArtColors.
+    enum TipArt {
+        static let ink = Palette.fixed(0x3A2418)
+        static let cheek = Palette.fixed(0xFF8FA3)
+        static let shine = Palette.fixed(0xFFFFFF)
+        static let steam = Palette.fixed(0xD7DEE8)
+        static let cupBody = Palette.fixed(0xF3E6D3)
+        static let cupSleeve = Palette.fixed(0xC98A55)
+        static let cupLid = Palette.fixed(0xFFFDF8)
+        static let mugBody = Palette.fixed(0x9DB8FF)
+        static let mugRim = Palette.fixed(0xC9D7FF)
+        static let coffee = Palette.fixed(0x6B4226)
+        static let bunTop = Palette.fixed(0xF2B45A)
+        static let bunBottom = Palette.fixed(0xE9A445)
+        static let seed = Palette.fixed(0xFFF4D6)
+        static let lettuce = Palette.fixed(0x7ED957)
+        static let tomato = Palette.fixed(0xFF6F61)
+        static let cheese = Palette.fixed(0xFFD24D)
+        static let patty = Palette.fixed(0x7A4A2E)
+        static let heart = Palette.fixed(0xFF7A9A)
+        static let heartShine = Palette.fixed(0xFFC2D1)
+        static let heartCheek = Palette.fixed(0xFF4F7B)
+        static let sparkle = Palette.fixed(0xFFE27A)
+        /// A faint patch of floor under the burger as it hops.
+        static let ground = Color.white.opacity(0.07)
+    }
+
     // MARK: glucose zones
 
     /// The colours for one glucose zone.
@@ -148,7 +180,22 @@ enum Palette {
         }
     }
 
+    /// An AgeTier as a colour: the app's green (the in-range teal) while fresh,
+    /// caution yellow while aging, critical red once old.
+    static func age(_ tier: AgeTier) -> Color {
+        switch tier {
+        case .fresh: return teal
+        case .aging: return caution
+        case .old: return critical
+        }
+    }
+
     // MARK: construction
+
+    /// A colour that is the same in every appearance.
+    fileprivate static func fixed(_ rgb: UInt32) -> Color {
+        Color(uiColor: UIColor(rgb: rgb))
+    }
 
     /// A colour that follows light/dark mode and Increase Contrast.
     static func dynamic(light: UInt32, dark: UInt32, lightHighContrast: UInt32? = nil, darkHighContrast: UInt32? = nil) -> Color {

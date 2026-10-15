@@ -86,9 +86,12 @@ struct PumpDetailView: View {
     }
 
     /// Last-known values are secondary, never faded; tiers are the shared module's.
+    /// A value with an age tier (IOB) is drawn in that colour instead: it says how old it is.
     private func row(_ item: PumpStatusContent.Item, muted: Bool) -> InfoRow {
         let color: Color
-        if item.valueIsMuted || muted {
+        if let tier = item.ageTier {
+            color = Palette.age(tier)
+        } else if item.valueIsMuted || muted {
             color = Palette.textSecondary
         } else {
             color = item.level == .ok ? Palette.textPrimary : Palette.level(item.level.rawValue)

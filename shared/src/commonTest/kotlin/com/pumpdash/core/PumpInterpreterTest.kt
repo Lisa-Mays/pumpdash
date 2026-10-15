@@ -9,7 +9,6 @@ import com.pumpdash.core.tandem.PumpEstimator
 import com.pumpdash.core.tandem.PumpExtract
 import com.pumpdash.core.tandem.PumpLogEvent
 import com.pumpdash.core.tandem.PumpMeta
-import com.pumpdash.core.tandem.RecentBolus
 import com.pumpdash.core.tandem.TandemExtractor
 import com.pumpdash.core.tandem.TandemInterpreter
 import kotlinx.datetime.LocalDate
@@ -21,7 +20,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -74,10 +72,8 @@ class PumpInterpreterTest {
 
     private fun estimate(x: PumpExtract, at: Instant = now) = PumpEstimator.estimate(x, zone, at)
 
-    private fun near(expected: Double, actual: Double?, tol: Double = 0.01) {
-        assertNotNull(actual)
-        assertTrue(abs(expected - actual) <= tol, "expected $expected, got $actual")
-    }
+    /** The IOB a screen gets for [x]: the interpretation's, as the dashboard reads it. */
+    private fun iobOf(x: PumpExtract, at: Instant = now) = PumpEstimator.interpretation(x, zone, at).iob
 
     // --- normalize -----------------------------------------------------------
 
@@ -167,13 +163,14 @@ class PumpInterpreterTest {
     }
 
     @Test
-    fun iobIsAnEstimateOnlyOnceThePumpReportIsOverTenMinutesOld() {
-        assertFalse(estimate(state(iob = 0.8, lastEvent = local(-(1.minutes)))).iobEstimated)
-        assertFalse(estimate(state(iob = 0.8, lastEvent = local(-(10.minutes)))).iobEstimated)
-        assertTrue(estimate(state(iob = 0.8, lastEvent = local(-(11.minutes)))).iobEstimated)
-        val none = estimate(state(iob = null))
-        assertNull(none.iob)
-        assertFalse(none.iobEstimated)
+    fun iobIsAlwaysThePumpsOwnNumberWhateverItsAge() {
+        // Never projected or decayed: a 3-hour-old report still says what the pump said.
+        for (age in listOf(1.minutes, 10.minutes, 11.minutes, 90.minutes, 3.hours, 2.days)) {
+            assertEquals(0.8, iobOf(state(iob = 0.8, lastEvent = local(-age))), "age $age")
+        }
+        // Suspended (no basal) does not decay it either.
+        assertEquals(1.5, iobOf(state(iob = 1.5, basal = 0.0, lastEvent = local(-(90.minutes)))))
+        assertNull(iobOf(state(iob = null)))
     }
 
     @Test
@@ -283,6 +280,22 @@ class PumpInterpreterTest {
     }
 
     @Test
+    fun latestEventOfAnyTypeDatesTheFeed() {
+        // The 81 snapshot lands every 10 minutes, CGM and basal every ~5: the
+        // newest event says how current the feed is, not the snapshot.
+        val x = extract(
+            raw(81, LocalDateTime(2026, 10, 3, 11, 30, 31), 1, "2026-10-03T15:32:55Z", "iob" to 1.2, "dailyTotalBasal" to 8.0),
+            raw(399, LocalDateTime(2026, 10, 3, 11, 32, 59), 2, "2026-10-03T15:35:23Z", "currentGlucoseDisplayValue" to 140, "glucoseValueStatus" to 0),
+            // logged later by sequence, older in time
+            raw(279, LocalDateTime(2026, 10, 3, 11, 27, 13), 3, "2026-10-03T15:29:37Z", "commandedRate" to 700),
+        )
+        assertEquals(Instant.parse("2026-10-03T15:32:55Z"), x.lastEventUtc)
+        assertEquals(Instant.parse("2026-10-03T15:35:23Z"), x.latestEventUtc)
+        val status = TandemInterpreter().interpret(emptyList(), null, zone, now).status
+        assertEquals(null, status.latestEventTime)
+    }
+
+    @Test
     fun snapshotCarriesTandemsUtcTime() {
         val s = extract(raw(81, LocalDateTime(2026, 10, 3, 11, 0, 31), 1, "2026-10-03T15:02:54Z", "iob" to 4.1, "dailyTotalBasal" to 8.0))
         assertEquals(LocalDateTime(2026, 10, 3, 11, 0, 31), s.lastEventLocal)
@@ -307,42 +320,30 @@ class PumpInterpreterTest {
         assertEquals(shownBolus, s.lastBolus?.timestamp)
         assertEquals(shownBolus, s.chartEvents[0].t)
         assertEquals(local(-(15.minutes)).toInstant(zone) - 1.hours, s.cgmReadings[0].timestamp)
-        // The estimate's inputs stay on the pump clock.
-        assertEquals(local(-(10.minutes)), s.recentBoluses[0].at)
+        // The insulin-remaining estimate runs on the pump clock.
         assertEquals(local(-(20.minutes)), s.lastEventLocal)
     }
 
     @Test
-    fun bolusLoggedAfterSnapshotIsAdded() {
+    fun bolusLoggedAfterTheIobReportWaitsForTheNextReport() {
+        // The pump's newest 81 does not hold a bolus given after it yet; PumpDash
+        // shows the pump's number as it is rather than adding the bolus itself.
         val s = extract(
             raw(81, local(-(12.minutes)), 1, null, "iob" to 0.5, "dailyTotalBasal" to 1.0),
             raw(20, local(-(3.minutes)), 2, null, "bolusId" to 1, "insulinDelivered" to 4.0, "completionStatus" to 3),
         )
-        assertEquals(listOf(true), s.recentBoluses.map { it.afterSnapshot })
-        assertTrue(estimate(s).iob!! > 4.0)
+        assertEquals(0.5, iobOf(s))
+        assertEquals(4.0, s.lastBolus?.units)
     }
 
     @Test
-    fun extendedBolusCompletedAfterSnapshotIsNotCountedTwice() {
-        // 3 U extended over 2 h; the last 81 already holds nearly all of it.
+    fun iobComesFromTheNewestReportByLogOrder() {
+        // The clock went back an hour between two reports: the later one in the log wins.
         val s = extract(
-            raw(81, local(-(135.minutes)), 1, null, "iob" to 0.3, "dailyTotalBasal" to 5.0, "lastBasalRate" to 0.0),
-            raw(59, local(-(132.minutes)), 2, null, "bolusId" to 9, "bolexSize" to 3.0),
-            raw(81, local(-(15.minutes)), 3, null, "iob" to 2.9, "dailyTotalBasal" to 5.5, "lastBasalRate" to 0.0),
-            raw(21, local(-(12.minutes)), 4, null, "bolusId" to 9, "insulinDelivered" to 3.0),
+            raw(81, local(40.minutes), 1, null, "iob" to 1.1, "dailyTotalBasal" to 1.0),
+            raw(81, local(-(15.minutes)), 2, null, "iob" to 3.9, "dailyTotalBasal" to 1.2),
         )
-        assertTrue(estimate(s).iob!! in 2.5..2.9)
-    }
-
-    @Test
-    fun snapshotOrderSurvivesAPumpClockSetBack() {
-        // The clock went back an hour between the bolus and the 81 that holds it.
-        val s = extract(
-            raw(20, local(40.minutes), 1, null, "bolusId" to 1, "insulinDelivered" to 4.0, "completionStatus" to 3),
-            raw(81, local(-(15.minutes)), 2, null, "iob" to 3.9, "dailyTotalBasal" to 1.0),
-        )
-        assertTrue(estimate(s).iobEstimated)
-        assertTrue(estimate(s).iob!! <= 3.9)
+        assertEquals(3.9, iobOf(s))
     }
 
     // --- estimate ------------------------------------------------------------
@@ -351,62 +352,25 @@ class PumpInterpreterTest {
         iob: Double? = 0.8,
         lastEvent: LocalDateTime? = local(-(12.minutes)),
         lastUtc: Instant? = null,
-        boluses: List<RecentBolus> = emptyList(),
         basal: Double? = 0.6,
         insulin: Double? = 100.0,
         carbs: Map<LocalDate, Int> = emptyMap(),
     ) = PumpExtract(
-        iob = iob, lastEventLocal = lastEvent, lastEventUtc = lastUtc, recentBoluses = boluses,
+        iob = iob, lastEventLocal = lastEvent, lastEventUtc = lastUtc,
         currentBasalRate = basal, insulinRemaining = insulin, carbsByDay = carbs,
     )
 
     @Test
-    fun curveShape() {
-        assertEquals(1.0, PumpEstimator.percentEffectRemaining(0.0))
-        near(0.0, PumpEstimator.percentEffectRemaining(300.0), 1e-9)
-        assertEquals(0.0, PumpEstimator.percentEffectRemaining(301.0))
-        val values = (0..300 step 10).map { PumpEstimator.percentEffectRemaining(it.toDouble()) }
-        assertEquals(values.sortedDescending(), values)
-    }
-
-    @Test
     fun recentReportIsShownAsThePumpReportedIt() {
-        // Uploads every 5 minutes: up to 10 minutes old, the pump's own numbers, unprojected.
-        val out = estimate(state(iob = 0.8, lastEvent = local(-(9.minutes)), insulin = 100.0, basal = 0.6,
-            boluses = listOf(RecentBolus(4.0, local(-(3.minutes)), false, afterSnapshot = true))))
-        assertEquals(0.8, out.iob)
-        assertFalse(out.iobEstimated)
+        // Uploads every 5 minutes: up to 10 minutes old, insulin remaining is the log's calculation, unprojected.
+        val out = estimate(state(iob = 0.8, lastEvent = local(-(9.minutes)), insulin = 100.0, basal = 0.6))
         assertEquals(100.0, out.insulinRemaining)
         assertFalse(out.insulinEstimated)
         assertEquals(9.0, out.dataAgeMinutes)
-        // Past 10 minutes both are projected and marked.
+        // Past 10 minutes it is run forward at the basal rate and marked.
         val old = estimate(state(iob = 0.8, lastEvent = local(-(11.minutes)), insulin = 100.0, basal = 0.6))
-        assertTrue(old.iobEstimated)
         assertTrue(old.insulinEstimated)
         assertEquals(99.9, old.insulinRemaining)
-    }
-
-    @Test
-    fun bolusAfterIobSnapshotIsCounted() {
-        // Once updates stop, a bolus logged after the pump's last IOB snapshot
-        // is added to the estimate rather than left out until the next upload.
-        for (snapshot in listOf(0.8, 0.0)) {
-            val out = estimate(state(iob = snapshot, boluses = listOf(RecentBolus(4.0, local(-(8.minutes)), false, afterSnapshot = true))))
-            near(snapshot + 4.0 * PumpEstimator.percentEffectRemaining(8.0), out.iob)
-            assertTrue(out.iobEstimated)
-        }
-    }
-
-    @Test
-    fun bolusBeforeSnapshotNeverExceedsPumpNumber() {
-        val out = estimate(state(iob = 1.0, boluses = listOf(RecentBolus(5.0, local(-(60.minutes)), false))))
-        assertTrue(out.iob!! <= 1.0)
-    }
-
-    @Test
-    fun basalPartHeldFlatWhileRunningAndDecaysWhileSuspended() {
-        near(1.5, estimate(state(iob = 1.5)).iob)
-        assertTrue(estimate(state(iob = 1.5, basal = 0.0, lastEvent = local(-(90.minutes)))).iob!! < 1.5)
     }
 
     @Test
@@ -433,9 +397,10 @@ class PumpInterpreterTest {
     @Test
     fun missingSnapshotLeavesValuesUnchanged() {
         val out = estimate(state(iob = 1.0, lastEvent = null))
-        assertEquals(1.0, out.iob)
-        assertFalse(out.iobEstimated)
+        assertEquals(100.0, out.insulinRemaining)
+        assertFalse(out.insulinEstimated)
         assertNull(out.dataAgeMinutes)
+        assertEquals(1.0, iobOf(state(iob = 1.0, lastEvent = null)))
     }
 
     @Test
@@ -446,13 +411,10 @@ class PumpInterpreterTest {
             state(
                 lastEvent = local(30.minutes),
                 lastUtc = now - 30.minutes,
-                boluses = listOf(RecentBolus(3.0, local(40.minutes), false, afterSnapshot = true)),
             ),
         )
         assertEquals(30.0, out.dataAgeMinutes)
         assertEquals(99.7, out.insulinRemaining)
-        // The bolus is 20 minutes old on the pump's clock, not "in the future".
-        near(0.8 + 3.0 * PumpEstimator.percentEffectRemaining(20.0), out.iob)
     }
 
     @Test
@@ -470,14 +432,14 @@ class PumpInterpreterTest {
     }
 
     @Test
-    fun interpretationCarriesDataTimeAndEstimateFlags() {
+    fun interpretationCarriesDataTimeIobAndInsulinEstimate() {
         val events = listOf(
             raw(81, local(-(30.minutes)), 1, (local(-(30.minutes)).toInstant(zone)).toString(), "iob" to 1.2, "dailyTotalBasal" to 3.0, "lastBasalRate" to 0.8),
             raw(33, local(-(2.days)), 0, null, "insulinVolume" to 150),
         ).mapNotNull { PumpLogEvent.normalize(it) }
         val i = TandemInterpreter().interpret(events, PumpMeta(lastUploadedAt = now - 20.minutes, highThreshold = 200), zone, now)
         assertEquals(local(-(30.minutes)).toInstant(zone), i.status.dataTime)
-        assertTrue(i.status.iobEstimated)
+        assertEquals(1.2, i.iob)
         assertTrue(i.status.insulinEstimated)
         assertEquals(200, i.status.highThreshold)
         assertEquals(now - 20.minutes, i.status.lastUploadTime)
@@ -493,7 +455,6 @@ class PumpInterpreterTest {
             raw(20, local(-(3.minutes)), 2, null, "insulinDelivered" to "Infinity", "bolusId" to 1),
         )
         assertNull(x.iob)
-        val est = estimate(x)
-        assertNull(est.iob)
+        assertNull(iobOf(x))
     }
 }

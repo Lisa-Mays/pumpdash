@@ -1,9 +1,9 @@
 package com.pumpdash.core.dashboard
 
 import com.pumpdash.core.math.GlucoseMath
+import com.pumpdash.core.math.TimeFormat
 import com.pumpdash.core.model.GlucoseReading
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -26,13 +26,6 @@ object Freshness {
      * missed five-minute readings. It stays in the history and the chart.
      */
     val CGM_UNAVAILABLE_AFTER: Duration = 60.minutes
-
-    /**
-     * IOB projected further than this from the pump's last report is not
-     * shown: past the 5-hour insulin-action time the projection says nothing
-     * about now.
-     */
-    val IOB_ESTIMATE_LIMIT: Duration = 6.hours
 
     /**
      * At 5-minute uploads Tandem is checked across the window each upload
@@ -101,7 +94,28 @@ object Freshness {
         else -> FRESH
     }
 
-    /** An estimated IOB from a report older than [IOB_ESTIMATE_LIMIT] is withheld. */
-    fun withholdsIob(iobEstimated: Boolean, dataTime: Instant?, now: Instant): Boolean =
-        iobEstimated && dataTime != null && now - dataTime > IOB_ESTIMATE_LIMIT
+    /** Up to this many whole minutes old a value is [AgeTier.Fresh] (green). */
+    const val AGE_FRESH_MAX_MINUTES = 10L
+
+    /** Up to this many whole minutes old it is [AgeTier.Aging] (yellow); older is [AgeTier.Old] (red). */
+    const val AGE_AGING_MAX_MINUTES = 15L
+
+    /**
+     * The colour rule IOB and the check line share, judged on the same whole
+     * minutes the screen prints: "10 minutes ago" is still green, "11 minutes
+     * ago" yellow, "16 minutes ago" red. No time at all is Old, so an age that
+     * cannot be shown is never presented as current.
+     */
+    fun ageTier(at: Instant?, now: Instant): AgeTier {
+        if (at == null) return AgeTier.Old
+        val minutes = TimeFormat.ageMinutes(at, now)
+        return when {
+            minutes <= AGE_FRESH_MAX_MINUTES -> AgeTier.Fresh
+            minutes <= AGE_AGING_MAX_MINUTES -> AgeTier.Aging
+            else -> AgeTier.Old
+        }
+    }
 }
+
+/** How old a value is, as a colour: [Fresh] green, [Aging] yellow, [Old] red. */
+enum class AgeTier { Fresh, Aging, Old }
