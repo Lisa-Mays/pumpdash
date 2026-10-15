@@ -3,6 +3,7 @@ package com.pumpdash.core.net
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.math.floor
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
@@ -11,9 +12,10 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
- * Tunables for [PollingPolicy]. Defaults are deliberately conservative: the
- * pump uploads roughly hourly, so anything faster than a few polls an hour is
- * wasted traffic on somebody else's servers.
+ * Tunables for [PollingPolicy]. Defaults are deliberately conservative, a few
+ * polls an hour; each source tunes its own (the pump's is
+ * [com.pumpdash.core.tandem.TandemSourceProvider.PUMP_POLICY], the CGM's
+ * [com.pumpdash.core.dexcom.DexcomShareProvider.CGM_POLICY]).
  */
 data class PollingConfig(
     /** Interval when nothing better is known. */
@@ -46,6 +48,11 @@ data class PollingConfig(
     val overdueRetryInterval: Duration? = null,
     val overdueRetryLimit: Int = 3,
     /**
+     * Learn the uploads' rhythm (period and spread) and poll across the window
+     * the next one is learned to land in. Null keeps the plain median cadence.
+     */
+    val rhythm: RhythmConfig? = null,
+    /**
      * After a rejected password, the saved one is tried again only after these
      * waits, then never: enough to ride out a temporary lock or a network
      * hiccup, too few to lock an account whose password really changed.
@@ -53,6 +60,58 @@ data class PollingConfig(
      * token-based sign-in where retrying cannot help.
      */
     val authRetryDelays: List<Duration> = emptyList(),
+)
+
+/**
+ * Tunables for learning an upload rhythm that is regular but not exact: the
+ * pump through Sugarmate uploads about every 5 minutes, give or take. The
+ * period is the mean of recent single gaps; the spread is their 10th..90th
+ * percentile less the period. See [PollingPolicy.learnRhythm].
+ */
+data class RhythmConfig(
+    /** Newest gaps the rough period comes from, so a cadence switch takes over within a few uploads. */
+    val periodSamples: Int = 9,
+    /**
+     * Gaps under [shortCutoff] or over [mergeCutoff] rough periods stay out:
+     * the other cadence (an hourly gap is 12 five-minute periods), or a gap
+     * spanning a skipped upload or two that landed between polls.
+     */
+    val shortCutoff: Double = 0.15,
+    val mergeCutoff: Double = 1.9,
+    /** Fewer usable gaps than this: [defaultEarly]..[defaultLate] stands in for the spread. */
+    val spreadMinSamples: Int = 6,
+    val defaultEarly: Duration = (-90).seconds,
+    val defaultLate: Duration = 90.seconds,
+    /** Poll this long after an upload could have landed. */
+    val lag: Duration = 15.seconds,
+    /** Spacing of the polls across the landing window: a third of its width, within these. */
+    val stepMin: Duration = 45.seconds,
+    val stepMax: Duration = 90.seconds,
+    /** Periods at or under this get the window schedule; slower ones the plain one. */
+    val windowMaxPeriod: Duration = 15.minutes,
+    /** Past the window, poll this often for one more period (late, or skipped and the next one due). */
+    val lateInterval: Duration = 1.minutes,
+    /** Then this often until [overdueAfter] since the last upload, then the base interval. */
+    val overdueInterval: Duration = 3.minutes,
+    val overdueAfter: Duration = 30.minutes,
+    /**
+     * While the period is unknown or over [probeAbove], poll at these offsets
+     * after each upload. Polling slower than the uploads only ever shows the
+     * newest one, so the measured gaps would be the poll interval and a faster
+     * cadence could never be learned; looks where the next fast upload would
+     * land find it at the first one.
+     */
+    val probes: List<Duration> = emptyList(),
+    val probeAbove: Duration = 7.minutes + 30.seconds,
+)
+
+/** A learned upload rhythm: the period, and how early/late uploads land against it (10th/90th percentile). */
+data class UploadRhythm(
+    val period: Duration,
+    val early: Duration,
+    val late: Duration,
+    /** Gaps the spread came from; under [RhythmConfig.spreadMinSamples] it is the default. */
+    val samples: Int,
 )
 
 enum class FailureKind {
@@ -86,7 +145,8 @@ enum class PollingState {
  * Rules enforced:
  *  - never poll faster than [PollingConfig.minInterval];
  *  - once upload cadence is known, poll just after the next expected upload
- *    rather than on a fixed timer;
+ *    rather than on a fixed timer; with [PollingConfig.rhythm], learn how
+ *    early or late uploads land and spread polls across that window;
  *  - exponential backoff with jitter on network and server errors;
  *  - `Retry-After` honoured verbatim, and each rate-limit response slows the
  *    base interval until [reset];
@@ -117,14 +177,37 @@ class PollingPolicy(
     var authRejected: Boolean = false
         private set
 
-    /** Median gap between the observed uploads, or null before two uploads have been seen. */
+    /**
+     * Median gap between the observed uploads, or null before two uploads have
+     * been seen. With [PollingConfig.rhythm], the learned rhythm's period (null
+     * before three gaps).
+     */
     val learnedCadence: Duration?
         get() {
+            if (config.rhythm != null) return rhythm?.period
             if (uploadGaps.size < 2) return null
-            val sorted = uploadGaps.sorted()
-            val mid = sorted.size / 2
-            return if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) / 2 else sorted[mid]
+            return median(uploadGaps)
         }
+
+    /** The learned upload rhythm, or null without [PollingConfig.rhythm] or before three gaps. */
+    val rhythm: UploadRhythm?
+        get() = config.rhythm?.let { learnRhythm(uploadGaps.toList(), it, config.minInterval, config.maxInterval) }
+
+    /** The gaps [learnedCadence] is the median of, oldest first. */
+    val cadenceGaps: List<Duration>
+        get() = uploadGaps.toList()
+
+    /**
+     * Seed the cadence from a previous run's [cadenceGaps], so a relaunch
+     * keeps the learned rhythm instead of relearning it from the base
+     * interval. Only gaps; the last upload is relearned at the first poll, so
+     * the time the app was closed never counts as a gap. Ignored once this
+     * run has learned gaps of its own.
+     */
+    fun restoreCadence(gaps: List<Duration>) {
+        if (uploadGaps.isNotEmpty()) return
+        gaps.filter { it >= config.minInterval }.takeLast(config.cadenceWindow).forEach { uploadGaps.addLast(it) }
+    }
 
     /** Base interval after any rate-limit slowdown. */
     val effectiveBaseInterval: Duration
@@ -264,6 +347,11 @@ class PollingPolicy(
         put("baseIntervalSeconds", effectiveBaseInterval.inWholeSeconds)
         put("uploadsObserved", uploadGaps.size + (if (lastUploadAt != null) 1 else 0))
         learnedCadence?.let { put("cadenceSeconds", it.inWholeSeconds) }
+        rhythm?.let {
+            put("rhythmEarlySeconds", it.early.inWholeSeconds)
+            put("rhythmLateSeconds", it.late.inWholeSeconds)
+            put("rhythmSamples", it.samples)
+        }
         lastUploadAt?.let { put("lastUploadAt", it.toString()) }
         nextPollAt()?.let { put("nextPollAt", it.toString()) }
     }
@@ -287,13 +375,27 @@ class PollingPolicy(
     }
 
     /**
-     * Interval to the next poll: aim just past the next expected upload when
-     * the cadence is known and that moment is still ahead; otherwise the base.
+     * Interval to the next poll. With a rhythm: the probes while it is unknown
+     * or slow, the landing window once it is fast. Otherwise, or for a slow
+     * rhythm: just past the next expected upload when the cadence is known and
+     * that moment is still ahead, else the base.
      */
     private fun scheduleInterval(now: Instant): Duration {
         val cadence = learnedCadence
         val last = lastUploadAt
         val base = effectiveBaseInterval
+        val rc = config.rhythm
+        if (rc != null && last != null) {
+            val since = now - last
+            val r = rhythm
+            if (r == null || r.period > rc.probeAbove) {
+                rc.probes.sorted().firstOrNull { since < it }
+                    ?.let { return (it - since).coerceIn(config.minInterval, config.maxInterval) }
+            }
+            if (r != null && r.period <= rc.windowMaxPeriod) {
+                return windowInterval(since, r, rc, base).coerceIn(config.minInterval, config.maxInterval)
+            }
+        }
         if (cadence == null || last == null) return base
         val expected = last + cadence + config.uploadGrace
         val untilExpected = expected - now
@@ -311,9 +413,66 @@ class PollingPolicy(
         return untilExpected.coerceIn(config.minInterval, config.maxInterval)
     }
 
+    /**
+     * The window the next upload is learned to land in runs from period +
+     * early to period + late (plus the lag), [since] the last one. Polls
+     * spread across it; past it every [RhythmConfig.lateInterval] for one
+     * more period, then [RhythmConfig.overdueInterval], then the base.
+     */
+    private fun windowInterval(since: Duration, r: UploadRhythm, rc: RhythmConfig, base: Duration): Duration {
+        val start = r.period + r.early + rc.lag
+        val end = r.period + r.late + rc.lag
+        return when {
+            since < start -> start - since
+            since < end -> minOf(((end - start) / 3).coerceIn(rc.stepMin, rc.stepMax), end - since)
+            since < end + r.period -> rc.lateInterval
+            since < rc.overdueAfter -> rc.overdueInterval
+            else -> base
+        }
+    }
+
     private fun jittered(d: Duration): Duration {
         if (config.jitterFraction <= 0.0) return d
         val spread = (random.nextDouble() * 2 - 1) * config.jitterFraction
         return (d * (1 + spread)).coerceAtLeast(1.seconds)
+    }
+
+    companion object {
+        private fun median(values: Collection<Duration>): Duration {
+            val sorted = values.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) / 2 else sorted[mid]
+        }
+
+        /** Linear-interpolated quantile of an already sorted list. */
+        private fun quantile(sorted: List<Duration>, q: Double): Duration {
+            val pos = (sorted.size - 1) * q
+            val lo = floor(pos).toInt()
+            val hi = minOf(lo + 1, sorted.size - 1)
+            return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo)
+        }
+
+        /**
+         * The rhythm of [gaps] (oldest first), or null with fewer than three.
+         * The rough period is the median of the newest [RhythmConfig.periodSamples],
+         * so a switch between hourly and 5-minute uploads takes over within a few
+         * uploads. The rhythm then comes from every gap of
+         * [RhythmConfig.shortCutoff]..[RhythmConfig.mergeCutoff] rough periods.
+         * The period is their mean (on a fixed grid consecutive gaps telescope,
+         * so the mean is far steadier than the median when uploads wander by
+         * minutes) and the spread their 10th..90th percentile less the period:
+         * measured from the last upload, the window the next one lands in.
+         */
+        fun learnRhythm(gaps: List<Duration>, rc: RhythmConfig, floor: Duration, ceiling: Duration): UploadRhythm? {
+            val recent = gaps.takeLast(rc.periodSamples)
+            if (recent.size < 3) return null
+            val rough = median(recent)
+            var single = gaps.filter { it >= rough * rc.shortCutoff && it <= rough * rc.mergeCutoff }.sorted()
+            if (single.size < 3) single = recent.sorted()
+            val total = single.fold(Duration.ZERO) { acc, g -> acc + g }
+            val period = (total / single.size).coerceIn(floor, ceiling)
+            if (single.size < rc.spreadMinSamples) return UploadRhythm(period, rc.defaultEarly, rc.defaultLate, single.size)
+            return UploadRhythm(period, quantile(single, 0.1) - period, quantile(single, 0.9) - period, single.size)
+        }
     }
 }

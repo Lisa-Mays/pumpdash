@@ -2,7 +2,9 @@ package com.pumpdash.core.tandem
 
 import com.pumpdash.core.model.PumpStatus
 import com.pumpdash.core.net.FailureKind
+import com.pumpdash.core.net.PollingConfig
 import com.pumpdash.core.net.PollingPolicy
+import com.pumpdash.core.net.RhythmConfig
 import com.pumpdash.core.provider.Poller
 import com.pumpdash.core.provider.PumpProvider
 import com.pumpdash.core.provider.SyncResult
@@ -59,22 +61,24 @@ expect fun platformTandemStateCache(group: String?): StateCache?
  * Network discipline, in order of how much traffic each rule saves:
  *  1. every poll starts with the small pumper-profile call; the event log is
  *     only fetched when `maxDateOfEvents` moved (an upload that brought
- *     events), so an hour of polling between uploads costs a handful of tiny
- *     requests and no event data at all;
+ *     events), so polling between uploads costs a handful of tiny requests
+ *     and no event data at all;
  *  2. after one full pull, event pulls are incremental: from two hours
- *     before the newest cached event, merged by sequence number, so the
- *     hourly pull is a couple hundred events instead of ~19k. A full pull
- *     still runs every 24 hours, on a pump change and on a pump clock change;
- *  3. when to poll at all is decided by [PollingPolicy], which learns the
- *     pump's upload cadence and backs off on any failure. Only uploads that
- *     bring new events count toward the cadence: the pump also uploads at each
- *     profile time-segment boundary with nothing new.
+ *     before the newest cached event, merged by sequence number, so each
+ *     pull is a couple hundred events instead of ~19k. A full pull still
+ *     runs every 24 hours, on a pump change and on a pump clock change;
+ *  3. when to poll at all is decided by [PollingPolicy] ([PUMP_POLICY]),
+ *     which learns the pump's upload cadence (hourly, or about every 5
+ *     minutes with Sugarmate connected) and backs off on any failure. Only
+ *     uploads that bring new events count toward the cadence: the pump also
+ *     uploads at each profile time-segment boundary with nothing new. The
+ *     learned gaps are kept in the saved state, so a relaunch keeps the cadence.
  *
  * Ported from tandem_client.TandemManager and tandem_poller.TandemPoller.
  */
 class TandemSourceProvider(
     private val client: TandemSourceClient,
-    val policy: PollingPolicy = PollingPolicy(),
+    val policy: PollingPolicy = PollingPolicy(PUMP_POLICY),
     /** Zone the pump's clock is set to. Pump times carry none. */
     var zone: TimeZone = TimeZone.currentSystemDefault(),
     private val cache: StateCache? = null,
@@ -148,10 +152,11 @@ class TandemSourceProvider(
                 lastMaxEvent = maxEvent
             }
             if (isNew) lastSeenMax = maxEvent
+            // An upload with no new events leaves the schedule alone. Before the
+            // state is built, so the saved cadence includes this upload's gap.
+            policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null)
             val s = rebuildState(now, meta)
             polledOnce = true
-            // An upload with no new events leaves the schedule alone.
-            policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null)
             cache?.save(s)
             s
         } catch (e: Exception) {
@@ -182,9 +187,9 @@ class TandemSourceProvider(
             fetchEvents(now, forceFull = true)
             lastMaxEvent = meta.maxDateWithEvents
             lastSeenMax = meta.maxDateWithEvents
+            policy.onSuccess(now, meta.lastUploadedAt)
             val s = rebuildState(now, meta)
             polledOnce = true
-            policy.onSuccess(now, meta.lastUploadedAt)
             cache?.save(s)
             SyncResult(eventCount = rawCache.size, state = s)
         } catch (e: Exception) {
@@ -371,6 +376,7 @@ class TandemSourceProvider(
             lastFullFetch?.let { put("lastFullFetch", it.toString()) }
             lastSeenMax?.let { put("lastSeenMax", it) }
             lastMaxEvent?.let { put("lastMaxEvent", it) }
+            put("cadenceGapsSeconds", JsonArray(policy.cadenceGaps.map { JsonPrimitive(it.inWholeSeconds) }))
             put("events", JsonArray(sorted))
         }
         state = s
@@ -390,6 +396,9 @@ class TandemSourceProvider(
         lastFullFetch = saved.str("lastFullFetch")?.let { runCatching { Instant.parse(it) }.getOrNull() }
         lastSeenMax = saved.str("lastSeenMax")
         lastMaxEvent = saved.str("lastMaxEvent")
+        (saved["cadenceGapsSeconds"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
+            ?.let { policy.restoreCadence(it) }
         rawCache = LinkedHashMap<String, JsonObject>().also { m ->
             (saved["events"] as? JsonArray)?.forEach { el -> (el as? JsonObject)?.let { m[keyOf(it)] = it } }
         }
@@ -439,6 +448,29 @@ class TandemSourceProvider(
 
     companion object {
         val IDLE_CHECK: Duration = 5.minutes
+
+        /**
+         * The pump uploads hourly, or about every 5 minutes, give or take,
+         * with Sugarmate connected and Tandem as its data source. The policy
+         * learns the period and how early or late uploads land against it
+         * from the last 24 gaps (2 hours at 5-minute uploads). With the rhythm
+         * unknown or hourly it polls every 15 minutes (hourly: just past the
+         * expected upload), plus two looks 5:45 and 7:15 after each upload
+         * that find a 5-minute rhythm at its first upload; slower polling only
+         * ever sees the newest upload, so it would measure its own interval
+         * instead. Once the 5-minute rhythm is learned, polls spread 45-90 s
+         * apart across its landing window, then every minute for one period
+         * past it.
+         */
+        val PUMP_POLICY = PollingConfig(
+            baseInterval = 15.minutes,
+            minInterval = 45.seconds,
+            maxInterval = 2.hours,
+            uploadGrace = 2.minutes,
+            jitterFraction = 0.05,
+            cadenceWindow = 24,
+            rhythm = RhythmConfig(probes = listOf(5.minutes + 45.seconds, 7.minutes + 15.seconds)),
+        )
 
         /** CGM sessions run about 10 days plus grace, longer than the state window. */
         val CGM_SESSION_LOOKBACK: Duration = 12.days

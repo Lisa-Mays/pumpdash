@@ -158,7 +158,8 @@ extension PumpStatusContent.Input {
             iobWithheld: d.iobWithheld,
             insulinAtFloor: d.insulinAtFloor,
             insulinRoundsToZero: d.insulinRoundsToZero,
-            lastBolusDayText: d.lastBolusDayText
+            lastBolusDayText: d.lastBolusDayText,
+            uploadCadenceText: d.pumpUploadCadenceText
         )
     }
 }

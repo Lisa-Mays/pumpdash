@@ -37,8 +37,24 @@ object GlucoseMath {
     /** Glucose history kept: the 24 hours the stats use, plus a margin. */
     val HISTORY_KEEP: Duration = 25.hours
 
-    /** Pump values older than this are dimmed; the pump uploads about hourly. */
-    val PUMP_DATA_STALE: Duration = 90.minutes
+    /**
+     * The pump's upload interval until its cadence is learned: hourly. With
+     * Sugarmate connected and Tandem as its data source it uploads about every
+     * 5 minutes, and the polling policy learns that within a few uploads.
+     */
+    val DEFAULT_UPLOAD_CADENCE: Duration = 60.minutes
+
+    /** Pump values older than this are dimmed while the cadence is unknown (hourly). */
+    val PUMP_DATA_STALE: Duration = pumpDataStaleAfter(null)
+
+    /**
+     * Pump values older than this are dimmed: one upload interval plus half of
+     * one, at least 15 minutes of slack. 90 minutes hourly, 20 at 5-minute uploads.
+     */
+    fun pumpDataStaleAfter(cadence: Duration?): Duration {
+        val c = cadence ?: DEFAULT_UPLOAD_CADENCE
+        return c + maxOf(c / 2, 15.minutes)
+    }
 
     /** Fewer readings than this (3 hours at 5-minute sampling) cannot stand for a 24h figure. */
     const val MIN_STATS_READINGS = 36
@@ -79,12 +95,17 @@ object GlucoseMath {
         else -> StatusLevel.Ok
     }
 
-    /** The pump uploads roughly hourly; flag when its data shows uploads have clearly stopped. */
-    fun uploadLevel(dataTime: Instant, now: Instant): StatusLevel {
-        val hours = (now - dataTime).inWholeMinutes / 60.0
+    /**
+     * Flag when the pump's data shows uploads have clearly stopped, judged
+     * against its [cadence] (hourly when unknown): warn past three intervals,
+     * danger past six, so 3 h / 6 h hourly and 30 min / 1 h at 5-minute uploads.
+     */
+    fun uploadLevel(dataTime: Instant, now: Instant, cadence: Duration? = null): StatusLevel {
+        val c = cadence ?: DEFAULT_UPLOAD_CADENCE
+        val age = now - dataTime
         return when {
-            hours > 6 -> StatusLevel.Danger
-            hours > 3 -> StatusLevel.Warn
+            age > maxOf(c * 6, 60.minutes) -> StatusLevel.Danger
+            age > maxOf(c * 3, 30.minutes) -> StatusLevel.Warn
             else -> StatusLevel.Ok
         }
     }
@@ -93,9 +114,16 @@ object GlucoseMath {
     fun pumpDataTime(pump: PumpStatus): Instant? = pump.dataTime ?: pump.lastUploadTime
 
     /** Pump values are shown as last known (dimmed) when old, or when the live link is down. */
-    fun isPumpDataStale(pump: PumpStatus, connected: Boolean, now: Instant): Boolean {
+    fun isPumpDataStale(pump: PumpStatus, connected: Boolean, now: Instant, cadence: Duration? = null): Boolean {
         val t = pumpDataTime(pump)
-        return !connected || (t != null && now - t > PUMP_DATA_STALE)
+        return !connected || (t != null && now - t > pumpDataStaleAfter(cadence))
+    }
+
+    /** "about every 5 minutes", or "about once an hour" while the cadence is unknown or slow. */
+    fun uploadCadenceText(cadence: Duration?): String {
+        if (cadence == null || cadence > 45.minutes) return "about once an hour"
+        val m = cadence.inWholeSeconds.toDouble().div(60).roundToInt().coerceAtLeast(1)
+        return if (m == 1) "about every minute" else "about every $m minutes"
     }
 
     fun averageBg(readings: List<GlucoseReading>): Int? {

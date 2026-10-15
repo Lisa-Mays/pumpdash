@@ -51,7 +51,7 @@ class TandemStack internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock, sessionStore = sessionStore)
     val client: TandemSourceClient = TandemSourceClient(auth, http, userAgent)
-    val policy: PollingPolicy = PollingPolicy()
+    val policy: PollingPolicy = PollingPolicy(TandemSourceProvider.PUMP_POLICY)
     val provider: TandemSourceProvider = TandemSourceProvider(
         client = client,
         policy = policy,

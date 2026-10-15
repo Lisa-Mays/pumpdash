@@ -5,6 +5,7 @@ import com.pumpdash.core.auth.TokenSet
 import com.pumpdash.core.net.PollingConfig
 import com.pumpdash.core.net.PollingPolicy
 import com.pumpdash.core.net.PollingState
+import com.pumpdash.core.tandem.StateCache
 import com.pumpdash.core.tandem.TandemApiException
 import com.pumpdash.core.tandem.TandemAuth
 import com.pumpdash.core.tandem.TandemRegion
@@ -129,7 +130,12 @@ class TandemSourceProviderTest {
     private val idToken = "h." + Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
         .encode("""{"pumperId":"P1","accountId":"A1"}""".encodeToByteArray()) + ".s"
 
-    private fun build(f: FakeSource, tokenExpiresIn: Duration = 2.hours): TandemSourceProvider {
+    private fun build(
+        f: FakeSource,
+        tokenExpiresIn: Duration = 2.hours,
+        policy: PollingPolicy = PollingPolicy(PollingConfig(jitterFraction = 0.0), Random(1)),
+        cache: StateCache? = null,
+    ): TandemSourceProvider {
         val json = headersOf(HttpHeaders.ContentType, "application/json")
         val http = HttpClient(MockEngine { req ->
             f.requests += req
@@ -163,10 +169,46 @@ class TandemSourceProviderTest {
         val auth = TandemAuth(TandemRegion.US, store, http, clock = { now })
         return TandemSourceProvider(
             TandemSourceClient(auth, http),
-            policy = PollingPolicy(PollingConfig(jitterFraction = 0.0), Random(1)),
+            policy = policy,
             zone = zone,
+            cache = cache,
             clock = { now },
         )
+    }
+
+    private class MemoryCache : StateCache {
+        var saved: JsonObject? = null
+        override suspend fun load(): JsonObject? = saved
+        override suspend fun save(state: JsonObject) { saved = state }
+        override suspend fun clear() { saved = null }
+    }
+
+    private fun pumpPolicy() = PollingPolicy(TandemSourceProvider.PUMP_POLICY.copy(jitterFraction = 0.0), Random(1))
+
+    // --- upload cadence ----------------------------------------------------------
+
+    @Test
+    fun fiveMinuteUploadsAreLearnedAndKeptAcrossARelaunch() = runTest {
+        // Sugarmate connected with Tandem as its data source: an upload every 5 minutes.
+        val f = stocked()
+        val cache = MemoryCache()
+        val p = build(f, policy = pumpPolicy(), cache = cache)
+        p.connect()
+        // the probe looks just after the next 5-minute upload, not 15 minutes out
+        assertEquals(Instant.parse(f.lastUpload!!) + 5.minutes + 45.seconds, p.policy.nextPollAt())
+        repeat(3) {
+            now += 5.minutes
+            f.stream(pumpNow().plus(-(5.minutes)), pumpNow())
+            p.poll()
+        }
+        assertEquals(5.minutes, p.policy.learnedCadence)
+        // spread not learned yet (3 gaps): the landing window opens at 5:00 - 1:30 + 0:15
+        assertEquals(Instant.parse(f.lastUpload!!) + 3.minutes + 45.seconds, p.policy.nextPollAt())
+        assertEquals(4, f.logRequests.size)  // one full pull, then one small pull per upload
+
+        val relaunched = build(f, policy = pumpPolicy(), cache = cache)
+        relaunched.connect()
+        assertEquals(5.minutes, relaunched.policy.learnedCadence)
     }
 
     /** A stocked account: 13 days of stream, a sensor session 9 days back, a fill 2 days back. */

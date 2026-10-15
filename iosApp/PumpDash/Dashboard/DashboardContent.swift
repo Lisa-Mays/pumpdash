@@ -572,7 +572,7 @@ struct DashboardContent: Equatable {
             summary: i.showsPump ? p.freshness : i.checkLine, timestamp: i.showsPump ? pumpAsOf : nil,
             rows: syncRows, lists: [problems],
             note: i.showsPump
-                ? "Pump data turns yellow at 30 minutes and red at 45, until the next report. The pump uploads to Tandem about once an hour; Dexcom shares a reading every five minutes."
+                ? "Pump data turns yellow at 30 minutes and red at 45, until the next report. The pump uploads to Tandem \(pin.uploadCadenceText); Dexcom shares a reading every five minutes."
                 : nil,
             spoken: i.showsPump
                 ? "Data synchronization, pump data \(pumpAge.map { DayStatsContent.speakable($0) } ?? "not available")\(syncAge.word.map { ", \($0.lowercased())" } ?? "")"

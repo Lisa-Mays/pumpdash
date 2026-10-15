@@ -49,6 +49,8 @@ struct PumpStatusContent: Equatable {
         var insulinRoundsToZero: Bool
         /// "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time.
         var lastBolusDayText: String
+        /// "about every 5 minutes" (Sugarmate) or "about once an hour", from the learned upload cadence.
+        var uploadCadenceText: String = "about once an hour"
     }
 
     /// The shared module's StatusLevel names.
@@ -283,7 +285,7 @@ struct PumpStatusContent: Equatable {
         }
         groups = [
             ItemGroup(id: "device", title: "Device", items: [battery, reservoir, upload, checked],
-                  footer: "\(asOf) The pump uploads about once an hour. The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."),
+                  footer: "\(asOf) The pump uploads \(i.uploadCadenceText). The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."),
             ItemGroup(id: "delivery", title: "Insulin delivery", items: [iob, basal, controlIq, lastBolus, extended],
                   footer: asOf),
             ItemGroup(id: "consumables", title: "Consumables", items: [site, sensor],

@@ -88,8 +88,10 @@ Dexcom once to verify, and stores it in the Keychain. Nothing else ever sees it.
 
 - Opening the app polls both sources at once (unless one was polled in the last 45 s).
 - While the app is open, each source polls on its own schedule: Tandem's small status
-  record every 15 minutes with the event log only when a new upload appears, Dexcom once
-  per five-minute reading.
+  record across the window each upload is learned to land in (about every 5 minutes,
+  give or take, with Sugarmate connected; hourly without; every 15 minutes until the
+  rhythm is learned) with the event log only when a new upload appears, Dexcom once per
+  five-minute reading.
 - Nothing runs while the app is closed, and nothing leaves the phone except requests to
   Tandem and Dexcom themselves.
 

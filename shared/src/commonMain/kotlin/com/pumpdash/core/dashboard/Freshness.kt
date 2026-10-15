@@ -10,8 +10,8 @@ import kotlin.time.Instant
 /**
  * How current each source's data is, judged against that source's own
  * cadence. There is no single threshold: a CGM reading is due every five
- * minutes, the pump uploads about once an hour, and the app checks both on
- * its own schedule.
+ * minutes, the pump uploads about once an hour (every five minutes with
+ * Sugarmate connected), and the app checks both on its own schedule.
  *
  * Presentation only. Nothing here changes what is fetched, kept, calculated
  * or estimated; it only names the state a screen draws.
@@ -38,10 +38,14 @@ object Freshness {
     val CGM_CHECK_DELAYED_AFTER: Duration = DashboardEngine.SNAPSHOT_STALE
 
     /**
-     * Tandem is checked every 15 minutes at first, then about hourly once the
-     * pump's upload rhythm is learned, so an hour without a check is normal.
+     * Tandem is checked every 15 minutes at first, then just after each
+     * expected upload once the pump's rhythm is learned: hourly uploads make an
+     * hour without a check normal, 5-minute ones do not. The cadence-aware
+     * limit is [pumpCheckDelayedAfter]; this is it with the cadence unknown.
      */
     val PUMP_CHECK_DELAYED_AFTER: Duration = GlucoseMath.PUMP_DATA_STALE
+
+    fun pumpCheckDelayedAfter(cadence: Duration?): Duration = GlucoseMath.pumpDataStaleAfter(cadence)
 
     /**
      * Fresh within the existing stale rule (two missed readings plus slack)
@@ -58,14 +62,15 @@ object Freshness {
 
     /**
      * Judged by the pump's own report time only, never by the CGM link.
-     * Fresh within [GlucoseMath.PUMP_DATA_STALE] of the report. With no
-     * report time but an upload time (a log with no status record), the
-     * values are of unknown age, so never fresh.
+     * Fresh within [GlucoseMath.pumpDataStaleAfter] of the report for the
+     * pump's [cadence] (hourly when unknown). With no report time but an
+     * upload time (a log with no status record), the values are of unknown
+     * age, so never fresh.
      */
-    fun pump(dataTime: Instant?, uploadTime: Instant?, now: Instant): String = when {
+    fun pump(dataTime: Instant?, uploadTime: Instant?, now: Instant, cadence: Duration? = null): String = when {
         dataTime == null && uploadTime == null -> UNAVAILABLE
         dataTime == null -> DELAYED
-        now - dataTime > GlucoseMath.PUMP_DATA_STALE -> DELAYED
+        now - dataTime > GlucoseMath.pumpDataStaleAfter(cadence) -> DELAYED
         else -> FRESH
     }
 

@@ -1,60 +1,77 @@
 import Foundation
 
-/// Lays out the chart's event markers so no two overlap. Each marker stays at
-/// its own time (its x never moves); markers that would touch go to another
-/// row of the event lane instead. A marker's label is drawn beside its symbol
-/// only where it fits without covering another marker; otherwise the symbol
-/// is shown alone (every event, with its amounts, is listed in History).
+/// Lays out the chart's event symbols in one row, as on the desktop board.
+/// A symbol sits at its own time wherever it has room. Symbols that would
+/// touch are fanned out side by side, centred on their mean time, so a
+/// cluster stays where it happened and every symbol in it stays visible.
+/// The row is never split into extra rows, and no label is drawn: every
+/// event, with its amount and exact time, is in the Events card and History.
 ///
 /// Plain Swift in points, so it can be checked without a device.
 enum EventLaneLayout {
 
-    struct Placement: Equatable {
-        /// 0 is the top row.
-        let row: Int
-        let showsLabel: Bool
-    }
-
     /// - Parameters:
-    ///   - x: each marker's centre on the plot, in points, in any order.
-    ///   - labelWidths: each marker's label width in points (0 for none).
-    ///   - plotWidth: the plot's width; a label never runs past it.
+    ///   - x: each symbol's own centre on the plot, in points, in any order.
+    ///     Equal values keep their input order (the shared module's fan order).
+    ///   - plotWidth: the plot's width; every symbol is kept inside it.
     ///   - glyphWidth: the width a symbol needs.
-    ///   - gap: the clear space kept between neighbours in a row.
-    ///   - maxRows: rows available; with every row full the marker goes to the
-    ///     row that frees up first, the only case where two can touch.
-    static func place(
-        x: [Double], labelWidths: [Double], plotWidth: Double,
-        glyphWidth: Double, gap: Double, maxRows: Int
-    ) -> [Placement] {
-        precondition(x.count == labelWidths.count)
-        let rows = max(1, maxRows)
-        var rowEnd = [Double](repeating: -.infinity, count: rows)
-        var out = [Placement?](repeating: nil, count: x.count)
-        // Oldest first, so rows fill from the left.
-        for i in x.indices.sorted(by: { x[$0] < x[$1] }) {
-            let start = x[i] - glyphWidth / 2
-            let glyphEnd = x[i] + glyphWidth / 2
-            let labelled = labelWidths[i] > 0 ? glyphEnd + 2 + labelWidths[i] : glyphEnd
-            let labelFits = labelWidths[i] > 0 && labelled <= plotWidth
-            func freeRow() -> Int? { rowEnd.indices.first { rowEnd[$0] + gap <= start } }
-            if labelFits, let r = freeRow() {
-                out[i] = Placement(row: r, showsLabel: true)
-                rowEnd[r] = labelled
-            } else if let r = freeRow() {
-                out[i] = Placement(row: r, showsLabel: false)
-                rowEnd[r] = glyphEnd
-            } else {
-                let r = rowEnd.indices.min { rowEnd[$0] < rowEnd[$1] }!
-                out[i] = Placement(row: r, showsLabel: false)
-                rowEnd[r] = max(rowEnd[r], glyphEnd)
+    ///   - gap: the clear space kept between neighbours.
+    /// - Returns: each symbol's drawn centre, in input order. Only when the
+    ///   whole row cannot hold every symbol side by side do they overlap,
+    ///   evenly, across the full width.
+    static func spread(x: [Double], plotWidth: Double, glyphWidth: Double, gap: Double) -> [Double] {
+        guard !x.isEmpty else { return [] }
+        let width = max(1, plotWidth)
+        let count = Double(x.count)
+        // Centre-to-centre distance between neighbours; squeezed only when the row is full.
+        let pitch = min(glyphWidth + gap, width / count)
+        // Where a symbol's centre may go: its whole width stays on the plot.
+        let lo = min(glyphWidth / 2, width / 2)
+        let hi = max(width - glyphWidth / 2, lo)
+
+        let order = x.indices.sorted { x[$0] != x[$1] ? x[$0] < x[$1] : $0 < $1 }
+
+        /// A run of neighbouring symbols drawn side by side around their mean time.
+        struct Cluster {
+            var size: Int
+            var sum: Double
+            var span: Double { Double(size - 1) }
+        }
+
+        /// The cluster's centre, moved inward just enough to keep it on the plot.
+        func centre(_ c: Cluster) -> Double {
+            let half = c.span * pitch / 2
+            let low = lo + half
+            let high = hi - half
+            if low > high { return (lo + hi) / 2 }
+            return min(max(c.sum / Double(c.size), low), high)
+        }
+
+        var clusters: [Cluster] = []
+        for i in order {
+            clusters.append(Cluster(size: 1, sum: x[i]))
+            // Merge backwards while the newest cluster's first symbol would sit
+            // closer than one pitch to the previous cluster's last symbol.
+            while clusters.count >= 2 {
+                let last = clusters[clusters.count - 1]
+                let prev = clusters[clusters.count - 2]
+                let lastStart = centre(last) - last.span * pitch / 2
+                let prevEnd = centre(prev) + prev.span * pitch / 2
+                guard lastStart - prevEnd < pitch - 1e-9 else { break }
+                clusters.removeLast(2)
+                clusters.append(Cluster(size: prev.size + last.size, sum: prev.sum + last.sum))
             }
         }
-        return out.map { $0! }
-    }
 
-    /// Rows actually used, at least one.
-    static func rowCount(_ placements: [Placement]) -> Int {
-        (placements.map(\.row).max() ?? 0) + 1
+        var out = [Double](repeating: 0, count: x.count)
+        var k = 0
+        for c in clusters {
+            let first = centre(c) - c.span * pitch / 2
+            for j in 0..<c.size {
+                out[order[k]] = first + Double(j) * pitch
+                k += 1
+            }
+        }
+        return out
     }
 }

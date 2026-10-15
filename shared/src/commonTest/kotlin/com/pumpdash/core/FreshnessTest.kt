@@ -45,6 +45,7 @@ class FreshnessTest {
         cgmConfigured: Boolean = false,
         history: List<GlucoseReading>? = null,
         lastBolus: com.pumpdash.core.model.BolusEvent? = null,
+        pumpCadence: Duration? = null,
     ): DisplayModel {
         val current = readingAge?.let { GlucoseReading(120, now - it) }
         val snap = DashboardSnapshot(
@@ -53,7 +54,8 @@ class FreshnessTest {
             pump = pump, iob = iob, dailyCarbs = dailyCarbs, status = status, updatedAt = now, lastBolus = lastBolus,
         )
         return DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true,
-            cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = cgmConfigured)
+            cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = cgmConfigured,
+            pumpCadence = pumpCadence)
     }
 
     // --- CGM reading ----------------------------------------------------------------
@@ -116,6 +118,44 @@ class FreshnessTest {
         val late = display(pump = PumpStatus(dataTime = T0 - 2.hours, lastUploadTime = T0 - 2.hours))
         assertEquals(Freshness.DELAYED, late.pumpFreshness)
         assertTrue(late.pumpIsStale)
+    }
+
+    @Test
+    fun pumpDataFollowsTheFiveMinuteCadenceOnceLearned() {
+        // Sugarmate connected: the pump uploads every 5 minutes, so 26 minutes is late.
+        val pump = PumpStatus(dataTime = T0 - 26.minutes, lastUploadTime = T0 - 24.minutes)
+        val hourly = display(pump = pump)
+        assertEquals(Freshness.FRESH, hourly.pumpFreshness)
+        assertEquals(0, hourly.pumpUploadCadenceMinutes)
+        assertEquals("about once an hour", hourly.pumpUploadCadenceText)
+
+        val fast = display(pump = pump, pumpCadence = 5.minutes)
+        assertEquals(Freshness.DELAYED, fast.pumpFreshness)
+        assertTrue(fast.pumpIsStale)
+        assertEquals("Ok", fast.pumpDataLevel)
+        assertEquals(5, fast.pumpUploadCadenceMinutes)
+        assertEquals("about every 5 minutes", fast.pumpUploadCadenceText)
+
+        val current = display(pump = PumpStatus(dataTime = T0 - 8.minutes, lastUploadTime = T0 - 6.minutes), pumpCadence = 5.minutes)
+        assertEquals(Freshness.FRESH, current.pumpFreshness)
+        assertFalse(current.pumpIsStale)
+
+        val stopped = display(pump = PumpStatus(dataTime = T0 - 40.minutes, lastUploadTime = T0 - 38.minutes), pumpCadence = 5.minutes)
+        assertEquals("Warn", stopped.pumpDataLevel)
+        assertEquals("Warn", stopped.lastUploadLevel)
+    }
+
+    @Test
+    fun pumpOnlyCheckLineFollowsTheCadence() {
+        // Tandem only, last answered 25 minutes ago: normal for hourly uploads, late for 5-minute ones.
+        assertEquals(Freshness.FRESH, display(pumpCheckedAt = T0 - 25.minutes).checkFreshness)
+        assertEquals(Freshness.DELAYED, display(pumpCheckedAt = T0 - 25.minutes, pumpCadence = 5.minutes).checkFreshness)
+    }
+
+    @Test
+    fun estimateNoteNoLongerSaysHourly() {
+        val d = display(pump = PumpStatus(dataTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes, iobEstimated = true))
+        assertTrue(d.pumpNoteText.startsWith("IOB estimated since the last pump upload"), d.pumpNoteText)
     }
 
     @Test

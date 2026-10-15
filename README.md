@@ -140,8 +140,17 @@ exchanges it for tokens. The password is never typed into PumpDash. See
 Traffic is kept to roughly what one open browser tab of Tandem Source generates, and
 the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 
-- never faster than every 5 minutes; 15 minutes when nothing better is known;
-- once the pump's upload cadence is learned, poll just after the next expected upload;
+- the pump uploads hourly, or about every 5 minutes, give or take, when Sugarmate is
+  connected with Tandem as its data source. The policy learns the rhythm from the last 24
+  upload gaps: the period (mean of the single gaps; one spanning a skipped upload stays
+  out) and how early or late uploads land against it, 10th to 90th percentile
+  (`TandemSourceProvider.PUMP_POLICY`, `PollingPolicy.learnRhythm`);
+- never faster than every 45 seconds; 15 minutes when nothing better is known, plus two
+  looks 5:45 and 7:15 after each upload so a 5-minute rhythm is found at its first upload;
+- on the 5-minute rhythm, polls spread 45-90 s apart across the window the next upload is
+  learned to land in (one poll per upload when it is tight), then every minute for one
+  more period, then every 3 minutes; on the hourly one, just past the expected upload;
+- the learned gaps are saved with the cached state, so a relaunch keeps the rhythm;
 - each poll is one small profile request (`api/reports/bff/pumper/{id}`); the event log
   (`api/reports/bff/pump-logs/{assignmentId}`) is only fetched when `maxDateOfEvents`
   has moved, i.e. an upload brought events. Uploads without new events (the pump also

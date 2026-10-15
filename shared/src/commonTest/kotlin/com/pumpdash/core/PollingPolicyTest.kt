@@ -4,6 +4,7 @@ import com.pumpdash.core.net.FailureKind
 import com.pumpdash.core.net.PollingConfig
 import com.pumpdash.core.net.PollingPolicy
 import com.pumpdash.core.net.PollingState
+import com.pumpdash.core.tandem.TandemSourceProvider
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.random.Random
 import kotlin.test.Test
@@ -12,9 +13,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 class PollingPolicyTest {
 
@@ -48,6 +52,206 @@ class PollingPolicyTest {
         p.resume()
         assertFalse(p.mayPoll(T0 + 4.minutes))
         assertTrue(p.mayPoll(T0 + 5.minutes))
+    }
+
+    // --- the pump's policy: hourly, or every 5 minutes give or take (Sugarmate) ---
+
+    private val pump = TandemSourceProvider.PUMP_POLICY.copy(jitterFraction = 0.0)
+
+    /** Uploads [gaps] apart from [start], each seen by a poll the moment it lands. Returns the last. */
+    private fun PollingPolicy.feed(start: Instant, gaps: List<Duration>): Instant {
+        var t = start
+        markPolled(t)
+        onSuccess(t, uploadAt = t)
+        for (g in gaps) {
+            t += g
+            markPolled(t)
+            onSuccess(t, uploadAt = t)
+        }
+        return t
+    }
+
+    private fun near(expected: Duration, actual: Duration) =
+        assertTrue((expected - actual).absoluteValue < 1.milliseconds, "expected $expected, was $actual")
+
+    @Test
+    fun probesLookWhereTheNextFiveMinuteUploadWouldLand() {
+        val p = policy(pump)
+        p.markPolled(T0)
+        p.onSuccess(T0, uploadAt = T0 - 1.minutes)
+        val first = T0 + 4.minutes + 45.seconds      // 5:45 after the upload
+        assertEquals(first, p.nextPollAt())
+        p.markPolled(first)
+        p.onSuccess(first)
+        val second = T0 + 6.minutes + 15.seconds     // 7:15: one landing up to ~2 min late
+        assertEquals(second, p.nextPollAt())
+        p.markPolled(second)
+        p.onSuccess(second)
+        assertEquals(second + 15.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun probesTurnAnHourlyCadenceIntoTheFiveMinuteOne() {
+        val p = policy(pump)
+        var upload = p.feed(T0, List(3) { 1.hours })
+        assertEquals(1.hours, p.learnedCadence)
+        var polls = 0
+        while (p.learnedCadence!! > 5.minutes) {
+            val next = p.nextPollAt()!!
+            assertEquals(upload + 5.minutes + 45.seconds, next, "probe after $upload")
+            upload += 5.minutes
+            p.markPolled(next)
+            p.onSuccess(next, uploadAt = upload)
+            polls++
+        }
+        // the newest gaps decide: four 5-minute gaps outvote three hourly ones
+        assertEquals(4, polls)
+        // spread not learned yet: the window opens at 5:00 - 1:30 + 0:15
+        assertEquals(upload + 3.minutes + 45.seconds, p.nextPollAt())
+    }
+
+    @Test
+    fun learnsPeriodAndSpreadFromJitteredUploads() {
+        val p = policy(pump)
+        val jitter = listOf(-40, 25, -10, 60, 5, -30, 15, 45, -20, 0, 35, -50)
+        p.feed(T0, jitter.map { 5.minutes + it.seconds })
+        val r = p.rhythm!!
+        near(5.minutes + (35.0 / 12).seconds, r.period)   // mean gap
+        near(261.seconds - r.period, r.early)             // 10th percentile gap, less the period
+        near(344.seconds - r.period, r.late)              // 90th
+        assertEquals(12, r.samples)
+        assertEquals("12", p.summary()["rhythmSamples"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun pollsSpreadAcrossTheLandingWindow() {
+        val p = policy(pump)
+        // 5 minutes give or take 2
+        val jitter = listOf(-120, 120, -90, 90, -60, 60, -120, 120, 0, -90, 90, 0)
+        val last = p.feed(T0, jitter.map { 5.minutes + it.seconds })
+        val r = p.rhythm!!
+        near(183.seconds - r.period, r.early)
+        near(417.seconds - r.period, r.late)
+        val start = last + r.period + r.early + 15.seconds
+        val end = last + r.period + r.late + 15.seconds
+        var t = p.nextPollAt()!!
+        assertEquals(start, t)
+        val inWindow = mutableListOf<Instant>()
+        while (t <= end) {
+            inWindow += t
+            p.markPolled(t)
+            p.onSuccess(t)
+            t = p.nextPollAt()!!
+        }
+        assertEquals(4, inWindow.size, "$inWindow")
+        inWindow.zipWithNext().forEach { (a, b) -> assertTrue(b - a in 45.seconds..90.seconds, "${b - a}") }
+        assertEquals(end, inWindow.last())
+        assertEquals(end + 1.minutes, t)  // past it: every minute
+    }
+
+    @Test
+    fun tightRhythmGetsOnePollPerUpload() {
+        val p = policy(pump)
+        val last = p.feed(T0, List(8) { 5.minutes })
+        assertEquals(Duration.ZERO, p.rhythm!!.early)
+        assertEquals(Duration.ZERO, p.rhythm!!.late)
+        assertEquals(last + 5.minutes + 15.seconds, p.nextPollAt())
+    }
+
+    @Test
+    fun aGapSpanningASkippedUploadStaysOutOfTheRhythm() {
+        val p = policy(pump)
+        p.feed(T0, List(6) { 5.minutes } + listOf(10.minutes, 5.minutes, 10.minutes + 10.seconds))
+        assertEquals(5.minutes, p.learnedCadence)
+        assertEquals(7, p.rhythm!!.samples)
+        assertEquals(Duration.ZERO, p.rhythm!!.late)
+    }
+
+    @Test
+    fun wideJitterKeepsTheTruePeriod() {
+        // a fixed 5-minute grid, each upload up to 2 minutes either side
+        val rnd = Random(7)
+        val ups = (0 until 30).map { T0 + (it * 300).seconds + (rnd.nextDouble() * 240 - 120).seconds }.sorted()
+        val p = policy(pump)
+        p.feed(ups.first(), ups.zipWithNext { a, b -> b - a })
+        val r = p.rhythm!!
+        assertTrue(r.period in 285.seconds..315.seconds, "${r.period}")
+        assertTrue(r.early < (-60).seconds && r.late > 60.seconds, "$r")
+    }
+
+    @Test
+    fun lateFiveMinuteUploadGetsMinutePollsForOnePeriodThenBacksOff() {
+        val p = policy(pump)
+        val last = p.feed(T0, List(6) { 5.minutes })
+        val end = last + 5.minutes + 15.seconds
+        assertEquals(end, p.nextPollAt())
+        var t = end
+        while (t < end + 5.minutes) {
+            p.markPolled(t)
+            p.onSuccess(t)
+            assertEquals(t + 1.minutes, p.nextPollAt(), "at ${t - last}")
+            t += 1.minutes
+        }
+        p.markPolled(t)
+        p.onSuccess(t)
+        assertEquals(t + 3.minutes, p.nextPollAt())
+        val long = last + 31.minutes
+        p.markPolled(long)
+        p.onSuccess(long)
+        assertEquals(long + 15.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun hourlyRhythmProbesThenWaitsForTheExpectedUpload() {
+        val p = policy(pump)
+        val last = p.feed(T0, List(3) { 1.hours })
+        assertEquals(last + 5.minutes + 45.seconds, p.nextPollAt())
+        p.markPolled(last + 5.minutes + 45.seconds)
+        p.onSuccess(last + 5.minutes + 45.seconds)
+        assertEquals(last + 7.minutes + 15.seconds, p.nextPollAt())
+        p.markPolled(last + 7.minutes + 15.seconds)
+        p.onSuccess(last + 7.minutes + 15.seconds)
+        assertEquals(last + 1.hours + 2.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun lateHourlyUploadGetsNoMinutePolls() {
+        val p = policy(pump)
+        val last = p.feed(T0, List(3) { 1.hours })
+        val t = last + 1.hours + 2.minutes
+        p.markPolled(t)
+        p.onSuccess(t)
+        assertEquals(t + 15.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun pumpPolicyAllowsPollsFortyFiveSecondsApart() {
+        val p = policy(pump)
+        p.markPolled(T0)
+        assertFalse(p.mayPoll(T0 + 44.seconds))
+        assertTrue(p.mayPoll(T0 + 45.seconds))
+    }
+
+    @Test
+    fun restoredCadenceIsUsedUntilThisRunLearnsItsOwn() {
+        val p = policy(pump)
+        p.restoreCadence(listOf(30.seconds, 5.minutes, 5.minutes, 5.minutes))
+        // under the 45-second floor says nothing about cadence
+        assertEquals(listOf(5.minutes, 5.minutes, 5.minutes), p.cadenceGaps)
+        assertEquals(5.minutes, p.learnedCadence)
+        p.onSuccess(T0, uploadAt = T0)
+        assertEquals(T0 + 3.minutes + 45.seconds, p.nextPollAt())
+        p.restoreCadence(listOf(1.hours, 1.hours))
+        assertEquals(5.minutes, p.learnedCadence)
+    }
+
+    @Test
+    fun defaultConfigHasNoRhythm() {
+        val p = policy()
+        p.markPolled(T0)
+        p.onSuccess(T0, uploadAt = T0 - 1.minutes)
+        assertEquals(T0 + 15.minutes, p.nextPollAt())
+        assertNull(p.rhythm)
     }
 
     // --- cadence learning -------------------------------------------------------
