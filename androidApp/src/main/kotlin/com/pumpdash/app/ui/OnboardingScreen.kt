@@ -109,7 +109,7 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                 chosen = 2
             },
         ) {
-            Emblem(Icons.Default.Warning, Zones.high)
+            Emblem(Icons.Default.Warning, Palette.caution)
             PageTitle("Not for medical use")
             Lead("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
             NoticePoint("Values can be delayed, missing or estimated, and may not match the pump.")
@@ -150,10 +150,10 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                 Text(
                     problem,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Zones.urgentLow,
+                    color = Palette.critical,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Zones.urgentLow.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                        .background(Palette.critical.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
                         .padding(12.dp),
                 )
             }
@@ -199,7 +199,7 @@ private fun DemoAccountDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     if (failed) "That is not the demo account. The username is demo and the password is demo."
                     else "The demo account shows made-up sample data that updates every 5 minutes, so you can see how PumpDash works without a pump. Username: demo, password: demo. Turn it off any time in Settings.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (failed) Zones.urgentLow else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (failed) Palette.critical else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },

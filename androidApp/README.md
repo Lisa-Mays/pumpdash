@@ -2,20 +2,29 @@
 
 Jetpack Compose app over the shared Kotlin module. Everything that talks to Tandem, and
 every formatted value on screen, comes from `../shared`; this module is
-layout, navigation and the sign-in WebView.
+layout, navigation and the sign-in WebView. What each screen says (words, tones, which
+card a tile opens, the saved Home layouts) is decided in `shared/.../presentation`, the
+same rules the iPhone app uses, so both apps show the same thing.
 
 ```
 src/main/kotlin/com/pumpdash/app/
   PumpDashApplication.kt   gives the shared module its Context
-  StackHolder.kt           one PumpDashStack per process
-  AppViewModel.kt          UI state, refresh, sign-in operations, screen switching
-  MainActivity.kt          Compose host, resume hook
-  ui/DashboardScreen.kt    hero number, stats, connect cards, banners
-  ui/GlucoseChart.kt       Canvas chart: range band, markers, basal steps
-  ui/PumpCards.kt          pump status grid
+  StackHolder.kt           one PumpDashStack per process; saved settings (Prefs)
+  AppViewModel.kt          UI state, refresh, sign-in operations, tabs and screens
+  MainActivity.kt          Compose host, resume hook, screen routing
+  ui/Design.kt             colours, text roles, spacing, card surface (as the iPhone's)
+  ui/Symbols.kt            the iPhone's symbol names mapped to Material icons
+  ui/Components.kt         chips, tags, banners, pickers, list sections, rows
+  ui/Board.kt              Home's large tiles and top and bottom bars
+  ui/GlucoseHero.kt        the glucose number, trend, zone chip and age
+  ui/GlucoseChart.kt       glucose, events, basal and time lanes; press-and-hold readout
+  ui/DetailCard.kt         Home's expandable detail cards
+  ui/HomeScreen.kt         Home: the board, then the cards
+  ui/Tabs.kt               tab bar and top bar; Trends, Pump and History
+  ui/Editors.kt            Settings > Home layout and Dashboard cards
   ui/TandemSignInScreen.kt WebView driven by the shared SignInFlow
   ui/OnboardingScreen.kt   first run: Welcome, the medical-use notice, Tandem sign-in
-  ui/SettingsScreen.kt     accounts, units, region
+  ui/SettingsScreen.kt     accounts, display, consumables, demo, updates, privacy
 ```
 
 ## Build on Windows
