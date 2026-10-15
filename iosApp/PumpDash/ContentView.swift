@@ -7,8 +7,8 @@ enum AppTab: String, Hashable {
 
 /// Root: native tab navigation. Each tab keeps its own navigation stack, so
 /// switching tabs never resets where you were. Every tab reads the one
-/// AppModel; nothing here starts, repeats or changes polling. Sign-in and
-/// Settings sheets are presented once, from here, whichever tab is showing.
+/// AppModel; nothing here starts, repeats or changes polling. The sign-in and
+/// Settings sheets are presented by RootView, whichever tab is showing.
 /// In Demo Mode every tab carries the DEMO bar under its navigation bar.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
@@ -40,8 +40,5 @@ struct ContentView: View {
             .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
             .tag(AppTab.history)
         }
-        .sheet(isPresented: $model.showTandemSignIn) { TandemSignInView().environmentObject(model) }
-        .sheet(isPresented: $model.showDexcomSignIn) { DexcomSignInView().environmentObject(model) }
-        .sheet(isPresented: $model.showSettings) { SettingsView().environmentObject(model) }
     }
 }

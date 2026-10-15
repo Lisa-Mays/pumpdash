@@ -1,6 +1,6 @@
 # PumpDash for iOS
 
-SwiftUI app over the shared Kotlin module. Everything that talks to Tandem or Dexcom, and
+SwiftUI app over the shared Kotlin module. Everything that talks to Tandem, and
 every formatted value on screen, comes from `../shared`; this folder is layout, navigation
 and the sign-in web view.
 
@@ -19,7 +19,7 @@ PumpDash/
   GlucoseChartView.swift Swift Charts line + range band + markers + basal
   PumpCardsView.swift    pump status grid
   TandemSignInView.swift WKWebView sign-in driven by shared SignInFlow
-  DexcomSignInView.swift Dexcom Share credentials form
+  Onboarding/            first run: Welcome, the medical-use notice, Tandem sign-in
   SettingsView.swift     accounts, units, region
 ```
 
@@ -81,24 +81,25 @@ reads Tandem's session cookies from the sheet's cookie store and hands them to t
 module, which keeps them in the Keychain and renews the 30-minute token from them in the
 background. The web view's own cookie store still dies with the sheet.
 
-Dexcom: Share has no web sign-in, so `DexcomSignInView` collects the password, sends it to
-Dexcom once to verify, and stores it in the Keychain. Nothing else ever sees it.
-
 ## Refresh behaviour
 
-- Opening the app polls both sources at once (unless one was polled in the last 45 s).
-- While the app is open, each source polls on its own schedule: Tandem's small status
-  record across the window each upload is learned to land in (about every 5 minutes,
-  give or take, with Sugarmate connected; hourly without; every 15 minutes until the
-  rhythm is learned) with the event log only when a new upload appears, Dexcom once per
-  five-minute reading.
+- Opening the app polls Tandem at once (unless it was polled in the last 45 s).
+- While the app is open, Tandem's small status record is polled across the window each
+  upload is learned to land in (about every 5 minutes, give or take, with Sugarmate
+  connected; every 5 minutes until the rhythm is learned), with the event log only when a
+  new upload appears. Glucose comes from the CGM readings the pump uploads.
+- The navigation bar's "Checked 2m ago" is Tandem's last successful check. Once Tandem
+  has missed more than two uploads in a row (nothing new for 17 minutes) it reads
+  "Disconnected - Stale Data" in red until Tandem updates again.
+- IOB and the reservoir are the pump's own values while its newest report is 10 minutes
+  old or less; only after that are they projected forward and marked "Est.".
 - Nothing runs while the app is closed, and nothing leaves the phone except requests to
-  Tandem and Dexcom themselves.
+  Tandem itself.
 
 ## What to verify on first run
 
 1. Tandem sign-in completes without a second password prompt and Settings shows the email.
 2. Pump cards match Tandem Source in a browser (last upload, insulin, battery).
-3. Dexcom reading matches the Dexcom app and updates about 20 s after each new reading.
+3. The glucose reading matches the CGM app within one pump upload (about 5 minutes).
 
 Report failures with the text of the orange banner. Never include tokens or passwords.

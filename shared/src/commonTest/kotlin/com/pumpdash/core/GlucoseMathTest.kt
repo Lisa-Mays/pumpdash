@@ -22,33 +22,40 @@ class GlucoseMathTest {
     @Test
     fun pumpLimitsFollowTheUploadCadence() {
         fun pump(age: kotlin.time.Duration) = PumpStatus(dataTime = T0 - age)
-        // cadence unknown: the hourly limits
-        assertEquals(90.minutes, GlucoseMath.pumpDataStaleAfter(null))
+        // cadence unknown: 5-minute uploads are expected
+        assertEquals(20.minutes, GlucoseMath.pumpDataStaleAfter(null))
         assertEquals(GlucoseMath.PUMP_DATA_STALE, GlucoseMath.pumpDataStaleAfter(null))
-        assertFalse(GlucoseMath.isPumpDataStale(pump(89.minutes), true, T0))
-        assertTrue(GlucoseMath.isPumpDataStale(pump(91.minutes), true, T0))
-        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 179.minutes, T0))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 181.minutes, T0))
-        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 361.minutes, T0))
-        // learned hourly: the same
+        assertFalse(GlucoseMath.isPumpDataStale(pump(19.minutes), true, T0))
+        assertTrue(GlucoseMath.isPumpDataStale(pump(21.minutes), true, T0))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 10.minutes, T0))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 11.minutes, T0))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 20.minutes, T0))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 21.minutes, T0))
+        // hourly uploads (no Sugarmate): the hourly limits
         assertEquals(90.minutes, GlucoseMath.pumpDataStaleAfter(60.minutes))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 181.minutes, T0, 60.minutes))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 119.minutes, T0, 60.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 121.minutes, T0, 60.minutes))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 241.minutes, T0, 60.minutes))
+        assertEquals(60.minutes, GlucoseMath.expectedUploadInterval(60.minutes))
+        assertEquals(2.hours, GlucoseMath.expectedUploadInterval(5.hours))
+        assertEquals(6.minutes, GlucoseMath.expectedUploadInterval(6.minutes))
         // 5-minute uploads (Sugarmate)
         assertEquals(20.minutes, GlucoseMath.pumpDataStaleAfter(5.minutes))
         assertFalse(GlucoseMath.isPumpDataStale(pump(19.minutes), true, T0, 5.minutes))
         assertTrue(GlucoseMath.isPumpDataStale(pump(21.minutes), true, T0, 5.minutes))
         assertTrue(GlucoseMath.isPumpDataStale(pump(1.minutes), false, T0, 5.minutes))
-        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 29.minutes, T0, 5.minutes))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 31.minutes, T0, 5.minutes))
-        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 61.minutes, T0, 5.minutes))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 9.minutes, T0, 5.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 11.minutes, T0, 5.minutes))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 21.minutes, T0, 5.minutes))
     }
 
     @Test
     fun uploadCadenceInWords() {
         assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(5.minutes))
         assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(4.minutes + 50.seconds))
-        assertEquals("about once an hour", GlucoseMath.uploadCadenceText(null))
+        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(null))
         assertEquals("about once an hour", GlucoseMath.uploadCadenceText(61.minutes))
+        assertEquals("about every 7 minutes", GlucoseMath.uploadCadenceText(7.minutes))
     }
 
     @Test
@@ -214,8 +221,8 @@ class GlucoseMathTest {
         val p = PumpStatus(dataTime = T0, lastUploadTime = T0 + 10.minutes)
         assertEquals(T0, GlucoseMath.pumpDataTime(p))
         assertEquals(T0 + 10.minutes, GlucoseMath.pumpDataTime(PumpStatus(lastUploadTime = T0 + 10.minutes)))
-        assertEquals(false, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 89.minutes))
-        assertEquals(true, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 91.minutes))
+        assertEquals(false, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 20.minutes))
+        assertEquals(true, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 21.minutes))
         assertEquals(true, GlucoseMath.isPumpDataStale(p, connected = false, now = T0))
     }
 
@@ -237,18 +244,18 @@ class GlucoseMathTest {
     }
 
     @Test
-    fun uploadLevelTracksHoursSinceLastUpload() {
-        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0, T0 + 2.hours))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 4.hours))
-        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0, T0 + 7.hours))
+    fun uploadLevelTracksMinutesSinceLastUpload() {
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0, T0 + 6.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 15.minutes))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0, T0 + 2.hours))
     }
 
     @Test
     fun uploadLevelBoundariesAreExclusive() {
-        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0, T0 + 3.hours))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 3.hours + 1.minutes))
-        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 6.hours))
-        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0, T0 + 6.hours + 1.minutes))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0, T0 + 10.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 10.minutes + 1.seconds))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0, T0 + 20.minutes))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0, T0 + 20.minutes + 1.seconds))
     }
 
     // --- windowing -----------------------------------------------------------

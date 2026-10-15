@@ -3,6 +3,7 @@ package com.pumpdash.core.net
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.concurrent.Volatile
 import kotlin.math.floor
 import kotlin.random.Random
 import kotlin.time.Duration
@@ -14,12 +15,16 @@ import kotlin.time.Instant
 /**
  * Tunables for [PollingPolicy]. Defaults are deliberately conservative, a few
  * polls an hour; each source tunes its own (the pump's is
- * [com.pumpdash.core.tandem.TandemSourceProvider.PUMP_POLICY], the CGM's
- * [com.pumpdash.core.dexcom.DexcomShareProvider.CGM_POLICY]).
+ * [com.pumpdash.core.tandem.TandemSourceProvider.PUMP_POLICY]).
  */
 data class PollingConfig(
     /** Interval when nothing better is known. */
     val baseInterval: Duration = 15.minutes,
+    /**
+     * Base interval while [PollingPolicy.fastOverride] is on (the user says
+     * uploads come about every 5 minutes). Null keeps [baseInterval].
+     */
+    val fastBaseInterval: Duration? = null,
     /** Hard floor between two polls, whatever the cadence model says. */
     val minInterval: Duration = 5.minutes,
     /** Hard ceiling; guards against a cadence model gone wrong. */
@@ -96,10 +101,10 @@ data class RhythmConfig(
     val overdueAfter: Duration = 30.minutes,
     /**
      * While the period is unknown or over [probeAbove], poll at these offsets
-     * after each upload. Polling slower than the uploads only ever shows the
-     * newest one, so the measured gaps would be the poll interval and a faster
-     * cadence could never be learned; looks where the next fast upload would
-     * land find it at the first one.
+     * after each upload, then every base interval. Polling slower than the
+     * uploads only ever shows the newest one, so the measured gaps would be
+     * the poll interval and a faster cadence could never be learned; looks
+     * where the next fast upload would land find it at the first one.
      */
     val probes: List<Duration> = emptyList(),
     val probeAbove: Duration = 7.minutes + 30.seconds,
@@ -173,9 +178,51 @@ class PollingPolicy(
     private var authRetriesUsed: Int = 0
     private val uploadGaps = ArrayDeque<Duration>()
 
+    /** Copy of [uploadGaps] for readers on other threads (the UI); replaced, never changed. */
+    @Volatile
+    private var gapsView: List<Duration> = emptyList()
+
+    /** The newest upload judged by [recordOpenSighting], so one upload is never judged twice. */
+    private var lastSightedUpload: Instant? = null
+    private val openAges = ArrayDeque<Duration>()
+
+    @Volatile
+    private var openAgesView: List<Duration> = emptyList()
+
     /** The service refused the credentials; a retry may be scheduled, or polling has stopped. */
     var authRejected: Boolean = false
         private set
+
+    /**
+     * The user says uploads come about every 5 minutes (Sugarmate linked to
+     * Tandem Source): poll on [PollingConfig.fastBaseInterval] and never wait
+     * for a slow upload, whatever rhythm has been learned so far.
+     */
+    @Volatile
+    var fastOverride: Boolean = false
+        set(value) {
+            field = value
+            // Turned on: the next poll comes on the fast schedule, not after the
+            // slow upload the current schedule is waiting for.
+            val fast = config.fastBaseInterval
+            val last = lastPollAt
+            val next = nextAllowedAt
+            if (value && fast != null && state == PollingState.Active && last != null && next != null && next > last + fast) {
+                nextAllowedAt = last + fast
+            }
+        }
+
+    /**
+     * The upload interval seen so far: the learned rhythm's period once there
+     * is one, else the median of the newest gaps (one is enough), else null.
+     * Answers within the first hour, where [learnedCadence] needs three gaps.
+     */
+    val observedCadence: Duration?
+        get() {
+            rhythm?.let { return it.period }
+            val recent = gapsView.takeLast(config.rhythm?.periodSamples ?: config.cadenceWindow)
+            return if (recent.isEmpty()) null else median(recent)
+        }
 
     /**
      * Median gap between the observed uploads, or null before two uploads have
@@ -185,17 +232,35 @@ class PollingPolicy(
     val learnedCadence: Duration?
         get() {
             if (config.rhythm != null) return rhythm?.period
-            if (uploadGaps.size < 2) return null
-            return median(uploadGaps)
+            val gaps = gapsView
+            if (gaps.size < 2) return null
+            return median(gaps)
         }
 
     /** The learned upload rhythm, or null without [PollingConfig.rhythm] or before three gaps. */
     val rhythm: UploadRhythm?
-        get() = config.rhythm?.let { learnRhythm(uploadGaps.toList(), it, config.minInterval, config.maxInterval) }
+        get() = config.rhythm?.let { learnRhythm(gapsView, it, config.minInterval, config.maxInterval) }
 
     /** The gaps [learnedCadence] is the median of, oldest first. */
     val cadenceGaps: List<Duration>
-        get() = uploadGaps.toList()
+        get() = gapsView
+
+    /**
+     * How old the newest upload was at the first poll after each time the app
+     * opened, oldest first, one per upload. Polls while the app stays open
+     * are timed to the uploads, but the moment someone opens the app is not,
+     * so these ages show the upload rhythm even to someone who only glances:
+     * every 5 minutes keeps them under about 8 minutes, hourly mostly does not.
+     */
+    val openUploadAges: List<Duration>
+        get() = openAgesView
+
+    /** Seed [openUploadAges] from a previous run. Ignored once this run has its own. */
+    fun restoreOpenUploadAges(ages: List<Duration>) {
+        if (openAges.isNotEmpty()) return
+        ages.filter { !it.isNegative() }.takeLast(OPEN_AGES_KEPT).forEach { openAges.addLast(it) }
+        openAgesView = openAges.toList()
+    }
 
     /**
      * Seed the cadence from a previous run's [cadenceGaps], so a relaunch
@@ -207,11 +272,29 @@ class PollingPolicy(
     fun restoreCadence(gaps: List<Duration>) {
         if (uploadGaps.isNotEmpty()) return
         gaps.filter { it >= config.minInterval }.takeLast(config.cadenceWindow).forEach { uploadGaps.addLast(it) }
+        gapsView = uploadGaps.toList()
+    }
+
+    /**
+     * Forget every upload seen (sign-out), so the next account's pump is
+     * learned afresh. [fastOverride] is the user's setting and is kept.
+     */
+    fun forgetUploads() {
+        uploadGaps.clear()
+        gapsView = emptyList()
+        openAges.clear()
+        openAgesView = emptyList()
+        lastSightedUpload = null
+        lastUploadAt = null
+        overdueRetriesUsed = 0
     }
 
     /** Base interval after any rate-limit slowdown. */
     val effectiveBaseInterval: Duration
-        get() = (config.baseInterval * rateLimitFactor).coerceAtMost(config.maxInterval)
+        get() {
+            val base = if (fastOverride) config.fastBaseInterval ?: config.baseInterval else config.baseInterval
+            return (base * rateLimitFactor).coerceAtMost(config.maxInterval)
+        }
 
     /** When the last poll started, or null before the first. */
     val lastPolledAt: Instant? get() = lastPollAt
@@ -233,14 +316,20 @@ class PollingPolicy(
     /**
      * A poll finished cleanly. [uploadAt] is the newest upload timestamp the
      * server reported, if any; repeating the same one is fine and is ignored.
+     * [newestUpload] is the newest upload even when it is not counted as one
+     * (no new events): it anchors the next gap after the app opens.
      */
-    fun onSuccess(now: Instant, uploadAt: Instant? = null) {
+    fun onSuccess(now: Instant, uploadAt: Instant? = null, newestUpload: Instant? = uploadAt) {
         consecutiveFailures = 0
         backoff = Duration.ZERO
         authRejected = false
         authRetriesUsed = 0
         if (state != PollingState.NeedsSignIn) state = PollingState.Active
+        // The first upload seen since the app opened: its age is a fair sample.
+        val opening = lastUploadAt == null
+        if (opening && newestUpload != null) recordOpenSighting(now, newestUpload)
         if (uploadAt != null) recordUpload(uploadAt)
+        else if (opening && newestUpload != null) lastUploadAt = newestUpload
         nextAllowedAt = now + jittered(scheduleInterval(now))
     }
 
@@ -319,6 +408,10 @@ class PollingPolicy(
      * [PollingState.NeedsSignIn]; only [reset] clears that.
      */
     fun resume() {
+        // Uploads made while the app was away were not seen, so the next one
+        // seen must not count as one long gap (an every-5-minutes pump would
+        // look hourly to someone who only glances).
+        lastUploadAt = null
         if (state == PollingState.Open) {
             state = PollingState.Active
             consecutiveFailures = 0
@@ -358,6 +451,15 @@ class PollingPolicy(
 
     // --- internals ---------------------------------------------------------
 
+    private fun recordOpenSighting(now: Instant, at: Instant) {
+        val prev = lastSightedUpload
+        if (prev != null && at <= prev) return
+        lastSightedUpload = at
+        openAges.addLast((now - at).coerceAtLeast(Duration.ZERO))
+        while (openAges.size > OPEN_AGES_KEPT) openAges.removeFirst()
+        openAgesView = openAges.toList()
+    }
+
     private fun recordUpload(at: Instant) {
         val prev = lastUploadAt
         if (prev != null && at <= prev) return
@@ -369,6 +471,7 @@ class PollingPolicy(
             if (gap >= config.minInterval) {
                 uploadGaps.addLast(gap)
                 while (uploadGaps.size > config.cadenceWindow) uploadGaps.removeFirst()
+                gapsView = uploadGaps.toList()
             }
         }
         lastUploadAt = at
@@ -376,9 +479,11 @@ class PollingPolicy(
 
     /**
      * Interval to the next poll. With a rhythm: the probes while it is unknown
-     * or slow, the landing window once it is fast. Otherwise, or for a slow
-     * rhythm: just past the next expected upload when the cadence is known and
-     * that moment is still ahead, else the base.
+     * or slow, the landing window once it is fast. A slow rhythm then waits
+     * for just past its next expected upload, unless [fastOverride] is on,
+     * when it polls on the base interval instead. Without one: just past the
+     * next expected upload when the cadence is known and that moment is still
+     * ahead, else the base.
      */
     private fun scheduleInterval(now: Instant): Duration {
         val cadence = learnedCadence
@@ -395,6 +500,7 @@ class PollingPolicy(
             if (r != null && r.period <= rc.windowMaxPeriod) {
                 return windowInterval(since, r, rc, base).coerceIn(config.minInterval, config.maxInterval)
             }
+            if (r != null && fastOverride) return base.coerceIn(config.minInterval, config.maxInterval)
         }
         if (cadence == null || last == null) return base
         val expected = last + cadence + config.uploadGrace
@@ -438,6 +544,9 @@ class PollingPolicy(
     }
 
     companion object {
+        /** Open-time upload ages kept (see [openUploadAges]). */
+        const val OPEN_AGES_KEPT = 6
+
         private fun median(values: Collection<Duration>): Duration {
             val sorted = values.sorted()
             val mid = sorted.size / 2
@@ -455,8 +564,8 @@ class PollingPolicy(
         /**
          * The rhythm of [gaps] (oldest first), or null with fewer than three.
          * The rough period is the median of the newest [RhythmConfig.periodSamples],
-         * so a switch between hourly and 5-minute uploads takes over within a few
-         * uploads. The rhythm then comes from every gap of
+         * so a switch between a slow cadence and 5-minute uploads takes over
+         * within a few uploads. The rhythm then comes from every gap of
          * [RhythmConfig.shortCutoff]..[RhythmConfig.mergeCutoff] rough periods.
          * The period is their mean (on a fixed grid consecutive gaps telescope,
          * so the mean is far steadier than the median when uploads wander by

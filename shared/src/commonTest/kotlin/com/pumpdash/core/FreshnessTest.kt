@@ -4,6 +4,7 @@ import com.pumpdash.core.dashboard.DashboardEngine
 import com.pumpdash.core.dashboard.DisplayModel
 import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.dashboard.Freshness
+import com.pumpdash.core.dashboard.UploadMode
 import com.pumpdash.core.math.ComputedTrend
 import com.pumpdash.core.math.Summary
 import com.pumpdash.core.math.TrendLevel
@@ -40,12 +41,12 @@ class FreshnessTest {
         pump: PumpStatus = PumpStatus(),
         iob: Double? = null,
         dailyCarbs: Int? = null,
-        cgmCheckedAt: Instant? = null,
         pumpCheckedAt: Instant? = null,
-        cgmConfigured: Boolean = false,
         history: List<GlucoseReading>? = null,
         lastBolus: com.pumpdash.core.model.BolusEvent? = null,
         pumpCadence: Duration? = null,
+        pumpConfigured: Boolean = true,
+        uploadMode: UploadMode = UploadMode.FiveMinute,
     ): DisplayModel {
         val current = readingAge?.let { GlucoseReading(120, now - it) }
         val snap = DashboardSnapshot(
@@ -53,9 +54,9 @@ class FreshnessTest {
             history = history ?: listOfNotNull(current),
             pump = pump, iob = iob, dailyCarbs = dailyCarbs, status = status, updatedAt = now, lastBolus = lastBolus,
         )
-        return DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = true,
-            cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = cgmConfigured,
-            pumpCadence = pumpCadence)
+        return DisplayModelBuilder.build(snap, null, now, zone, 3, pumpConfigured = pumpConfigured,
+            pumpCheckedAt = pumpCheckedAt,
+            pumpCadence = pumpCadence, pumpUploadMode = uploadMode)
     }
 
     // --- CGM reading ----------------------------------------------------------------
@@ -107,32 +108,34 @@ class FreshnessTest {
     // --- pump data -------------------------------------------------------------------------
 
     @Test
-    fun pumpDataIsFreshForAnHourlyUploadAndDelayedAfter() {
-        val fresh = display(pump = PumpStatus(dataTime = T0 - 26.minutes, lastUploadTime = T0 - 24.minutes))
+    fun pumpDataIsFreshForAFiveMinuteUploadAndDelayedAfter() {
+        val fresh = display(pump = PumpStatus(dataTime = T0 - 6.minutes, lastUploadTime = T0 - 4.minutes))
         assertEquals(Freshness.FRESH, fresh.pumpFreshness)
-        assertEquals("26m ago", fresh.pumpDataText)
-        assertEquals("11:34 AM", fresh.pumpDataClockText)
-        assertEquals("11:36 AM", fresh.lastUploadClockText)
+        assertEquals("6m ago", fresh.pumpDataText)
+        assertEquals("11:54 AM", fresh.pumpDataClockText)
+        assertEquals("11:56 AM", fresh.lastUploadClockText)
         assertFalse(fresh.pumpDataTimeIsUpload)
 
-        val late = display(pump = PumpStatus(dataTime = T0 - 2.hours, lastUploadTime = T0 - 2.hours))
+        val late = display(pump = PumpStatus(dataTime = T0 - 21.minutes, lastUploadTime = T0 - 19.minutes))
         assertEquals(Freshness.DELAYED, late.pumpFreshness)
         assertTrue(late.pumpIsStale)
     }
 
     @Test
-    fun pumpDataFollowsTheFiveMinuteCadenceOnceLearned() {
-        // Sugarmate connected: the pump uploads every 5 minutes, so 26 minutes is late.
+    fun pumpDataExpectsFiveMinuteUploadsWhateverWasLearned() {
+        // The pump uploads every 5 minutes (Sugarmate), so 26 minutes is late,
+        // while the mode says 5-minute uploads.
         val pump = PumpStatus(dataTime = T0 - 26.minutes, lastUploadTime = T0 - 24.minutes)
-        val hourly = display(pump = pump)
-        assertEquals(Freshness.FRESH, hourly.pumpFreshness)
-        assertEquals(0, hourly.pumpUploadCadenceMinutes)
-        assertEquals("about once an hour", hourly.pumpUploadCadenceText)
+        val unknown = display(pump = pump)
+        assertEquals(Freshness.DELAYED, unknown.pumpFreshness)
+        assertEquals("about every 5 minutes", unknown.pumpUploadCadenceText)
+        assertEquals("FiveMinute", unknown.pumpUploadMode)
+        assertFalse(unknown.pumpUploadsHourly)
 
         val fast = display(pump = pump, pumpCadence = 5.minutes)
         assertEquals(Freshness.DELAYED, fast.pumpFreshness)
         assertTrue(fast.pumpIsStale)
-        assertEquals("Ok", fast.pumpDataLevel)
+        assertEquals("Danger", fast.pumpDataLevel)
         assertEquals(5, fast.pumpUploadCadenceMinutes)
         assertEquals("about every 5 minutes", fast.pumpUploadCadenceText)
 
@@ -140,16 +143,87 @@ class FreshnessTest {
         assertEquals(Freshness.FRESH, current.pumpFreshness)
         assertFalse(current.pumpIsStale)
 
-        val stopped = display(pump = PumpStatus(dataTime = T0 - 40.minutes, lastUploadTime = T0 - 38.minutes), pumpCadence = 5.minutes)
+        val stopped = display(pump = PumpStatus(dataTime = T0 - 15.minutes, lastUploadTime = T0 - 13.minutes), pumpCadence = 5.minutes)
         assertEquals("Warn", stopped.pumpDataLevel)
         assertEquals("Warn", stopped.lastUploadLevel)
     }
 
     @Test
-    fun pumpOnlyCheckLineFollowsTheCadence() {
-        // Tandem only, last answered 25 minutes ago: normal for hourly uploads, late for 5-minute ones.
-        assertEquals(Freshness.FRESH, display(pumpCheckedAt = T0 - 25.minutes).checkFreshness)
-        assertEquals(Freshness.DELAYED, display(pumpCheckedAt = T0 - 25.minutes, pumpCadence = 5.minutes).checkFreshness)
+    fun tandemCheckLineIsDelayedPastTwoMissedChecks() {
+        // Tandem is checked at least every 5 minutes: past 10 without an answer, checks have stopped.
+        assertEquals(Freshness.FRESH, display(pumpCheckedAt = T0 - 10.minutes).checkFreshness)
+        assertEquals(Freshness.DELAYED, display(pumpCheckedAt = T0 - 11.minutes).checkFreshness)
+        // Hourly, Tandem is checked just after each expected upload: an hour and a quarter is normal.
+        assertEquals(Freshness.FRESH, display(pumpCheckedAt = T0 - 75.minutes, pumpCadence = 60.minutes).checkFreshness)
+        assertEquals(Freshness.DELAYED, display(pumpCheckedAt = T0 - 76.minutes, pumpCadence = 60.minutes).checkFreshness)
+    }
+
+    // --- upload rhythm -----------------------------------------------------------------------
+
+    @Test
+    fun hourlyUploadsGetTheHourlyLimitsAndAreFlagged() {
+        // Without Sugarmate the pump uploads hourly: 26 minutes old is normal, not delayed.
+        val pump = PumpStatus(dataTime = T0 - 26.minutes, lastUploadTime = T0 - 24.minutes)
+        val hourly = display(pump = pump, pumpCadence = 60.minutes, uploadMode = UploadMode.Hourly)
+        assertEquals(Freshness.FRESH, hourly.pumpFreshness)
+        assertFalse(hourly.pumpIsStale)
+        assertEquals("Ok", hourly.pumpDataLevel)
+        assertFalse(hourly.tandemUpdatesMissed)
+        assertEquals(60, hourly.pumpUploadCadenceMinutes)
+        assertEquals("about once an hour", hourly.pumpUploadCadenceText)
+        assertEquals("Hourly", hourly.pumpUploadMode)
+        assertTrue(hourly.pumpUploadsHourly)
+        // Three hourly uploads missed in a row: disconnected.
+        val gone = display(pump = PumpStatus(dataTime = T0 - 185.minutes, lastUploadTime = T0 - 183.minutes),
+            pumpCadence = 60.minutes, uploadMode = UploadMode.Hourly)
+        assertTrue(gone.tandemUpdatesMissed)
+    }
+
+    @Test
+    fun learningIsLenientAndNeverAsksForSugarmate() {
+        val pump = PumpStatus(dataTime = T0 - 40.minutes, lastUploadTime = T0 - 38.minutes)
+        val learning = display(pump = pump, pumpCadence = UploadMode.displayInterval(UploadMode.Learning, null),
+            uploadMode = UploadMode.Learning)
+        assertEquals(Freshness.FRESH, learning.pumpFreshness)
+        assertFalse(learning.tandemUpdatesMissed)
+        assertFalse(learning.pumpUploadsHourly)
+        assertEquals(0, learning.pumpUploadCadenceMinutes)
+        assertEquals("on a schedule PumpDash is still learning", learning.pumpUploadCadenceText)
+    }
+
+    // --- Disconnected - Stale Data ------------------------------------------------------------
+
+    @Test
+    fun disconnectedAfterMoreThanTwoMissedTandemUploads() {
+        fun d(uploadAge: Duration, cadence: Duration? = null) = display(
+            pump = PumpStatus(dataTime = T0 - uploadAge - 2.minutes, lastUploadTime = T0 - uploadAge),
+            pumpCheckedAt = T0 - 1.minutes, pumpCadence = cadence,
+        )
+        // Two uploads missed (up to 15 minutes plus 2 late): still checking normally.
+        assertFalse(d(4.minutes).tandemUpdatesMissed)
+        assertFalse(d(17.minutes).tandemUpdatesMissed)
+        // A third missed in a row.
+        assertTrue(d(18.minutes).tandemUpdatesMissed)
+        assertTrue(d(3.hours).tandemUpdatesMissed)
+        // Hourly uploads: three missed is about three hours.
+        assertFalse(d(18.minutes, cadence = 60.minutes).tandemUpdatesMissed)
+        assertTrue(d(183.minutes, cadence = 60.minutes).tandemUpdatesMissed)
+        // No upload time: the report time stands in.
+        assertTrue(display(pump = PumpStatus(dataTime = T0 - 20.minutes)).tandemUpdatesMissed)
+        // No pump data at all, or no pump set up: nothing to say yet.
+        assertFalse(display().tandemUpdatesMissed)
+        assertFalse(display(pump = PumpStatus(lastUploadTime = T0 - 1.hours), pumpConfigured = false).tandemUpdatesMissed)
+    }
+
+    @Test
+    fun failingTandemChecksCountAsMissedUpdates() {
+        // Tandem stopped answering after its last upload: the upload time stops
+        // moving, so failing checks count as missed uploads too.
+        val pump = PumpStatus(dataTime = T0 - 22.minutes, lastUploadTime = T0 - 20.minutes)
+        val d = display(pump = pump, pumpCheckedAt = T0 - 19.minutes)
+        assertTrue(d.tandemUpdatesMissed)
+        assertEquals(Freshness.DELAYED, d.checkFreshness)
+        assertEquals("19m ago", d.checkedText)
     }
 
     @Test
@@ -167,9 +241,9 @@ class FreshnessTest {
 
     @Test
     fun pumpFreshnessIgnoresTheCgmLink() {
-        // Dexcom down, Tandem fine: the pump values are current. The older flag
-        // dims them with the CGM link; the per-source state does not.
-        val d = display(status = ConnectionStatus.Error, pump = PumpStatus(dataTime = T0 - 20.minutes, lastUploadTime = T0 - 18.minutes))
+        // The live link down, Tandem's data fine: the pump values are current. The
+        // older flag dims them with the link; the per-source state does not.
+        val d = display(status = ConnectionStatus.Error, pump = PumpStatus(dataTime = T0 - 6.minutes, lastUploadTime = T0 - 4.minutes))
         assertEquals(Freshness.FRESH, d.pumpFreshness)
         assertTrue(d.pumpIsStale)
     }
@@ -195,30 +269,20 @@ class FreshnessTest {
         val never = display()
         assertEquals(Freshness.UNAVAILABLE, never.checkFreshness)
         assertEquals("", never.checkedText)
-        assertEquals("", never.cgmCheckedText)
         // The snapshot was rebuilt just now regardless.
         assertEquals("Updated just now", never.updatedText)
 
-        // With Dexcom set up the line follows Dexcom, its most frequent source.
-        val d = display(cgmCheckedAt = T0 - 2.minutes, pumpCheckedAt = T0 - 9.minutes, cgmConfigured = true)
+        // The line is Tandem's last successful check.
+        val d = display(pumpCheckedAt = T0 - 9.minutes)
         assertEquals(Freshness.FRESH, d.checkFreshness)
-        assertEquals("2m ago", d.checkedText)
-        assertEquals("11:58 AM", d.checkedClockText)
-        assertEquals("2m ago", d.cgmCheckedText)
+        assertEquals("9m ago", d.checkedText)
+        assertEquals("11:51 AM", d.checkedClockText)
         assertEquals("9m ago", d.pumpCheckedText)
 
-        // Dexcom failing while Tandem answers: the line must not look current.
-        val dexFailing = display(cgmCheckedAt = T0 - 40.minutes, pumpCheckedAt = T0 - 1.minutes, cgmConfigured = true)
-        assertEquals(Freshness.DELAYED, dexFailing.checkFreshness)
-        assertEquals("40m ago", dexFailing.checkedText)
-        assertEquals(Freshness.DELAYED, display(cgmCheckedAt = T0 - 16.minutes, cgmConfigured = true).checkFreshness)
-        assertEquals(Freshness.UNAVAILABLE, display(pumpCheckedAt = T0 - 1.minutes, cgmConfigured = true).checkFreshness)
-
-        // Tandem only: checked every 15 minutes to hourly, so an hour is normal.
-        val pumpOnly = display(pumpCheckedAt = T0 - 60.minutes)
-        assertEquals(Freshness.FRESH, pumpOnly.checkFreshness)
-        assertEquals("1h ago", pumpOnly.checkedText)
-        assertEquals(Freshness.DELAYED, display(pumpCheckedAt = T0 - 91.minutes).checkFreshness)
+        // Tandem failing: the line must not look current.
+        val tandemFailing = display(pumpCheckedAt = T0 - 40.minutes)
+        assertEquals(Freshness.DELAYED, tandemFailing.checkFreshness)
+        assertEquals("40m ago", tandemFailing.checkedText)
     }
 
     @Test
@@ -272,7 +336,7 @@ class FreshnessTest {
                 PumpInterpretation(pump, iob = 1.5), T0, cgmConfigured = true, pumpConfigured = true)
             return DisplayModelBuilder.build(snap, engine.lastTrend, T0, zone, 3, true).summaryText
         }
-        val fresh = summaryWith(20.minutes)
+        val fresh = summaryWith(15.minutes)
         assertTrue(fresh.endsWith("• 1.5 u IOB (est.)"), fresh)
         val delayed = summaryWith(2.hours)
         assertFalse(delayed.contains("IOB"), delayed)

@@ -1,6 +1,5 @@
 # Credentials (never commit)
 tandem_creds.json
-dexcom_creds.json
 credentials.json
 
 # Health data (never commit)

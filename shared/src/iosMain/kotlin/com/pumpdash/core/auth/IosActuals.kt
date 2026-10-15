@@ -90,7 +90,7 @@ class KeychainSecretStore(
         val query = baseQuery()
         val dataRef = CFBridgingRetain(data)
         CFDictionaryAddValue(query, kSecValueData, dataRef)
-        // ThisDeviceOnly: tokens, the Dexcom password and Tandem's session
+        // ThisDeviceOnly: tokens and Tandem's session
         // cookie never leave this device in an encrypted backup or a transfer.
         CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         val status = SecItemAdd(query, null)

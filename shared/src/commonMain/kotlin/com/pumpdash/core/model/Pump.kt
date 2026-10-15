@@ -57,8 +57,8 @@ enum class ControlIqState { On, Off, Suspended }
 /**
  * Display-ready pump state, after estimation. Ported from types/glucose.ts.
  *
- * Every field is nullable because the pump uploads roughly hourly and any of
- * these may be unknown between uploads. Null means "not reported", which is a
+ * Every field is nullable because any of these may be missing from the
+ * pump's log. Null means "not reported", which is a
  * different thing from zero, and the UI renders it as "---".
  */
 @Serializable

@@ -13,8 +13,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import com.pumpdash.app.ui.AboutNumbersScreen
 import com.pumpdash.app.ui.DashboardScreen
-import com.pumpdash.app.ui.DexcomSignInScreen
+import com.pumpdash.app.ui.OnboardingScreen
 import com.pumpdash.app.ui.PumpDashTheme
 import com.pumpdash.app.ui.SettingsScreen
 import com.pumpdash.app.ui.TandemSignInScreen
@@ -45,7 +56,7 @@ private fun Root(vm: AppViewModel) {
             when (event) {
                 Lifecycle.Event.ON_RESUME -> vm.becameActive()
                 // Stop polling when the app leaves the foreground, and resume it
-                // on return, so nothing talks to Tandem or Dexcom while away.
+                // on return, so nothing talks to Tandem while away.
                 Lifecycle.Event.ON_START -> vm.resumeBackground()
                 Lifecycle.Event.ON_STOP -> vm.pauseBackground()
                 else -> Unit
@@ -56,13 +67,42 @@ private fun Root(vm: AppViewModel) {
     }
 
     if (state.screen != Screen.Dashboard) {
-        BackHandler { vm.show(Screen.Dashboard) }
+        BackHandler { vm.show(if (state.screen == Screen.AboutNumbers) Screen.Settings else Screen.Dashboard) }
     }
 
-    when (state.screen) {
-        Screen.Dashboard -> DashboardScreen(state, vm)
-        Screen.TandemSignIn -> TandemSignInScreen(vm)
-        Screen.DexcomSignIn -> DexcomSignInScreen(vm)
-        Screen.Settings -> SettingsScreen(state, vm)
+    // First run: the notice must be agreed, then Tandem connected (or Demo Mode
+    // turned on in Settings). Signing out later lands back on the sign-in step.
+    val needsTandem = !state.demoMode && state.accountStateKnown && !state.tandemSignedIn
+    when {
+        state.screen == Screen.TandemSignIn -> TandemSignInScreen(vm)
+        state.screen == Screen.Settings -> SettingsScreen(state, vm)
+        state.screen == Screen.AboutNumbers -> AboutNumbersScreen(vm)
+        !state.agreedToNotice || needsTandem -> OnboardingScreen(state, vm)
+        // Reading the saved sign-in: a blank page rather than a flash of the sign-in step.
+        !state.demoMode && !state.accountStateKnown ->
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        else -> DashboardScreen(state, vm)
     }
+    if (state.showSugarmatePrompt) SugarmatePrompt(vm)
+}
+
+/** The pump uploads hourly: suggest Sugarmate, which makes it upload every 5 minutes. */
+@Composable
+private fun SugarmatePrompt(vm: AppViewModel) {
+    val uri = LocalUriHandler.current
+    AlertDialog(
+        onDismissRequest = { vm.sugarmatePromptDismissed() },
+        title = { Text("Get updates every 5 minutes") },
+        text = {
+            Text("Your pump is uploading to Tandem Source about once an hour, so PumpDash can only show new data hourly. Download Sugarmate and link it to your Tandem Source account, and your pump will upload about every 5 minutes.")
+        },
+        confirmButton = {
+            Column {
+                TextButton(onClick = { vm.sugarmatePromptDismissed(); uri.openUri(Links.SUGARMATE_DOWNLOAD) }) { Text("Get Sugarmate") }
+                TextButton(onClick = { vm.sugarmatePromptDismissed(); uri.openUri(Links.SUGARMATE_HELP) }) { Text("How to link it") }
+                TextButton(onClick = { vm.setFiveMinuteUploadsConfirmed(true) }) { Text("I've linked Sugarmate") }
+                TextButton(onClick = { vm.sugarmatePromptDismissed() }) { Text("Not now") }
+            }
+        },
+    )
 }

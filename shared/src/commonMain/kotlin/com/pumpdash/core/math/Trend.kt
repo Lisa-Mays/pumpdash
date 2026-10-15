@@ -42,7 +42,7 @@ enum class TrendLevel(val magnitude: Int) {
         const val UNKNOWN_ARROW = "?"
         const val UNKNOWN_DESCRIPTION = "Unable to determine"
 
-        /** Dexcom boundaries: 1 / 2 / 3 mg/dL per minute. */
+        /** The standard CGM arrow boundaries: 1 / 2 / 3 mg/dL per minute. */
         fun forVelocity(v: Double): TrendLevel = when {
             v > 3 -> RisingFast
             v > 2 -> Rising
@@ -65,14 +65,14 @@ data class ComputedTrend(
 }
 
 /**
- * Trend computed from our own reading history, so every source (Dexcom, pump
- * CGM, demo) goes through one pipeline instead of each source's own arrow,
+ * Trend computed from our own reading history, so every source (pump CGM,
+ * demo) goes through one pipeline instead of each source's own arrow,
  * and the arrow, the word beside it and the summary sentence always agree.
  *
  * The rate is mostly the newest step (the same pair of readings the +/- delta
  * beside the arrow comes from), blended with a straight-line fit over the
- * last 15 minutes so one wobble does not swing it. Dexcom's boundaries and
- * vocabulary map the rate to an arrow: +/-1, +/-2, +/-3 mg/dL per minute.
+ * last 15 minutes so one wobble does not swing it. The standard CGM arrow
+ * boundaries and vocabulary map the rate to an arrow: +/-1, +/-2, +/-3 mg/dL per minute.
  * The arrow never points against a delta that is bigger than sensor noise.
  *
  * Ported from src/utils/trend.ts. Stateless: the earlier hysteresis (a new
@@ -86,7 +86,7 @@ object Trend {
     /** A step across a longer gap says little about now. */
     private val MAX_STEP = 15.minutes
 
-    /** The fit's look-back, as on Dexcom's own arrow. */
+    /** The fit's look-back, as on the CGM's own arrow. */
     private val FIT_WINDOW = 15.minutes
     private const val MIN_FIT_READINGS = 3
     private val MIN_FIT_SPAN = 8.minutes

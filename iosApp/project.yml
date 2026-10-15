@@ -45,6 +45,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.healthcare-fitness
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
     settings:

@@ -88,13 +88,6 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
                     button = "Sign in with Tandem",
                 ) { vm.show(Screen.TandemSignIn) }
             }
-            if (!state.dexcomConfigured && !state.demoMode) {
-                ConnectCard(
-                    title = "Connect Dexcom Share",
-                    detail = "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
-                    button = "Add Dexcom",
-                ) { vm.show(Screen.DexcomSignIn) }
-            }
             Text(
                 d.disclaimer,
                 style = MaterialTheme.typography.bodySmall,
@@ -102,10 +95,27 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+            // The app's last successful check of Tandem,
+            // or "Disconnected - Stale Data" in red once Tandem has missed more than two
+            // uploads in a row. A refresh in progress may be about to answer, so it waits for it.
+            val missed = d.tandemUpdatesMissed && !state.demoMode && !state.refreshing
+            val checkFresh = d.checkFreshness == "Fresh"
             Text(
-                if (state.demoMode) "Demo Mode · not checked" else d.updatedText,
+                when {
+                    state.demoMode -> "Demo Mode · not checked"
+                    missed -> "Disconnected - Stale Data"
+                    d.checkedText.isEmpty() -> if (state.refreshing) "Refreshing" else "Not checked yet"
+                    checkFresh -> "Checked ${d.checkedText}"
+                    else -> "Last check ${d.checkedText}"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (d.snapshotIsStale) Zones.high else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (missed) FontWeight.SemiBold else null,
+                color = when {
+                    state.demoMode -> MaterialTheme.colorScheme.onSurfaceVariant
+                    missed -> Zones.urgentLow
+                    d.checkedText.isNotEmpty() && !checkFresh -> Zones.high
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -117,9 +127,6 @@ fun DashboardScreen(state: UiState, vm: AppViewModel) {
 private fun Banners(state: UiState, vm: AppViewModel) {
     if (state.tandemNeedsSignIn) {
         Banner("Your Tandem sign-in has expired.", "Sign in") { vm.show(Screen.TandemSignIn) }
-    }
-    if (state.dexcomNeedsSignIn) {
-        Banner("Dexcom rejected the saved password.", "Update") { vm.show(Screen.DexcomSignIn) }
     }
     state.problems.forEach { p ->
         Row(verticalAlignment = Alignment.CenterVertically) {

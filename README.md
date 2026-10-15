@@ -1,10 +1,10 @@
 # PumpDash Mobile
 
 iOS and Android build of [PumpDash](https://github.com/Lisa-Mays/PumpInfo) — a read-only
-view of Tandem Mobi + Dexcom G7 data, laid out for a phone.
+view of Tandem pump data from Tandem Source, laid out for a phone.
 
-PumpDash is an independent personal project. It is not affiliated with Tandem Diabetes Care
-or Dexcom, and it is not intended for medical decision-making.
+PumpDash is an independent personal project. It is not affiliated with Tandem Diabetes Care,
+and it is not intended for medical decision-making.
 
 ---
 
@@ -49,9 +49,8 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
     tandem/                   TandemAuth + TandemSession (silent renewal), TandemSourceClient (bff),
                               PumpLog events, TandemExtractor + PumpEstimator, TandemSourceProvider,
                               TandemStack
-    dexcom/                   DexcomShareProvider
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             259 tests; run on the JVM, so on Windows
+  src/commonTest/             265 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
@@ -112,9 +111,10 @@ fewer platform actuals there are, the less there is that Windows cannot typechec
 ### How the pieces fit
 
 `PumpDashStack` is the one object each app holds. It owns a `TandemStack` (auth + Source
-provider), a `DexcomShareProvider` once credentials exist, the `DashboardEngine` that
-merges them into a `DashboardSnapshot`, and the snapshot file widgets read. `refresh()`
-polls whatever the polling rules allow, never throws, and returns a `DisplayModel`: every
+provider), the `DashboardEngine` that turns the pump state and the CGM readings the pump
+relays into a `DashboardSnapshot`, and the snapshot file widgets read. Tandem Source is the
+only data source. `refresh()` polls whenever the polling rules allow, never throws, and
+returns a `DisplayModel`: every
 number already formatted, every colour tier already decided, so iOS and Android cannot
 disagree about what "8 u" or "Warn" means.
 
@@ -123,7 +123,7 @@ disagree about what "8 u" or "Warn" means.
 Settings > Demo Mode shows a sample day (`shared/.../demo/DemoScenario.kt`) instead of the
 user's data, for exploring or showing the app with nothing connected. While it is on,
 `PumpDashStack.demoMode` answers every refresh, chart window and background tick from the
-sample: no request goes to Tandem or Dexcom, nothing is written to the snapshot file, and
+sample: no request goes to Tandem, nothing is written to the snapshot file, and
 the real accounts, history and snapshot stay untouched underneath, so turning it off brings
 the real dashboard straight back. Every `DisplayModel` it produces has `isDemo` set, and
 both apps pin a violet DEMO bar to every screen and put a DEMO chip beside the glucose
@@ -140,16 +140,17 @@ exchanges it for tokens. The password is never typed into PumpDash. See
 Traffic is kept to roughly what one open browser tab of Tandem Source generates, and
 the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 
-- the pump uploads hourly, or about every 5 minutes, give or take, when Sugarmate is
-  connected with Tandem as its data source. The policy learns the rhythm from the last 24
+- the pump uploads about every 5 minutes, give or take, with Sugarmate connected and
+  Tandem as its data source. The policy learns the rhythm from the last 24
   upload gaps: the period (mean of the single gaps; one spanning a skipped upload stays
   out) and how early or late uploads land against it, 10th to 90th percentile
   (`TandemSourceProvider.PUMP_POLICY`, `PollingPolicy.learnRhythm`);
-- never faster than every 45 seconds; 15 minutes when nothing better is known, plus two
-  looks 5:45 and 7:15 after each upload so a 5-minute rhythm is found at its first upload;
+- never faster than every 45 seconds; every 5 minutes when nothing better is known, plus
+  two looks 5:45 and 7:15 after each upload so the rhythm is found at its first upload;
 - on the 5-minute rhythm, polls spread 45-90 s apart across the window the next upload is
   learned to land in (one poll per upload when it is tight), then every minute for one
-  more period, then every 3 minutes; on the hourly one, just past the expected upload;
+  more period, then every 3 minutes, then every 5; a slower rhythm (uploads missing) is
+  polled every 5 minutes after the two looks;
 - the learned gaps are saved with the cached state, so a relaunch keeps the rhythm;
 - each poll is one small profile request (`api/reports/bff/pumper/{id}`); the event log
   (`api/reports/bff/pump-logs/{assignmentId}`) is only fetched when `maxDateOfEvents`
@@ -173,8 +174,7 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 | Shared models, math, provider contracts | done, tested |
 | Tandem sign-in (OIDC + PKCE on Tandem's page), token refresh, polling policy | done, tested |
 | Pump-logs extraction: boluses, basal, suspend, site, battery, Control-IQ, pump CGM, carbs, insulin remaining | done, tested |
-| Between-upload estimate: IOB (bolus part on the insulin curve, Control-IQ basal part held), insulin remaining, carbs today | done, tested |
-| Dexcom Share provider, one request per reading | done, tested |
+| Estimate once pump data is over 10 minutes old: IOB (bolus part on the insulin curve, Control-IQ basal part held), insulin remaining; the pump's own values before that | done, tested |
 | Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
 | Demo Mode: sample data, no network, DEMO on every screen | done, tested |
 | Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
@@ -194,9 +194,14 @@ No password, no web view (`tandem/TandemSession.kt`, `TandemAuth.silentRenew`). 
 Tandem sign-in page comes back only when Tandem itself ends the session; an outage
 during renewal keeps the user signed in and polling backs off.
 
-A rejected Dexcom password is tried again after 30 minutes, then after 2 hours, then
-not until the user signs in again; opening the app never resends it sooner. Dexcom locks
-the account after repeated failures, which also signs the user out of the Dexcom app.
+### First run
+
+Both apps open on three steps before the dashboard: Welcome, a not-for-medical-use
+notice the user must check and agree to (kept on the device with its version and date;
+raise `noticeVersion` / `NOTICE_VERSION` to ask again after a substantive wording change),
+and Tandem Source sign-in. Signing out later returns to the sign-in step; Delete all data
+returns to Welcome. Settings, reachable from the sign-in step, holds the Tandem region and
+Demo Mode.
 
 ## Safety & Disclaimer
 

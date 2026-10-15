@@ -8,7 +8,6 @@ import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.dashboard.Freshness
 import com.pumpdash.core.dashboard.InMemorySnapshotStore
 import com.pumpdash.core.dashboard.PumpDashStack
-import com.pumpdash.core.dexcom.DexcomAuthException
 import com.pumpdash.core.model.BolusEvent
 import com.pumpdash.core.model.BolusType
 import com.pumpdash.core.model.ConnectionStatus
@@ -32,7 +31,6 @@ import kotlinx.datetime.TimeZone
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -116,7 +114,7 @@ class DashboardTest {
         val feed = ramp(100, 5, count = 8)
         val now = feed.last().timestamp + 3.minutes
         val pump = PumpStatus(
-            batteryPercent = 15, insulinRemaining = 8.4, lastUploadTime = now - 26.minutes,
+            batteryPercent = 15, insulinRemaining = 8.4, lastUploadTime = now - 6.minutes,
             currentBasalRate = 0.85, controlIq = com.pumpdash.core.model.ControlIqState.On,
             userMode = com.pumpdash.core.model.UserMode.Sleep, lastSiteChange = now - 50.hours,
         )
@@ -141,10 +139,10 @@ class DashboardTest {
         assertEquals("0.85 u/h", d.basalText)
         assertEquals("On", d.controlIqText)
         assertEquals("Sleep", d.userModeText)
-        assertEquals("26m ago", d.lastUploadText)
+        assertEquals("6m ago", d.lastUploadText)
         assertEquals("Ok", d.lastUploadLevel)
         // No snapshot time from the pump: its data age falls back to the upload.
-        assertEquals("26m ago", d.pumpDataText)
+        assertEquals("6m ago", d.pumpDataText)
         assertFalse(d.pumpIsStale)
         assertEquals("", d.zoneLabel)
         assertEquals("+5 mg/dL", d.deltaText)
@@ -177,12 +175,12 @@ class DashboardTest {
         val feed = readings(100, 104, 108, 112, 116, base = T0 - 20.minutes)
         val now = feed.last().timestamp + 2.minutes
         val snap = engine.build(CgmState(feed.last(), feed, ConnectionStatus.Error), null, now, true, false)
-        val d = DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, false, alert = "Dexcom sign-in rejected")
+        val d = DisplayModelBuilder.build(snap, engine.lastTrend, now, zone, 3, false, alert = "Tandem sign-in needed")
         assertEquals("116", d.glucoseText)
         assertTrue(d.readingIsStale)
         assertEquals("2 minutes ago · not connected", d.readingAgeText)
         assertEquals("", d.summaryText)
-        assertEquals("Dexcom sign-in rejected", d.alertText)
+        assertEquals("Tandem sign-in needed", d.alertText)
     }
 
     @Test
@@ -374,14 +372,12 @@ class DashboardTest {
     private val idToken = "h." + Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
         .encode("""{"pumperId":"P1","accountId":"A1","email":"me@x.y"}""".encodeToByteArray()) + ".s"
 
-    private fun shareDate(t: Instant) = "Date(${t.toEpochMilliseconds()})"
-
     private class Fake {
-        var dexcomAuthFails = false
-        var dexcomReadings = "[]"
         var tandemProfile = """{"highGlucoseThreshold":180,"lowGlucoseThreshold":70,"pumps":[{"assignmentId":"dev-1","serialNumber":"123","modelNumber":"Mobi","lastUploadDate":"2026-08-17T11:30:00Z","maxDateOfEvents":"2026-08-17T07:25:00"}]}"""
         /** The bff profile answers 401 even after a token renewal (session really gone). */
         var tandemAuthFails = false
+        /** The bff profile answers 503: Tandem is down, the session is fine. */
+        var tandemDown = false
         val paths = mutableListOf<String>()
         var renewals = 0
         var sessionCookie: String? = null
@@ -393,11 +389,6 @@ class DashboardTest {
             val path = req.url.encodedPath
             fake.paths += path
             when {
-                path.endsWith("AuthenticatePublisherAccount") ->
-                    if (fake.dexcomAuthFails) respond("""{"Code":"AccountPasswordInvalid","Message":"bad"}""", HttpStatusCode.InternalServerError)
-                    else respond("\"acct\"", HttpStatusCode.OK)
-                path.endsWith("LoginPublisherAccountById") -> respond("\"sess\"", HttpStatusCode.OK)
-                path.contains("ReadPublisherLatestGlucoseValues") -> respond(fake.dexcomReadings, HttpStatusCode.OK)
                 path.endsWith("/connect/authorize") ->
                     if (req.headers[HttpHeaders.Cookie].orEmpty().contains("idsrv.session=live")) respond("", HttpStatusCode.Found,
                         headersOf(HttpHeaders.Location, "${TandemRegion.US.redirectUri}?code=C9&state=${req.url.parameters["state"]}"))
@@ -407,9 +398,11 @@ class DashboardTest {
                     respond("""{"access_token":"tok-renewed","expires_in":1800,"id_token":"$idToken"}""", HttpStatusCode.OK,
                         headersOf(HttpHeaders.ContentType, "application/json"))
                 }
-                path.contains("/bff/pumper/") ->
-                    if (fake.tandemAuthFails) respond("""{"detail":"blocked"}""", HttpStatusCode.Unauthorized)
-                    else respond(fake.tandemProfile, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                path.contains("/bff/pumper/") -> when {
+                    fake.tandemAuthFails -> respond("""{"detail":"blocked"}""", HttpStatusCode.Unauthorized)
+                    fake.tandemDown -> respond("down", HttpStatusCode.ServiceUnavailable)
+                    else -> respond(fake.tandemProfile, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
                 path.contains("/bff/pump-logs/") -> respond("""{"events":[],"clockChanges":[]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 else -> respond("nope", HttpStatusCode.NotFound)
             }
@@ -421,32 +414,29 @@ class DashboardTest {
         val tandem = TandemStack(TandemRegion.US, tokens, http, "PumpDash/test", zone, now, sessions)
         fake.sessions = sessions
         val snapshots = InMemorySnapshotStore()
-        val stack = PumpDashStack(tandem, snapshots, InMemorySecretStore(), http, "PumpDash/test", now)
+        val stack = PumpDashStack(tandem, snapshots, now)
         return stack to snapshots
     }
 
     @Test
-    fun facadeRefreshesBothSourcesAndPersistsSnapshot() = runTest {
+    fun facadeRefreshesTandemAndPersistsSnapshot() = runTest {
         var now = T0
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
         val (stack, snapshots) = stack(fake, { now })
-        assertFalse(stack.hasDexcom())
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
-        assertTrue(stack.hasDexcom())
-        assertEquals("me@x.y", stack.dexcomUsername())
 
         val d = stack.refresh(force = true)
-        assertEquals("142", d.glucoseText)
-        assertEquals("Cgm", d.glucoseSource)
         assertEquals("30m ago", d.lastUploadText)
         assertTrue(d.pumpConfigured)
+        // One upload seen, no gap yet: still learning, so nothing is late and nothing asks for Sugarmate.
+        assertEquals("Learning", d.pumpUploadMode)
+        assertFalse(d.pumpUploadsHourly)
+        assertFalse(d.tandemUpdatesMissed)
+        assertEquals("just now", d.checkedText)
         assertTrue(stack.problems.isEmpty(), stack.problems.toString())
         assertNotNull(snapshots.current)
-        assertEquals(142, snapshots.current!!.current!!.value)
         assertTrue(stack.nextPollEpochSeconds() > T0.epochSeconds)
 
-        // A second refresh right away is refused by both policies and hits no network.
+        // A second refresh right away is refused by the policy and hits no network.
         val before = fake.paths.size
         now += 1.minutes
         stack.refresh(force = false)
@@ -457,9 +447,7 @@ class DashboardTest {
     fun displayKeepsTheChosenWindowWithoutTouchingTheNetwork() = runTest {
         val now = T0
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
         val (stack, _) = stack(fake, { now })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
         stack.refresh(force = true)
         val before = fake.paths.size
 
@@ -476,17 +464,16 @@ class DashboardTest {
         assertEquals(three.pumpDataText, day.pumpDataText)
         assertEquals(three.pumpConfigured, day.pumpConfigured)
         assertEquals(three.chartPoints, stack.display(windowHours = 3).chartPoints)
+        assertEquals(24, stack.displayWindow(24).windowHours)
         // No request of any kind.
         assertEquals(before, fake.paths.size)
     }
 
     @Test
-    fun openingTheAppForcesBothSourcesUnlessJustPolled() = runTest {
+    fun openingTheAppForcesTandemUnlessJustPolled() = runTest {
         var now = T0
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 1.minutes)}","Value":120,"Trend":"Flat"}]"""
         val (stack, _) = stack(fake, { now })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
         stack.refresh(force = true)
         val after = fake.paths.size
 
@@ -495,13 +482,10 @@ class DashboardTest {
         stack.refreshOnOpen()
         assertEquals(after, fake.paths.size)
 
-        // 2 minutes later: the schedule says wait, but the user is looking, so both poll.
+        // 2 minutes later: the schedule says wait, but the user is looking, so Tandem is polled.
         now += 2.minutes
         stack.refreshOnOpen()
-        val dexReads = fake.paths.count { it.contains("ReadPublisherLatestGlucoseValues") }
-        val tandemMeta = fake.paths.count { it.contains("/bff/pumper/") }
-        assertEquals(2, dexReads)
-        assertEquals(2, tandemMeta)
+        assertEquals(2, fake.paths.count { it.contains("/bff/pumper/") })
     }
 
     @Test
@@ -521,47 +505,37 @@ class DashboardTest {
     }
 
     @Test
-    fun checkTimesMoveOnlyWhenASourceAnswers() = runTest {
+    fun checkTimeMovesOnlyWhenTandemAnswers() = runTest {
         var now = T0
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 1.minutes)}","Value":120,"Trend":"Flat"}]"""
         val (stack, _) = stack(fake, { now })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        // Sugarmate linked: 5-minute limits, so 20 minutes without an answer is late.
+        stack.fiveMinuteUploadsConfirmed = true
         val first = stack.refresh(force = true)
-        assertEquals("just now", first.cgmCheckedText)
+        assertEquals("FiveMinute", first.pumpUploadMode)
         assertEquals("just now", first.pumpCheckedText)
+        assertEquals("just now", first.checkedText)
         assertEquals(Freshness.FRESH, first.checkFreshness)
 
-        // Twenty minutes on, Dexcom answers with garbage: the refresh runs and the
-        // snapshot says "just now", but the Dexcom check time does not move, and
-        // Tandem answering does not make the line look current.
+        // Twenty minutes on, Tandem is down: the refresh runs and the snapshot
+        // says "just now", but the check time does not move.
         now += 20.minutes
-        fake.dexcomReadings = "not json"
+        fake.tandemDown = true
         val second = stack.refresh(force = true)
         assertEquals("Updated just now", second.updatedText)
-        assertEquals("20m ago", second.cgmCheckedText)
-        assertEquals("just now", second.pumpCheckedText)
+        assertEquals("20m ago", second.pumpCheckedText)
         assertEquals("20m ago", second.checkedText)
         assertEquals(Freshness.DELAYED, second.checkFreshness)
-        assertTrue(stack.problems.any { it.startsWith("Dexcom") }, stack.problems.toString())
+        assertTrue(stack.problems.any { it.startsWith("Tandem") }, stack.problems.toString())
 
-        // Without any refresh the ages keep counting.
+        // Without any refresh the age keeps counting.
         now += 16.minutes
         val idle = stack.display()
         assertEquals("36m ago", idle.checkedText)
-        assertEquals("16m ago", idle.pumpCheckedText)
     }
 
     @Test
-    fun facadeRejectsBadDexcomCredentialsAndStoresNothing() = runTest {
-        val fake = Fake().apply { dexcomAuthFails = true }
-        val (stack, _) = stack(fake, { T0 })
-        assertFailsWith<DexcomAuthException> { stack.setDexcomCredentials("me", "wrong", "US") }
-        assertFalse(stack.hasDexcom())
-    }
-
-    @Test
-    fun facadeWorksWithPumpOnlyAndSignedOutTandem() = runTest {
+    fun facadeWorksWithSignedOutTandem() = runTest {
         val (stack, _) = stack(Fake(), { T0 }, signedIn = false)
         val d = stack.refresh(force = true)
         assertEquals("---", d.glucoseText)
@@ -603,19 +577,17 @@ class DashboardTest {
     @Test
     fun clearAllDataWipesEveryTraceOfTheUser() = runTest {
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"}]"""
         val (stack, snapshots) = stack(fake, { T0 })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
         stack.refresh(force = true)
         assertNotNull(snapshots.current)
 
         stack.clearAllData()
         assertNull(snapshots.current)
-        assertFalse(stack.hasDexcom())
         assertFalse(stack.tandem.isSignedIn())
         val d = stack.display()
         assertEquals("---", d.glucoseText)
         assertFalse(d.pumpConfigured)
+        assertEquals("", d.checkedText)
         assertTrue(stack.problems.isEmpty())
     }
 
@@ -628,6 +600,7 @@ class DashboardTest {
         // gone: prompt for sign-in rather than polling on silently.
         assertTrue(stack.tandemNeedsSignIn)
         assertTrue(stack.problems.any { it.contains("sign in", ignoreCase = true) }, stack.problems.toString())
+        assertEquals("Tandem sign-in needed", stack.display().alertText)
         // The renewal was attempted (one /connect/token call), then it gave up.
         assertTrue(fake.renewals >= 1)
     }
@@ -638,9 +611,7 @@ class DashboardTest {
     fun demoModeNeverTouchesTheNetworkOrTheSnapshotFile() = runTest {
         var now = T0
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
         val (stack, snapshots) = stack(fake, { now })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
         stack.refresh(force = true)
         val saved = snapshots.current
         assertNotNull(saved)
@@ -669,17 +640,17 @@ class DashboardTest {
     fun demoModeHidesAccountProblemsAndTurningItOffRestoresTheRealDashboard() = runTest {
         val now = T0
         val fake = Fake().apply { tandemAuthFails = true }
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"},{"WT":"${shareDate(T0 - 7.minutes)}","Value":138,"Trend":"Flat"}]"""
-        val (stack, _) = stack(fake, { now })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
+        val (stack, snapshots) = stack(fake, { now })
+        val feed = readings(100, 105, 110)
+        snapshots.current = DashboardSnapshot(feed.last(), feed, status = ConnectionStatus.Connected, updatedAt = T0 - 2.minutes)
+        stack.loadCached()
         stack.refresh(force = true)
         assertTrue(stack.tandemNeedsSignIn)
         assertTrue(stack.problems.isNotEmpty())
-        assertEquals("142", stack.display().glucoseText)
+        val realBefore = stack.display()
 
         stack.demoMode = true
         assertFalse(stack.tandemNeedsSignIn)
-        assertFalse(stack.dexcomNeedsSignIn)
         assertTrue(stack.problems.isEmpty())
         val demo = stack.display()
         assertTrue(demo.isDemo)
@@ -692,7 +663,8 @@ class DashboardTest {
         assertTrue(stack.problems.isNotEmpty())
         val real = stack.display()
         assertFalse(real.isDemo)
-        assertEquals("142", real.glucoseText)
+        assertEquals(realBefore.glucoseText, real.glucoseText)
+        assertEquals("Tandem sign-in needed", real.alertText)
         assertEquals(DisplayModelBuilder.DISCLAIMER, real.disclaimer)
     }
 
@@ -712,15 +684,13 @@ class DashboardTest {
     @Test
     fun deletingAllDataInDemoModeKeepsDemoOnAndErasesTheRealData() = runTest {
         val fake = Fake()
-        fake.dexcomReadings = """[{"WT":"${shareDate(T0 - 2.minutes)}","Value":142,"Trend":"Flat"}]"""
         val (stack, snapshots) = stack(fake, { T0 })
-        stack.setDexcomCredentials("me@x.y", "pw", "US")
         stack.refresh(force = true)
         stack.demoMode = true
         stack.clearAllData()
         assertTrue(stack.display().isDemo)
         assertNull(snapshots.current)
-        assertFalse(stack.hasDexcom())
+        assertFalse(stack.tandem.isSignedIn())
         stack.demoMode = false
         assertEquals("---", stack.display().glucoseText)
     }

@@ -11,7 +11,7 @@ struct TrendGlyph: View {
     var body: some View {
         Group {
             if let symbol = GlucoseHeroContent.trendSymbol(level) {
-                // Double arrows overlap a little, as Dexcom draws them.
+                // Double arrows overlap a little, as CGM apps draw them.
                 HStack(spacing: -size * 0.32) {
                     Image(systemName: symbol.name)
                         .contentTransition(.symbolEffect(.replace))

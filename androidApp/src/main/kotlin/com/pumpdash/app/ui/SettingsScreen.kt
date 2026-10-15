@@ -31,8 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.pumpdash.app.AppViewModel
+import com.pumpdash.app.Links
 import com.pumpdash.app.Screen
 import com.pumpdash.app.UiState
 import java.text.DateFormat
@@ -44,12 +47,22 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var region by remember { mutableStateOf(vm.tandemRegion()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val uri = LocalUriHandler.current
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+    val uploadRhythm = when {
+        state.demoMode -> "Every 5 minutes (demo)"
+        // What the uploads show, not the switch, so the user can see whether linking worked.
+        else -> vm.stack.learnedUploadText().replaceFirstChar { it.uppercase() }
+    }
 
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete all data?") },
-            text = { Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.") },
+            text = { Text("Signs out of Tandem and erases all stored readings and pump data on this device. This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = { showDeleteConfirm = false; vm.deleteAllData() }) { Text("Delete everything") }
             },
@@ -87,18 +100,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text("Region changes apply after the app restarts.", style = MaterialTheme.typography.bodySmall, color = muted)
             HorizontalDivider()
 
-            Text("Dexcom", style = MaterialTheme.typography.titleMedium)
-            if (state.dexcomConfigured) {
-                Text("Account: ${if (state.demoMode) "(hidden in Demo Mode)" else state.dexcomUsername ?: "Dexcom Share"}")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.show(Screen.DexcomSignIn) }, enabled = !state.demoMode) { Text("Update password") }
-                    OutlinedButton(onClick = { vm.removeDexcom() }, enabled = !state.demoMode) { Text("Remove") }
-                }
-            } else {
-                Button(onClick = { vm.show(Screen.DexcomSignIn) }, enabled = !state.demoMode) { Text("Add Dexcom Share") }
-            }
-            HorizontalDivider()
-
             Text("Display", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Show mmol/L")
@@ -116,31 +117,51 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 )
             }
             Text(
-                "Shows sample data so PumpDash can be explored or shown without a pump or CGM. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem or Dexcom, and account changes are paused. Your sign-ins and real data are kept and come back when you turn it off.",
+                "Shows sample data so PumpDash can be explored or shown without a pump. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem, and account changes are paused. Your sign-in and real data are kept and come back when you turn it off.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
             HorizontalDivider()
 
-            Text("Polling", style = MaterialTheme.typography.titleMedium)
+            Text("Updates", style = MaterialTheme.typography.titleMedium)
+            Text("Pump uploads: $uploadRhythm")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Tandem Source is linked with Sugarmate", Modifier.weight(1f).padding(end = 12.dp))
+                Switch(
+                    checked = state.fiveMinuteUploadsConfirmed,
+                    onCheckedChange = { vm.setFiveMinuteUploadsConfirmed(it) },
+                    enabled = !state.demoMode,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { uri.openUri(Links.SUGARMATE_DOWNLOAD) }) { Text("Get Sugarmate") }
+                TextButton(onClick = { uri.openUri(Links.SUGARMATE_HELP) }) { Text("How to link it") }
+            }
             val next = vm.nextPollEpochSeconds()
             Text("Next check: " + if (state.demoMode) "paused in Demo Mode" else if (next == 0L) "when the app is opened" else DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(next * 1000)))
             Text(
-                "PumpDash refreshes every time you open it, and while it is open asks Tandem for the small status record every 15 minutes (downloading the event log only when a new upload appears) and reads Dexcom once per five-minute reading. Nothing runs while the app is closed. Failures slow it down, never speed it up.",
+                "On its own a Tandem pump uploads to Tandem Source about once an hour. With Sugarmate linked to your Tandem Source account it uploads about every 5 minutes. PumpDash learns which from the first few uploads; turn this on once Sugarmate is linked and PumpDash checks every 5 minutes straight away. PumpDash refreshes each time you open it and, while it is open, checks Tandem in time for each expected upload. Nothing runs while the app is closed.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
             HorizontalDivider()
 
             Text("Data & privacy", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Your sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both and erases everything stored here.",
+                "Your Tandem sign-in and all glucose, insulin and pump data stay on this device and are sent only to Tandem. Deleting signs you out, erases everything stored here and returns PumpDash to its first-run screens.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
+            TextButton(onClick = { uri.openUri(Links.PRIVACY) }) { Text("Privacy Policy") }
             OutlinedButton(onClick = { showDeleteConfirm = true }) { Text("Delete all data") }
             HorizontalDivider()
 
             Text("About", style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { vm.show(Screen.AboutNumbers) }) { Text("About the numbers") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { uri.openUri(Links.TERMS) }) { Text("Terms of Use") }
+                TextButton(onClick = { uri.openUri(Links.SUPPORT) }) { Text("Support") }
+            }
+            Text("Version $version", style = MaterialTheme.typography.bodySmall, color = muted)
             Text(
-                "PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.",
+                "PumpDash is an independent project, not affiliated with Tandem Diabetes Care. Not a medical device. Never use it to make treatment decisions.",
                 style = MaterialTheme.typography.bodySmall, color = muted,
             )
         }

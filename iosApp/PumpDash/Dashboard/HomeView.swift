@@ -81,6 +81,9 @@ struct HomeView: View {
             NavigationStack { CardEditorView(showsDone: true) }
                 .environmentObject(model)
         }
+        // The Sugarmate suggestion waits while one of these sheets is open.
+        .onChange(of: sheetCard) { _, card in model.dashboardSheetOpen = card != nil || showsEditor }
+        .onChange(of: showsEditor) { _, open in model.dashboardSheetOpen = open || sheetCard != nil }
         // "Home" is never drawn (the principal item takes the title's place);
         // it names the screen for VoiceOver.
         .navigationTitle("Home")
@@ -104,17 +107,17 @@ struct HomeView: View {
         .modifier(CompactBarEdge())
     }
 
-    private var sourceName: String { model.dexcomConfigured ? "Dexcom" : "Tandem" }
+    /// The check line follows Tandem, the app's one data source.
+    private var sourceName: String { "Tandem" }
 
     private var pumpConnected: Bool {
         guard let d = model.display else { return model.tandemSignedIn }
         return d.pumpConfigured || model.tandemSignedIn
     }
 
-    /// With nothing connected yet, setup leads; once anything is live, the data
-    /// leads and setup for the other source waits at the end.
+    /// With nothing connected yet, setup leads; once Tandem is live, the data leads.
     private var nothingConnected: Bool {
-        !model.demoMode && !pumpConnected && !model.dexcomConfigured
+        !model.demoMode && !pumpConnected
     }
 
     // MARK: the dashboard
@@ -342,7 +345,8 @@ struct HomeView: View {
     private func input(_ d: DisplayModel) -> DashboardContent.Input {
         let check = CheckStatusContent(.init(
             checkedText: d.checkedText, checkedClockText: d.checkedClockText,
-            checkFreshness: d.checkFreshness, refreshing: model.refreshing, sourceName: sourceName
+            checkFreshness: d.checkFreshness, refreshing: model.refreshing, sourceName: sourceName,
+            tandemUpdatesMissed: d.tandemUpdatesMissed
         ))
         return DashboardContent.Input(
             hero: GlucoseHeroContent(GlucoseHeroContent.Input(d, showMmol: showMmol)),
@@ -363,7 +367,7 @@ struct HomeView: View {
             carbsCoverToday: d.carbsCoverToday,
             readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
             pumpDataAgeMinutes: Int(d.pumpDataAgeMinutes), lastBolusAgeText: d.lastBolusAgeText,
-            glucoseSource: d.glucoseSource, cgmCheckedText: d.cgmCheckedText,
+            glucoseSource: d.glucoseSource,
             checkLine: model.demoMode ? "Demo Mode · not checked" : check.text,
             problems: model.problems, showsPump: pumpConnected,
             showMmol: showMmol, rangeMmolText: d.rangeMmolText
@@ -381,13 +385,6 @@ struct HomeView: View {
                 actionTitle: "Sign in"
             ) { model.showTandemSignIn = true }
         }
-        if model.dexcomNeedsSignIn {
-            StatusBanner(
-                systemImage: "person.crop.circle.badge.exclamationmark",
-                text: "Dexcom rejected the saved password.",
-                actionTitle: "Update"
-            ) { model.showDexcomSignIn = true }
-        }
         ForEach(model.problems, id: \.self) { p in
             StatusBanner(systemImage: "exclamationmark.triangle", text: p, kind: .critical)
         }
@@ -396,17 +393,8 @@ struct HomeView: View {
     /// Never in Demo Mode: there is nothing to connect while showing sample data.
     @ViewBuilder
     private var setupCards: some View {
-        if !model.demoMode {
-            if !pumpConnected {
-                TandemSetupCard()
-            }
-            if !model.dexcomConfigured {
-                SetupCard(
-                    title: "Connect Dexcom Share",
-                    detail: "Real-time readings use Dexcom Share, the same feed the Follow app reads.",
-                    buttonTitle: "Add Dexcom"
-                ) { model.showDexcomSignIn = true }
-            }
+        if !model.demoMode && !pumpConnected {
+            TandemSetupCard()
         }
     }
 }

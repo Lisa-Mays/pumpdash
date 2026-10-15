@@ -31,8 +31,8 @@ struct GlucoseHeroContent: Equatable {
         var showMmol: Bool
         /// The shared module's CGM freshness: "Fresh", "Delayed" or "Unavailable".
         var cgmFreshness: String
-        /// "2m ago" since Dexcom last answered, or "".
-        var cgmCheckedText: String
+        /// "2m ago" since Tandem last answered, or "".
+        var pumpCheckedText: String
     }
 
     /// The status chip beside the trend. Never colour alone: each case has its
@@ -73,7 +73,7 @@ struct GlucoseHeroContent: Equatable {
     let ageIsWarning: Bool
     /// "Reading taken at 11:42 PM", shown on request, or "".
     let clockLine: String
-    /// "Dexcom checked 1m ago", shown on request, or "". The app's check, not the reading's age.
+    /// "Tandem checked 1m ago", shown on request, or "". The app's check, not the reading's age.
     let checkLine: String
     /// The shared module's longer sentence, shown on request, or "".
     let summary: String
@@ -135,7 +135,7 @@ struct GlucoseHeroContent: Equatable {
         }
         ageIsWarning = delayed
         clockLine = i.readingClockText.isEmpty ? "" : "Reading taken at \(i.readingClockText)"
-        checkLine = i.cgmCheckedText.isEmpty ? "" : "Dexcom checked \(i.cgmCheckedText)"
+        checkLine = i.pumpCheckedText.isEmpty ? "" : "Tandem checked \(i.pumpCheckedText)"
         let summaryShown = i.showMmol ? i.summaryMmolText : i.summaryText
         summary = hasReading ? summaryShown : ""
         spokenSummary = Self.speakable(summary
@@ -177,7 +177,7 @@ struct GlucoseHeroContent: Equatable {
     }
 
     /// SF Symbol for the shared module's trend level name, and whether it is
-    /// drawn twice (Dexcom's double arrow). nil for "Unknown" and for any
+    /// drawn twice (the CGM double arrow). nil for "Unknown" and for any
     /// level this build does not know; the view then shows the shared arrow
     /// character as it is, so a direction is never guessed.
     static func trendSymbol(_ level: String) -> (name: String, double: Bool)? {

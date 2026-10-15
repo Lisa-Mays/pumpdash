@@ -7,7 +7,7 @@ struct PumpDashApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .environmentObject(model)
                 // Clinical dark look on every screen: OLED black, near-black surfaces, light text.
                 // Delete this line to follow the phone's Light/Dark setting instead.

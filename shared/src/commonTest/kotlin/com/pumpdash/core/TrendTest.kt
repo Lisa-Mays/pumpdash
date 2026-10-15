@@ -26,7 +26,7 @@ class TrendTest {
     }
 
     @Test
-    fun readsDexcomStyleRates() {
+    fun readsStandardCgmRates() {
         assertEquals("Rising", trendOf(100, 112, 125, 137, 150)?.description)
         assertEquals("Falling slightly", trendOf(150, 142, 134, 126)?.description)
         assertEquals("Falling quickly", trendOf(200, 180, 160, 140)?.description)
@@ -71,7 +71,7 @@ class TrendTest {
     }
 
     @Test
-    fun levelBoundariesAreDexcoms() {
+    fun levelBoundariesAreTheStandardCgmOnes() {
         assertEquals(TrendLevel.Steady, TrendLevel.forVelocity(1.0))
         assertEquals(TrendLevel.RisingSlightly, TrendLevel.forVelocity(1.01))
         assertEquals(TrendLevel.Rising, TrendLevel.forVelocity(2.5))

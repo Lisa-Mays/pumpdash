@@ -22,7 +22,7 @@ fun readings(
  *
  * For a 5-reading window the smoothed velocity works out to delta/5 mg/dL/min:
  * the head centroid sits two steps after the tail centroid, so the rise is
- * 2*delta over 10 minutes. That makes the Dexcom level boundaries easy to
+ * 2*delta over 10 minutes. That makes the CGM level boundaries easy to
  * target exactly -- delta 5 is 1.0 (Steady), 11 is 2.2 (Rising), 16 is 3.2
  * (RisingFast).
  */

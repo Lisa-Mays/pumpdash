@@ -38,21 +38,32 @@ object GlucoseMath {
     val HISTORY_KEEP: Duration = 25.hours
 
     /**
-     * The pump's upload interval until its cadence is learned: hourly. With
-     * Sugarmate connected and Tandem as its data source it uploads about every
-     * 5 minutes, and the polling policy learns that within a few uploads.
+     * The pump's upload interval when none is given: about every 5 minutes,
+     * give or take, with Sugarmate linked to Tandem Source. Without Sugarmate
+     * the pump uploads about once an hour; the app tells the two apart
+     * ([com.pumpdash.core.dashboard.UploadMode]) and passes the interval in.
      */
-    val DEFAULT_UPLOAD_CADENCE: Duration = 60.minutes
+    val DEFAULT_UPLOAD_CADENCE: Duration = 5.minutes
 
-    /** Pump values older than this are dimmed while the cadence is unknown (hourly). */
+    /** An interval at or under this is the 5-minute rhythm; longer is the hourly one. */
+    val FAST_UPLOAD_MAX: Duration = 15.minutes
+
+    /**
+     * The upload interval the pump limits are judged by: [cadence] (kept
+     * between 1 minute and 2 hours), else [DEFAULT_UPLOAD_CADENCE].
+     */
+    fun expectedUploadInterval(cadence: Duration?): Duration =
+        cadence?.coerceIn(1.minutes, 2.hours) ?: DEFAULT_UPLOAD_CADENCE
+
+    /** Pump values older than this are dimmed while the cadence is unknown. */
     val PUMP_DATA_STALE: Duration = pumpDataStaleAfter(null)
 
     /**
      * Pump values older than this are dimmed: one upload interval plus half of
-     * one, at least 15 minutes of slack. 90 minutes hourly, 20 at 5-minute uploads.
+     * one, at least 15 minutes of slack. 20 minutes at 5-minute uploads, 90 hourly.
      */
     fun pumpDataStaleAfter(cadence: Duration?): Duration {
-        val c = cadence ?: DEFAULT_UPLOAD_CADENCE
+        val c = expectedUploadInterval(cadence)
         return c + maxOf(c / 2, 15.minutes)
     }
 
@@ -63,7 +74,7 @@ object GlucoseMath {
      * low <= value <= high is in range, the same rule [timeInRange] counts by,
      * so a reading can never be drawn in an out-of-range colour while still
      * counting toward the in-range percentage. Urgent low includes 55 (where
-     * Dexcom's urgent-low alarm sounds); urgent high starts above 250, the
+     * the CGM's urgent-low alarm sounds); urgent high starts above 250, the
      * consensus "very high" band.
      */
     fun zoneFor(value: Int, ranges: GlucoseRange = GlucoseRange.Default): GlucoseZone = when {
@@ -96,16 +107,17 @@ object GlucoseMath {
     }
 
     /**
-     * Flag when the pump's data shows uploads have clearly stopped, judged
-     * against its [cadence] (hourly when unknown): warn past three intervals,
-     * danger past six, so 3 h / 6 h hourly and 30 min / 1 h at 5-minute uploads.
+     * Flag when the pump's data shows uploads have stopped, judged against
+     * [expectedUploadInterval]: warn past two intervals, danger past four.
+     * 10 / 20 minutes at 5-minute uploads (when IOB and the reservoir turn
+     * into estimates, and when pump values dim); 2 / 4 hours hourly.
      */
     fun uploadLevel(dataTime: Instant, now: Instant, cadence: Duration? = null): StatusLevel {
-        val c = cadence ?: DEFAULT_UPLOAD_CADENCE
+        val c = expectedUploadInterval(cadence)
         val age = now - dataTime
         return when {
-            age > maxOf(c * 6, 60.minutes) -> StatusLevel.Danger
-            age > maxOf(c * 3, 30.minutes) -> StatusLevel.Warn
+            age > c * 4 -> StatusLevel.Danger
+            age > c * 2 -> StatusLevel.Warn
             else -> StatusLevel.Ok
         }
     }
@@ -119,10 +131,11 @@ object GlucoseMath {
         return !connected || (t != null && now - t > pumpDataStaleAfter(cadence))
     }
 
-    /** "about every 5 minutes", or "about once an hour" while the cadence is unknown or slow. */
+    /** "about every 5 minutes" or "about once an hour": the interval [expectedUploadInterval] judges the pump by. */
     fun uploadCadenceText(cadence: Duration?): String {
-        if (cadence == null || cadence > 45.minutes) return "about once an hour"
-        val m = cadence.inWholeSeconds.toDouble().div(60).roundToInt().coerceAtLeast(1)
+        val interval = expectedUploadInterval(cadence)
+        if (interval >= 45.minutes) return "about once an hour"
+        val m = interval.inWholeSeconds.toDouble().div(60).roundToInt().coerceAtLeast(1)
         return if (m == 1) "about every minute" else "about every $m minutes"
     }
 

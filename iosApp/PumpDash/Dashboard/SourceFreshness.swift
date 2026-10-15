@@ -12,29 +12,49 @@ enum SourceFreshness: String, Equatable {
     init(shared name: String) { self = SourceFreshness(rawValue: name) ?? .delayed }
 }
 
-/// The navigation bar's line: when the app last heard back from Dexcom or
-/// Tandem. This is the app's check, not the age of any reading; the hero
-/// and the pump card carry those.
+/// The navigation bar's line: when the app last heard back from Tandem.
+/// This is the app's check, not the age of any
+/// reading; the hero and the pump card carry those. Once Tandem has missed
+/// more than two uploads in a row it reads "Disconnected - Stale Data" in red instead.
 struct CheckStatusContent: Equatable {
 
     struct Input: Equatable {
-        /// "just now" / "2m ago" since the primary source (Dexcom when set up, else Tandem) last answered, or "".
+        /// "just now" / "2m ago" since Tandem last answered, or "".
         var checkedText: String
         /// "9:41 PM", or "".
         var checkedClockText: String
         var checkFreshness: String
         var refreshing: Bool
-        /// "Dexcom" or "Tandem": the source the line follows, for VoiceOver.
+        /// "Tandem": the source the line follows, for VoiceOver.
         var sourceName: String
+        /// The shared module's flag: Tandem has missed more than two uploads in a row.
+        var tandemUpdatesMissed: Bool = false
     }
 
-    /// "Checked 2m ago", "Last check 20m ago", "Not checked yet", or "Refreshing".
+    /// "Checked 2m ago", "Last check 20m ago", "Disconnected - Stale Data", "Not checked yet", or "Refreshing".
     let text: String
     let freshness: SourceFreshness
     let spoken: String
+    /// Drawn in the critical red: Tandem updates have stopped.
+    let critical: Bool
 
     init(_ i: Input) {
         let state = SourceFreshness(shared: i.checkFreshness)
+        // While a refresh is running Tandem may be about to answer (the app was
+        // in the background), so the line waits for it before turning red.
+        if i.tandemUpdatesMissed && !i.refreshing {
+            freshness = .delayed
+            critical = true
+            text = "Disconnected - Stale Data"
+            var spoken = "Disconnected, stale data. Tandem has missed more than two updates in a row"
+            if !i.checkedText.isEmpty {
+                spoken += ", last successful Tandem check \(DayStatsContent.speakable(i.checkedText))"
+                if !i.checkedClockText.isEmpty { spoken += ", at \(i.checkedClockText)" }
+            }
+            self.spoken = spoken
+            return
+        }
+        critical = false
         if i.checkedText.isEmpty {
             freshness = .unavailable
             text = i.refreshing ? "Refreshing" : "Not checked yet"
