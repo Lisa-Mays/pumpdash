@@ -8,7 +8,9 @@ import com.pumpdash.core.model.PumpStatus
 import com.pumpdash.core.model.StatusLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -16,6 +18,38 @@ import kotlin.time.Duration.Companion.seconds
 class GlucoseMathTest {
 
     // --- zones ---------------------------------------------------------------
+
+    @Test
+    fun pumpLimitsFollowTheUploadCadence() {
+        fun pump(age: kotlin.time.Duration) = PumpStatus(dataTime = T0 - age)
+        // cadence unknown: the hourly limits
+        assertEquals(90.minutes, GlucoseMath.pumpDataStaleAfter(null))
+        assertEquals(GlucoseMath.PUMP_DATA_STALE, GlucoseMath.pumpDataStaleAfter(null))
+        assertFalse(GlucoseMath.isPumpDataStale(pump(89.minutes), true, T0))
+        assertTrue(GlucoseMath.isPumpDataStale(pump(91.minutes), true, T0))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 179.minutes, T0))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 181.minutes, T0))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 361.minutes, T0))
+        // learned hourly: the same
+        assertEquals(90.minutes, GlucoseMath.pumpDataStaleAfter(60.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 181.minutes, T0, 60.minutes))
+        // 5-minute uploads (Sugarmate)
+        assertEquals(20.minutes, GlucoseMath.pumpDataStaleAfter(5.minutes))
+        assertFalse(GlucoseMath.isPumpDataStale(pump(19.minutes), true, T0, 5.minutes))
+        assertTrue(GlucoseMath.isPumpDataStale(pump(21.minutes), true, T0, 5.minutes))
+        assertTrue(GlucoseMath.isPumpDataStale(pump(1.minutes), false, T0, 5.minutes))
+        assertEquals(StatusLevel.Ok, GlucoseMath.uploadLevel(T0 - 29.minutes, T0, 5.minutes))
+        assertEquals(StatusLevel.Warn, GlucoseMath.uploadLevel(T0 - 31.minutes, T0, 5.minutes))
+        assertEquals(StatusLevel.Danger, GlucoseMath.uploadLevel(T0 - 61.minutes, T0, 5.minutes))
+    }
+
+    @Test
+    fun uploadCadenceInWords() {
+        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(5.minutes))
+        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(4.minutes + 50.seconds))
+        assertEquals("about once an hour", GlucoseMath.uploadCadenceText(null))
+        assertEquals("about once an hour", GlucoseMath.uploadCadenceText(61.minutes))
+    }
 
     @Test
     fun zoneBoundaries() {

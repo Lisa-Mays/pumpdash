@@ -3,24 +3,29 @@ import Charts
 import UIKit
 import PumpDashCore
 
-/// Glucose line over the window with the range band, an event lane and the
-/// basal trace beneath, in one chart container. All points arrive pre-zoned
-/// from the shared module; every lane shares one time axis.
+/// The glucose graph, laid out like the desktop board: the glucose lane with
+/// its range band, then a thin row of event symbols and the basal band under
+/// it, split by hairlines, and a time axis across the bottom of the whole
+/// graph (tick marks with times under them, as in the Dexcom app and Tandem
+/// Source). Every lane shares one time scale. Tiny EVENTS and BASAL captions
+/// sit in the axis gutter, as on the desktop. Event symbols carry no text;
+/// tapping one shows what it was. All points arrive pre-zoned from the shared
+/// module.
 ///
 /// The chart is built from small plain-Swift values (`Plotted`, `Marker`,
-/// `Step`) prepared up front, and each layer is its own builder. One large
-/// Chart expression over Kotlin types is more than the Swift type checker
-/// will solve in reasonable time.
+/// `Step`, `TimeTick`) prepared up front, and each layer is its own builder.
+/// One large Chart expression over Kotlin types is more than the Swift type
+/// checker will solve in reasonable time.
 ///
 /// Rendering cost is kept off the hot paths:
 ///  - everything derived from the DisplayModel is worked out once per display,
 ///    window, unit and layout width (`ChartMemo`), so a re-render for any other
 ///    reason (a card opening above it on Home, a sheet closing) re-maps nothing;
-///  - the glucose and basal lanes are Equatable views, which SwiftUI skips when
-///    their data has not changed;
-///  - press-and-hold inspection lives in its own layer that owns the selection,
-///    so a finger moving along the plot redraws only the rule, the dot and the
-///    readout, never the series under them.
+///  - the glucose, basal and time lanes are Equatable views, which SwiftUI
+///    skips when their data has not changed;
+///  - press-and-hold inspection and the event bubble live in their own layers
+///    that own their selection, so a selection redraws only that layer, never
+///    the series under it.
 struct GlucoseChartView: View {
     let display: DisplayModel
     let hours: Int
@@ -28,11 +33,14 @@ struct GlucoseChartView: View {
     var chartHeight: CGFloat = 220
     /// "Glucose" over the panel. Off on Home, where the reading sits right above it.
     var showsTitle = true
+    /// The colour key and the axis note under the graph. Off on Home, where the
+    /// bottom bar follows the graph directly.
+    var showsKey = true
     /// Draw and label the whole chart in mmol/L instead of mg/dL. The reading
     /// above the chart and this must agree, or a number reads as the wrong unit.
     var showMmol = false
     let onWindowChange: (Int) -> Void
-    /// Opens the Events card from the event lane (Home only).
+    /// Opens the Events card from an event's bubble (Home only).
     var onOpenEvents: (() -> Void)? = nil
 
     // MARK: prepared values
@@ -49,20 +57,35 @@ struct GlucoseChartView: View {
         let zoneName: String
     }
 
+    /// One pump event, from the shared event log at its own time, with what its
+    /// bubble says. Every word and number is the shared module's.
     fileprivate struct Marker: Identifiable, Equatable {
-        let id: Int
+        /// Its time and type, so a bubble stays on the same event across a refresh.
+        let id: String
+        /// Where the symbol is drawn: its own time, or beside its neighbours
+        /// where symbols would touch (EventLaneLayout).
         let date: Date
         let type: String
-        let label: String
-        /// Event-lane row from EventLaneLayout; 0 is the top row.
-        let row: Int
-        let showsLabel: Bool
+        /// "Meal bolus".
+        let title: String
+        /// "30 g · 3 u", "1.25 u", or "".
+        let detail: String
+        /// "8:00 AM", or "Yesterday 11:40 PM".
+        let when: String
     }
 
     fileprivate struct Step: Identifiable, Equatable {
         let id: Int
         let date: Date
         let rate: Double
+    }
+
+    /// A mark on the bottom time axis: every hour (every half hour at 3 h),
+    /// longer and labelled at the label interval.
+    fileprivate struct TimeTick: Identifiable, Equatable {
+        let id: Int
+        let date: Date
+        let labelled: Bool
     }
 
     /// Everything the glucose lane draws. Equatable, so an unchanged lane is skipped.
@@ -80,8 +103,11 @@ struct GlucoseChartView: View {
         /// The labelled lines: all of them, less the urgent-low label when the
         /// lane is too short to keep it clear of the low label (its line stays).
         let yLabelValues: Set<Double>
-        /// Hours between time labels.
-        let labelStrideHours: Int
+        /// The labelled times: every lane draws its vertical grid line here, so
+        /// each line runs down to its label on the time axis.
+        let gridTimes: [Date]
+        /// The basal steps, so the inspection readout can show the rate at a reading.
+        let basal: [Step]
         let unitLabel: String
         let showMmol: Bool
     }
@@ -90,10 +116,15 @@ struct GlucoseChartView: View {
     fileprivate struct Derived {
         let series: SeriesData
         let markers: [Marker]
-        let markerRows: Int
         let steps: [Step]
+        let ticks: [TimeTick]
         /// "Glucose chart, last 3 hours: 36 readings, … Newest 131 at 9:40 PM, in range."
         let spokenOverview: String
+
+        var hasEvents: Bool { !markers.isEmpty }
+        /// Basal arrives bounded: from the window start to the pump's last
+        /// report. Past that the delivered rate is unknown, so nothing is drawn.
+        var hasBasal: Bool { steps.count >= 2 }
     }
 
     /// The last Derived and what it was made from. A reference type held in
@@ -106,7 +137,6 @@ struct GlucoseChartView: View {
             let hours: Int
             let plotWidth: CGFloat
             let chartHeight: CGFloat
-            let labelCharWidth: CGFloat
             let markerGlyphWidth: CGFloat
         }
 
@@ -133,7 +163,7 @@ struct GlucoseChartView: View {
         mmol ? String(format: "%.1f", v) : "\(Int(v))"
     }
 
-    /// Hours between time labels: at most four labels in any window, short
+    /// Hours between time labels: four or five labels in any window, short
     /// enough ("10 AM") that they never run into each other.
     private static func strideHours(for hours: Int) -> Int {
         switch hours {
@@ -144,18 +174,45 @@ struct GlucoseChartView: View {
         }
     }
 
-    /// The event lane grows to at most this many rows of markers.
-    private static let maxMarkerRows = 4
+    /// The time axis's marks across the domain, on the clock: every half hour
+    /// at 3 h and every hour above that, labelled on whole multiples of the
+    /// label interval (12, 3, 6, 9 for a 3-hour interval).
+    fileprivate static func timeTicks(in domain: ClosedRange<Date>, hours: Int) -> [TimeTick] {
+        let calendar = Calendar.current
+        let step: TimeInterval = hours <= 3 ? 30 * 60 : 60 * 60
+        let labelEvery = strideHours(for: hours)
+        guard let hourStart = calendar.dateInterval(of: .hour, for: domain.lowerBound)?.start else { return [] }
+        var t = hourStart
+        while t < domain.lowerBound { t = t.addingTimeInterval(step) }
+        var ticks: [TimeTick] = []
+        while t <= domain.upperBound, ticks.count < 200 {
+            let parts = calendar.dateComponents([.hour, .minute], from: t)
+            let labelled = (parts.minute ?? 0) == 0 && (parts.hour ?? 0) % labelEvery == 0
+            ticks.append(TimeTick(id: ticks.count, date: t, labelled: labelled))
+            t = t.addingTimeInterval(step)
+        }
+        return ticks
+    }
 
     /// Every lane reserves the same width for its y-axis labels, so a time on
     /// one lane sits exactly above the same time on the others.
     @ScaledMetric(relativeTo: .caption2) private var axisLabelWidth: CGFloat = 30
 
-    /// Event-lane geometry, scaled with Dynamic Type: a symbol's width, a row's
-    /// height, and an estimate of one label character's width.
-    @ScaledMetric(relativeTo: .caption) private var markerGlyphWidth: CGFloat = 16
-    @ScaledMetric(relativeTo: .caption) private var markerRowHeight: CGFloat = 20
-    @ScaledMetric(relativeTo: .caption2) private var labelCharWidth: CGFloat = 6.4
+    /// The bottom time axis: its tick marks and the times under them.
+    @ScaledMetric(relativeTo: .caption2) private var timeAxisHeight: CGFloat = 26
+
+    /// Event symbols scale with Dynamic Type up to a cap, so the row stays one
+    /// thin lane like the desktop's at any text size.
+    @ScaledMetric(relativeTo: .caption) private var markerScaledSize: CGFloat = 12
+    private var markerSize: CGFloat { min(markerScaledSize, 16) }
+    /// The room one symbol takes in the row: its point size, the same spacing
+    /// as the desktop's fanned 12-px drops, so a crowded stretch keeps its
+    /// symbols as close to their own times as they can be without covering one another.
+    private var markerGlyphWidth: CGFloat { markerSize.rounded(.up) }
+    private var eventLaneHeight: CGFloat { markerSize + 12 }
+
+    /// The basal band's height, as on the desktop board.
+    private static let basalLaneHeight: CGFloat = 40
 
     /// The plot's width, measured from the glucose lane (the card width less the y-axis labels).
     @State private var plotWidth: CGFloat = 300
@@ -173,7 +230,7 @@ struct GlucoseChartView: View {
             for: display,
             key: ChartMemo.Key(
                 showMmol: showMmol, hours: hours, plotWidth: plotWidth, chartHeight: chartHeight,
-                labelCharWidth: labelCharWidth, markerGlyphWidth: markerGlyphWidth
+                markerGlyphWidth: markerGlyphWidth
             ),
             make: { makeDerived() }
         )
@@ -224,34 +281,47 @@ struct GlucoseChartView: View {
             if (topTick - usualTop) * pointsPerUnit >= 16 { yLabelValues.insert(topTick) }
         }
 
-        // Markers at their own times, placed in rows so none covers another
-        // (the shared module's fan offsets only separate markers within one slot).
-        // Marker labels are readable at 3 and 6 hours; wider windows show symbols only.
+        // Events from the shared log at their own times (the chart's slot
+        // markers can be minutes off), inside the window. Symbols only, in one
+        // row: each at its own time where it has room, fanned out side by side
+        // where symbols would touch.
         var markers: [Marker] = []
-        let source = display.chartMarkers
-        if !source.isEmpty {
-            let startSeconds = Double(display.chartStartEpochSeconds)
-            let span = max(60, Double(display.chartEndEpochSeconds) - startSeconds)
+        let startSeconds = Double(display.chartStartEpochSeconds)
+        let endSeconds = Double(display.chartEndEpochSeconds)
+        let events = display.eventLog
+            .filter { Double($0.epochSeconds) >= startSeconds && Double($0.epochSeconds) <= endSeconds }
+            .sorted { $0.epochSeconds < $1.epochSeconds }
+        if !events.isEmpty {
+            let span = max(60, endSeconds - startSeconds)
             let width = Double(plotWidth)
-            let showLabels = hours <= 6
-            let xs = source.map { (Double($0.epochSeconds) - startSeconds) / span * width }
-            let labelWidths = source.map { showLabels ? Double($0.label.count) * Double(labelCharWidth) : 0 }
-            let placed = EventLaneLayout.place(
-                x: xs, labelWidths: labelWidths, plotWidth: width,
-                glyphWidth: Double(markerGlyphWidth), gap: 2, maxRows: Self.maxMarkerRows
+            let xs = events.map { (Double($0.epochSeconds) - startSeconds) / span * width }
+            let drawn = EventLaneLayout.spread(
+                x: xs, plotWidth: width, glyphWidth: Double(markerGlyphWidth), gap: 0
             )
-            markers = source.enumerated().map { i, m in
-                Marker(id: i, date: Self.date(m.epochSeconds), type: m.type, label: m.label,
-                       row: placed[i].row, showsLabel: placed[i].showsLabel)
+            var seen: [String: Int] = [:]
+            markers = events.enumerated().map { i, e in
+                let key = "\(e.epochSeconds)-\(e.type)"
+                let repeatIndex = seen[key, default: 0]
+                seen[key] = repeatIndex + 1
+                let detail = [e.carbsText, e.unitsText].filter { !$0.isEmpty }.joined(separator: " · ")
+                return Marker(
+                    id: "\(key)-\(repeatIndex)",
+                    date: Date(timeIntervalSince1970: startSeconds + drawn[i] / width * span),
+                    type: e.type,
+                    title: HistoryContent.title(for: e.type),
+                    detail: detail,
+                    when: e.dayText == "Today" || e.dayText.isEmpty ? e.timeText : "\(e.dayText) \(e.timeText)"
+                )
             }
         }
-        let markerRows = max(1, (markers.map(\.row).max() ?? 0) + 1)
 
         var steps: [Step] = []
         steps.reserveCapacity(display.basalPoints.count)
         for (i, b) in display.basalPoints.enumerated() {
             steps.append(Step(id: i, date: Self.date(b.epochSeconds), rate: b.value))
         }
+
+        let ticks = Self.timeTicks(in: domain, hours: hours)
 
         let newest = plotted.last.map { $0.date.formatted(date: .omitted, time: .shortened) } ?? ""
         let summary = ChartAccessibility.summary(
@@ -271,13 +341,14 @@ struct GlucoseChartView: View {
                 highLine: highLine,
                 yAxisValues: yAxisValues,
                 yLabelValues: yLabelValues,
-                labelStrideHours: Self.strideHours(for: hours),
+                gridTimes: ticks.filter(\.labelled).map(\.date),
+                basal: steps.count >= 2 ? steps : [],
                 unitLabel: mmol ? "mmol/L" : "mg/dL",
                 showMmol: mmol
             ),
             markers: markers,
-            markerRows: markerRows,
             steps: steps,
+            ticks: ticks,
             spokenOverview: "\(ChartAccessibility.label(hours: hours)): \(summary)"
         )
     }
@@ -285,15 +356,39 @@ struct GlucoseChartView: View {
     // MARK: layout
 
     /// One bordered panel, as on the desktop board: the window pills (and the
-    /// title, off Home) on top, the glucose lane, the event and basal lanes,
-    /// then the colour key and what the axes measure.
+    /// title, off Home) on top, then the graph. Off Home, the colour key and
+    /// what the axes measure follow it.
     var body: some View {
         let d = derived
         VStack(alignment: .leading, spacing: Spacing.xs) {
             header(d)
+            graph(d)
+            if showsKey {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    legend
+                    // The axis follows the unit the reading shows; the footer names it.
+                    Text(footerText(d))
+                        .textRole(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, Spacing.xxs)
+            }
+        }
+        // On Home, a board panel (tighter, so the plot is wider); on Trends, a card like its neighbours.
+        .padding(.horizontal, showsTitle ? Metrics.cardPadding : Spacing.s)
+        .padding(.bottom, showsTitle ? Metrics.cardPadding : Spacing.xs)
+        .padding(.top, showsTitle ? Spacing.xs : Spacing.tight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(.card, radius: showsTitle ? Metrics.cardRadius : Metrics.tileRadius)
+    }
+
+    /// The lanes stacked into one graph: glucose, then events and basal under
+    /// it, then the time axis, with a hairline between each.
+    private func graph(_ d: Derived) -> some View {
+        VStack(spacing: 0) {
             SeriesChart(data: d.series, chartHeight: chartHeight, axisLabelWidth: axisLabelWidth)
                 .equatable()
-                // The plot width the event lane lays its markers out against.
+                // The plot width the event row lays its symbols out against.
                 .background {
                     GeometryReader { g in
                         Color.clear
@@ -301,34 +396,33 @@ struct GlucoseChartView: View {
                             .onChange(of: g.size.width) { _, w in plotWidth = max(1, w - axisLabelWidth - 6) }
                     }
                 }
-            // Events have their own lane, so a marker never covers a reading near the floor.
-            if !d.markers.isEmpty {
+            // Events have their own row, so a symbol never covers a reading near the floor.
+            if d.hasEvents {
+                LaneDivider()
+                // A later sibling, so its bubble draws and takes taps above the glucose lane.
                 eventSection(d)
             }
-            // Basal arrives bounded: from the window start to the pump's last
-            // report. Past that the delivered rate is unknown, so nothing is drawn.
-            if d.steps.count >= 2 {
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    laneTitle("Basal")
-                    BasalLane(steps: d.steps, domain: d.series.domain, axisLabelWidth: axisLabelWidth)
-                        .equatable()
-                }
+            if d.hasBasal {
+                LaneDivider()
+                BasalLane(
+                    steps: d.steps,
+                    domain: d.series.domain,
+                    gridTimes: d.series.gridTimes,
+                    axisLabelWidth: axisLabelWidth,
+                    height: Self.basalLaneHeight
+                )
+                .equatable()
             }
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                legend
-                // The axis follows the unit the reading shows; the footer names it.
-                Text(footerText(d))
-                    .textRole(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, Spacing.xxs)
+            // The axis line, with the ticks hanging from it.
+            LaneDivider(color: TimeAxisLane.lineColor)
+            TimeAxisLane(
+                ticks: d.ticks,
+                domain: d.series.domain,
+                axisLabelWidth: axisLabelWidth,
+                height: timeAxisHeight
+            )
+            .equatable()
         }
-        // On Home, a board panel (tighter, so the plot is wider); on Trends, a card like its neighbours.
-        .padding(.horizontal, showsTitle ? Metrics.cardPadding : Spacing.s)
-        .padding(.bottom, showsTitle ? Metrics.cardPadding : Spacing.s)
-        .padding(.top, showsTitle ? Spacing.xs : Spacing.tight)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .surface(.card, radius: showsTitle ? Metrics.cardRadius : Metrics.tileRadius)
     }
 
     /// The title and window pills side by side where they fit, stacked where not.
@@ -364,39 +458,21 @@ struct GlucoseChartView: View {
         )
     }
 
-    /// A lane's name above it, as on the desktop board.
-    private func laneTitle(_ title: String) -> some View {
-        Text(title)
-            .textRole(.label)
-            .accessibilityHidden(true)
-    }
-
-    /// The event lane under its name. On Home a tap anywhere on it opens the
-    /// Events card (a plain tap, so a swipe here still scrolls the page).
+    /// The event row. A tap on a symbol shows its bubble; on Home, VoiceOver
+    /// reads the row as one button that opens the Events card.
     @ViewBuilder
     private func eventSection(_ d: Derived) -> some View {
-        let lane = VStack(alignment: .leading, spacing: Spacing.tight) {
-            HStack(spacing: Spacing.xxs) {
-                laneTitle("Events")
-                if onOpenEvents != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Palette.textTertiary)
-                        .accessibilityHidden(true)
-                }
-            }
-            eventLane(d)
-        }
+        let lane = eventLane(d)
         if let onOpenEvents {
             lane
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onOpenEvents)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Events")
                 .accessibilityHint("Shows the pump's events")
                 .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onOpenEvents() }
         } else {
-            lane
+            // Every event is listed, with its exact time, in History.
+            lane.accessibilityHidden(true)
         }
     }
 
@@ -424,59 +500,68 @@ struct GlucoseChartView: View {
     /// "Glucose, mmol/L", then the basal lane and where it stops (the pump's last report).
     private func footerText(_ d: Derived) -> String {
         let unit = d.series.unitLabel
-        guard d.steps.count >= 2 else { return "Glucose, \(unit)" }
+        guard d.hasBasal else { return "Glucose, \(unit)" }
         let basal = display.pumpDataClockText.isEmpty
             ? "Basal, u/h"
             : "Basal, u/h · pump data to \(display.pumpDataClockText)"
         return "Glucose, \(unit) · \(basal)"
     }
 
-    /// Event markers in their own lane: monochrome symbols, one per event
-    /// type (the same as History), fanned out where they share a slot.
+    /// Event symbols in one thin row, no text: one symbol per event type (the
+    /// same as History), tinted as on the desktop board. Tapping one opens its bubble.
     private func eventLane(_ d: Derived) -> some View {
-        let placed = d.markers
-        let rows = d.markerRows
+        let size = markerSize
+        let markers = d.markers
+        let open = onOpenEvents
         return Chart {
-            ForEach(placed) { m in
+            ForEach(markers) { m in
                 PointMark(
                     x: .value("Time", m.date),
-                    y: .value("Row", Double(-m.row))
+                    y: .value("Lane", 0.0)
                 )
                 .symbol {
-                    EventMarkerGlyph(type: m.type)
-                        .font(.caption)
-                }
-                // Beside the symbol, and only where it fits without covering another marker.
-                .annotation(position: .trailing, alignment: .leading, spacing: Spacing.tight) {
-                    if m.showsLabel {
-                        Text(m.label)
-                            .font(.caption2)
-                            .foregroundStyle(Palette.textSecondary)
-                            .fixedSize()
-                    }
+                    EventMarkerGlyph(type: m.type, tinted: true)
+                        .font(.system(size: size, weight: .semibold))
                 }
             }
         }
         .chartXScale(domain: d.series.domain)
-        .chartYScale(domain: (-Double(rows) + 0.5)...0.5)
-        .chartXAxis(.hidden)
+        .chartYScale(domain: -0.5...0.5)
+        .chartXAxis {
+            AxisMarks(values: d.series.gridTimes) { _ in
+                AxisGridLine()
+                    .foregroundStyle(Palette.gridLine)
+            }
+        }
         .chartYAxis {
             AxisMarks(position: .trailing, values: [0.0]) { _ in
                 AxisValueLabel {
-                    Color.clear.frame(width: axisLabelWidth, height: 1)
+                    LaneCaption(text: "Events", width: axisLabelWidth)
                 }
             }
         }
-        .frame(height: CGFloat(rows) * markerRowHeight)
-        // Every event is listed, with its exact time, in History.
-        .accessibilityHidden(true)
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                EventTapLayer(
+                    markers: markers,
+                    proxy: proxy,
+                    plotFrame: proxy.plotFrame.map { geo[$0] } ?? .zero,
+                    size: geo.size,
+                    // Snug, so in a packed stretch it marks one symbol, not its neighbours too.
+                    ringSize: size + 6,
+                    onOpenEvents: open
+                )
+            }
+        }
+        .frame(height: eventLaneHeight)
     }
 
     // MARK: lanes
 
-    /// The glucose lane: the range band, the line and its dots, and both axes.
-    /// Equatable, so SwiftUI skips it when the panel re-renders with the same
-    /// data. The press-and-hold layer sits in its overlay and redraws on its own.
+    /// The glucose lane: the range band, the line and its dots, the glucose
+    /// scale, and the grid lines that run down to the time axis. Equatable, so
+    /// SwiftUI skips it when the panel re-renders with the same data. The
+    /// press-and-hold layer sits in its overlay and redraws on its own.
     fileprivate struct SeriesChart: View, Equatable {
         let data: SeriesData
         let chartHeight: CGFloat
@@ -503,13 +588,11 @@ struct GlucoseChartView: View {
                     }
                 }
             }
+            // Times are on the axis under the whole graph; here only their grid lines.
             .chartXAxis {
-                AxisMarks(values: .stride(by: .hour, count: data.labelStrideHours)) { _ in
+                AxisMarks(values: data.gridTimes) { _ in
                     AxisGridLine()
                         .foregroundStyle(Palette.gridLine)
-                    AxisValueLabel(format: .dateTime.hour())
-                        .font(.caption2)
-                        .foregroundStyle(Palette.textSecondary)
                 }
             }
             .frame(height: chartHeight)
@@ -520,6 +603,7 @@ struct GlucoseChartView: View {
                 GeometryReader { geo in
                     SelectionLayer(
                         points: data.plotted,
+                        basal: data.basal,
                         proxy: proxy,
                         plotFrame: proxy.plotFrame.map { geo[$0] } ?? .zero,
                         size: geo.size,
@@ -586,6 +670,7 @@ struct GlucoseChartView: View {
     /// moving finger re-renders only this layer, never the series under it.
     fileprivate struct SelectionLayer: View {
         let points: [Plotted]
+        let basal: [Step]
         let proxy: ChartProxy
         /// The plot area, in this layer's coordinates.
         let plotFrame: CGRect
@@ -637,7 +722,7 @@ struct GlucoseChartView: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .overlay(alignment: .topLeading) {
-                    Readout(point: p, unitLabel: unitLabel, showMmol: showMmol)
+                    Readout(point: p, unitLabel: unitLabel, showMmol: showMmol, basalText: basalText(at: p.date))
                         // Centred on the rule but kept inside the chart's width,
                         // sitting just above the plot.
                         .alignmentGuide(.leading) { dims in
@@ -648,6 +733,16 @@ struct GlucoseChartView: View {
                         }
                 }
             }
+        }
+
+        /// The basal rate in effect at a reading: the step that began at or
+        /// before it. Nil outside the basal lane (past the pump's last report
+        /// the delivered rate is unknown), so no rate is ever guessed.
+        private func basalText(at date: Date) -> String? {
+            guard let first = basal.first, let last = basal.last,
+                  date >= first.date, date <= last.date,
+                  let step = basal.last(where: { $0.date <= date }) else { return nil }
+            return "Basal \(ChartAccessibility.basalText(step.rate))"
         }
 
         /// Snaps to the nearest actual reading within five minutes of the finger,
@@ -672,11 +767,13 @@ struct GlucoseChartView: View {
         }
     }
 
-    /// "131 mg/dL", then "9:40 PM · In range": the reading's own value, time and zone.
+    /// "131 mg/dL", then "9:40 PM · In range", then "Basal 0.85 u/h" where the
+    /// rate at that time is known: the reading's own value, time and zone.
     fileprivate struct Readout: View {
         let point: Plotted
         let unitLabel: String
         let showMmol: Bool
+        let basalText: String?
 
         var body: some View {
             let word = ChartAccessibility.zoneWord(point.zoneName)
@@ -687,6 +784,10 @@ struct GlucoseChartView: View {
                     .fontWeight(.semibold)
                 Text(word.isEmpty ? when : "\(when) · \(word.prefix(1).uppercased() + word.dropFirst())")
                     .textRole(.caption)
+                if let basalText {
+                    Text(basalText)
+                        .textRole(.caption)
+                }
             }
             .padding(.horizontal, Spacing.xs)
             .padding(.vertical, Spacing.xxs)
@@ -695,13 +796,152 @@ struct GlucoseChartView: View {
         }
     }
 
-    /// The basal lane. Equatable, so it is skipped when its steps have not changed.
+    /// Taps on the event row: a tap on or near a symbol opens its bubble above
+    /// the row and rings the symbol; a second tap on it, a tap on empty space,
+    /// or eight seconds closes it. On Home the bubble opens the Events card.
+    fileprivate struct EventTapLayer: View {
+        let markers: [Marker]
+        let proxy: ChartProxy
+        /// The plot area, in this layer's coordinates.
+        let plotFrame: CGRect
+        let size: CGSize
+        let ringSize: CGFloat
+        let onOpenEvents: (() -> Void)?
+
+        /// The event whose bubble is open, by its time and type, so a refresh keeps it.
+        @State private var selectedID: String?
+
+        /// A tap this close to a symbol's centre picks it: a 44-point target.
+        private static let reach: CGFloat = 22
+
+        var body: some View {
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .local) { location in select(at: location) }
+                .overlay(alignment: .topLeading) { bubble }
+                .sensoryFeedback(.selection, trigger: selectedID) { _, new in new != nil }
+                .task(id: selectedID) {
+                    guard selectedID != nil else { return }
+                    try? await Task.sleep(for: .seconds(8))
+                    if !Task.isCancelled { selectedID = nil }
+                }
+        }
+
+        @ViewBuilder
+        private var bubble: some View {
+            if let id = selectedID,
+               let m = markers.first(where: { $0.id == id }),
+               let x = proxy.position(forX: m.date) {
+                let px = plotFrame.minX + x
+                let py = plotFrame.midY
+                let tint = EventMarkerGlyph.tint(for: m.type)
+                Canvas { context, _ in
+                    let r = ringSize / 2
+                    context.stroke(
+                        Path(ellipseIn: CGRect(x: px - r, y: py - r, width: ringSize, height: ringSize)),
+                        with: .color(tint),
+                        lineWidth: 1.5
+                    )
+                }
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(false)
+                .overlay(alignment: .topLeading) {
+                    EventBubble(marker: m, showsAllEvents: onOpenEvents != nil)
+                        .onTapGesture {
+                            selectedID = nil
+                            onOpenEvents?()
+                        }
+                        // Centred on the symbol but kept inside the chart's width,
+                        // sitting just above the row.
+                        .alignmentGuide(.leading) { dims in
+                            -min(max(px - dims.width / 2, 0), max(0, size.width - dims.width))
+                        }
+                        .alignmentGuide(.top) { dims in
+                            -(plotFrame.minY - dims.height - Spacing.xxs)
+                        }
+                }
+            }
+        }
+
+        /// The symbol nearest the tap within reach, or none; tapping the open one closes it.
+        private func select(at location: CGPoint) {
+            var bestID: String?
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for m in markers {
+                guard let x = proxy.position(forX: m.date) else { continue }
+                let distance = abs(plotFrame.minX + x - location.x)
+                if distance <= Self.reach, distance < bestDistance {
+                    bestDistance = distance
+                    bestID = m.id
+                }
+            }
+            if let bestID, bestID != selectedID {
+                selectedID = bestID
+            } else {
+                selectedID = nil
+            }
+        }
+    }
+
+    /// What an event was: its symbol and name, the amounts, and its exact time,
+    /// all as the shared event log wrote them. "All events" on Home.
+    fileprivate struct EventBubble: View {
+        let marker: Marker
+        let showsAllEvents: Bool
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                HStack(spacing: Spacing.xxs) {
+                    EventMarkerGlyph(type: marker.type, tinted: true)
+                        .font(.footnote.weight(.semibold))
+                    Text(marker.title)
+                        .textRole(.caption, color: Palette.textPrimary)
+                }
+                if !marker.detail.isEmpty {
+                    Text(marker.detail)
+                        .textRole(.metricInline)
+                        .fontWeight(.semibold)
+                }
+                Text(marker.when)
+                    .textRole(.caption)
+                if showsAllEvents {
+                    HStack(spacing: Spacing.tight) {
+                        Text("All events")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .textRole(.caption, color: Palette.accent)
+                    .padding(.top, Spacing.tight)
+                }
+            }
+            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, Spacing.xs)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous)
+                    .strokeBorder(Palette.edgeHighlight, lineWidth: 1)
+            )
+            .fixedSize()
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// The basal band, as on the desktop board: a filled step area from zero
+    /// with a soft edge, and no scale of its own (the inspection readout gives
+    /// the rate at any reading). Equatable, so it is skipped when its steps
+    /// have not changed.
     fileprivate struct BasalLane: View, Equatable {
         let steps: [Step]
         let domain: ClosedRange<Date>
+        let gridTimes: [Date]
         let axisLabelWidth: CGFloat
+        let height: CGFloat
 
         var body: some View {
+            // A little headroom over the highest rate; a flat zero still shows a floor.
+            let top = max(steps.map(\.rate).max() ?? 0, 0.1) * 1.15
             Chart {
                 ForEach(steps) { s in
                     AreaMark(
@@ -709,7 +949,7 @@ struct GlucoseChartView: View {
                         y: .value("u/h", s.rate)
                     )
                     .interpolationMethod(.stepEnd)
-                    .foregroundStyle(Palette.basal.opacity(0.18))
+                    .foregroundStyle(Palette.basal.opacity(0.22))
                     .accessibilityHidden(true)
 
                     LineMark(
@@ -717,30 +957,122 @@ struct GlucoseChartView: View {
                         y: .value("u/h", s.rate)
                     )
                     .interpolationMethod(.stepEnd)
-                    .foregroundStyle(Palette.basal)
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Palette.basal.opacity(0.7))
                     .accessibilityLabel(s.date.formatted(date: .omitted, time: .shortened))
                     .accessibilityValue(ChartAccessibility.basalValue(s.rate))
                 }
             }
             .chartXScale(domain: domain)
+            .chartYScale(domain: 0...top)
             .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { value in
+                AxisMarks(position: .trailing, values: [top / 2]) { _ in
+                    AxisValueLabel {
+                        LaneCaption(text: "Basal", width: axisLabelWidth)
+                    }
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: gridTimes) { _ in
                     AxisGridLine()
                         .foregroundStyle(Palette.gridLine)
-                    AxisValueLabel {
-                        if let v = value.as(Double.self) {
-                            Text(verbatim: v.formatted(.number.precision(.fractionLength(0...2))))
+                }
+            }
+            .frame(height: height)
+        }
+    }
+
+    /// The time axis under the whole graph, as in the Dexcom app and Tandem
+    /// Source: short ticks hanging from the axis line every hour (every half
+    /// hour at 3 h), and longer ticks with the time under them at the label
+    /// interval. Drawn as marks on its own lane with the same gutter as the
+    /// lanes above, so every tick sits exactly under the same time above it.
+    fileprivate struct TimeAxisLane: View, Equatable {
+        let ticks: [TimeTick]
+        let domain: ClosedRange<Date>
+        let axisLabelWidth: CGFloat
+        let height: CGFloat
+
+        /// The axis line and the short ticks: a step brighter than the grid,
+        /// so the axis reads as one. The long ticks are full strength.
+        static let lineColor = Palette.textTertiary.opacity(0.55)
+
+        /// Tick lengths in points.
+        private static let longTick: CGFloat = 6
+        private static let shortTick: CGFloat = 3
+
+        var body: some View {
+            // The lane runs 0 (bottom) to 1 (top, the axis line); ticks hang from the top.
+            let longEnd = Double(1 - Self.longTick / max(height, 1))
+            let shortEnd = Double(1 - Self.shortTick / max(height, 1))
+            Chart {
+                ForEach(ticks) { t in
+                    RuleMark(
+                        x: .value("Time", t.date),
+                        yStart: .value("Axis", 1.0),
+                        yEnd: .value("Tick", t.labelled ? longEnd : shortEnd)
+                    )
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(t.labelled ? Palette.textTertiary : Self.lineColor)
+                    .annotation(
+                        position: .bottom,
+                        alignment: .center,
+                        spacing: 1,
+                        overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
+                    ) {
+                        if t.labelled {
+                            Text(t.date, format: .dateTime.hour())
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Palette.textSecondary)
-                                .frame(width: axisLabelWidth, alignment: .trailing)
+                                .fixedSize()
                         }
                     }
                 }
             }
+            .chartXScale(domain: domain)
+            .chartYScale(domain: 0...1)
             .chartXAxis(.hidden)
-            .frame(height: 50)
-            // The footer below names this lane and where it stops.
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0.0]) { _ in
+                    AxisValueLabel {
+                        Color.clear.frame(width: axisLabelWidth, height: 1)
+                    }
+                }
+            }
+            .frame(height: height)
+            // The times are read with each reading and in the window picker.
+            .accessibilityHidden(true)
         }
+    }
+}
+
+/// A lane's name in the axis gutter beside it, as on the desktop board:
+/// "EVENTS", "BASAL". Small and muted; the lane's own marks carry the data.
+private struct LaneCaption: View {
+    let text: String
+    let width: CGFloat
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 9, weight: .semibold))
+            .tracking(0.4)
+            .foregroundStyle(Palette.textSecondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(width: width, alignment: .trailing)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The hairline between two lanes of the graph, across its full width.
+private struct LaneDivider: View {
+    var color: Color = Palette.gridLine
+
+    var body: some View {
+        Rectangle()
+            .fill(color)
+            .frame(height: 1)
+            .accessibilityHidden(true)
     }
 }
 

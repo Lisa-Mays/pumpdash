@@ -60,7 +60,12 @@ enum ChartAccessibility {
 
     /// One basal step: "0.85 units per hour".
     static func basalValue(_ rate: Double) -> String {
-        "\(DayStatsContent.speakable("\(trimmed(rate)) u/h"))"
+        "\(DayStatsContent.speakable(basalText(rate)))"
+    }
+
+    /// A basal rate as written on screen: "0.85 u/h".
+    static func basalText(_ rate: Double) -> String {
+        "\(trimmed(rate)) u/h"
     }
 
     /// 0.850 -> "0.85", 1.0 -> "1": the rate as plotted, without trailing zeros.

@@ -25,6 +25,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.native.ObjCName
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -128,7 +129,7 @@ data class DisplayModel(
      */
     val pumpIsStale: Boolean,
     /**
-     * Legacy: "IOB and insulin estimated between hourly pump uploads · pump data from
+     * Legacy: "IOB and insulin estimated since the last pump upload · pump data from
      * 10/4 4:00 PM · not current", where "not current" follows [pumpIsStale]. New
      * screens build their lines from [pumpDataClockText], [lastUploadClockText] and the flags.
      */
@@ -221,6 +222,10 @@ data class DisplayModel(
      * re-reading the clock, so the colour and the words always agree.
      */
     val pumpDataAgeMinutes: Int = -1,
+    /** The pump's learned upload interval in whole minutes (5 with Sugarmate, ~60 without), or 0 before it is learned. */
+    val pumpUploadCadenceMinutes: Int = 0,
+    /** "about every 5 minutes" or "about once an hour", for "The pump uploads ..." lines. */
+    val pumpUploadCadenceText: String = "about once an hour",
     /** "1h ago" since [lastBolusText]'s time, or "". */
     val lastBolusAgeText: String = "",
 
@@ -312,6 +317,8 @@ object DisplayModelBuilder {
         pumpCheckedAt: Instant? = null,
         /** Dexcom is set up, so the app's check line follows it rather than Tandem. */
         cgmConfigured: Boolean = false,
+        /** The pump's learned upload interval, or null before it is known (hourly is assumed). */
+        pumpCadence: Duration? = null,
     ): DisplayModel {
         val s = snapshot ?: DashboardSnapshot()
         val ranges = s.ranges
@@ -338,13 +345,13 @@ object DisplayModelBuilder {
         val pump = s.pump
         val tir = GlucoseMath.timeInRange(day, ranges)
         val dataTime = GlucoseMath.pumpDataTime(pump)
-        val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now)
+        val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now, pumpCadence)
         // Each source judged on its own cadence; the pump never by the CGM link.
-        val pumpFresh = Freshness.pump(pump.dataTime, pump.lastUploadTime, now)
+        val pumpFresh = Freshness.pump(pump.dataTime, pump.lastUploadTime, now, pumpCadence)
         // The check line follows the source that refreshes most often, on its own schedule:
         // a slower source answering must not make a failing faster one look current.
         val checkedAt = if (cgmConfigured) cgmCheckedAt else pumpCheckedAt
-        val checkLimit = if (cgmConfigured) Freshness.CGM_CHECK_DELAYED_AFTER else Freshness.PUMP_CHECK_DELAYED_AFTER
+        val checkLimit = if (cgmConfigured) Freshness.CGM_CHECK_DELAYED_AFTER else Freshness.pumpCheckDelayedAfter(pumpCadence)
         // The sentence names IOB only from current pump data, and says it is an estimate.
         val summaryIob = if (pumpFresh == Freshness.FRESH) s.iob else null
         val summary = if (current != null && trend != null && !dim)
@@ -423,9 +430,9 @@ object DisplayModelBuilder {
                 null -> "---"
             },
             lastUploadText = pump.lastUploadTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
-            lastUploadLevel = pump.lastUploadTime?.let { GlucoseMath.uploadLevel(it, now).name } ?: StatusLevel.Ok.name,
+            lastUploadLevel = pump.lastUploadTime?.let { GlucoseMath.uploadLevel(it, now, pumpCadence).name } ?: StatusLevel.Ok.name,
             pumpDataText = dataTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
-            pumpDataLevel = dataTime?.let { GlucoseMath.uploadLevel(it, now).name } ?: StatusLevel.Ok.name,
+            pumpDataLevel = dataTime?.let { GlucoseMath.uploadLevel(it, now, pumpCadence).name } ?: StatusLevel.Ok.name,
             pumpIsStale = pumpStale && dataTime != null,
             pumpNoteText = pumpNote(pump.iobEstimated, pump.insulinEstimated, dataTime, pumpStale, zone),
             siteAgeText = pump.lastSiteChange?.let { TimeFormat.timeSinceShort(it, now) } ?: "---",
@@ -468,6 +475,8 @@ object DisplayModelBuilder {
             statsCoverageHours = minOf(24, day.size * 5 / 60),
             lastBolusDayText = s.lastBolus?.let { dayLabel(it.timestamp, now, zone) } ?: "",
             pumpDataAgeMinutes = dataTime?.let { maxOf(0L, (now - it).inWholeMinutes).toInt() } ?: -1,
+            pumpUploadCadenceMinutes = pumpCadence?.let { maxOf(1L, (it.inWholeSeconds + 30) / 60).toInt() } ?: 0,
+            pumpUploadCadenceText = GlucoseMath.uploadCadenceText(pumpCadence),
             lastBolusAgeText = s.lastBolus?.let { TimeFormat.timeSinceShort(it.timestamp, now) } ?: "",
             glucoseMmolValue = current?.let { mmol(it.value) } ?: 0.0,
             deltaMmolText = if (delta != null && !readingStale) {
@@ -533,9 +542,9 @@ object DisplayModelBuilder {
     /** Where the pump numbers come from, said once under the pump values. */
     private fun pumpNote(iobEstimated: Boolean, insulinEstimated: Boolean, dataTime: Instant?, stale: Boolean, zone: TimeZone): String {
         val what = when {
-            iobEstimated && insulinEstimated -> "IOB and insulin estimated between hourly pump uploads"
-            iobEstimated -> "IOB estimated between hourly pump uploads"
-            insulinEstimated -> "Insulin estimated between hourly pump uploads"
+            iobEstimated && insulinEstimated -> "IOB and insulin estimated since the last pump upload"
+            iobEstimated -> "IOB estimated since the last pump upload"
+            insulinEstimated -> "Insulin estimated since the last pump upload"
             else -> null
         }
         val whenText = dataTime?.let { "pump data from ${TimeFormat.full(it, zone)}" }

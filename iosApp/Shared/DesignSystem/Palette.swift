@@ -68,7 +68,8 @@ enum Palette {
 
     /// Basal lane: data blue, as non-glucose data.
     static let basal = accent
-    /// Event markers on the chart and in History: monochrome, told apart by symbol.
+    /// Event markers in History and the Events card: monochrome, told apart by
+    /// symbol. The chart tints the same symbols from the accents (EventMarkerGlyph).
     static let marker = textSecondary
     /// The glucose line between zone-coloured points.
     static let glucoseLine = dynamic(light: 0x5A6472, dark: 0x8C9BAE, lightHighContrast: 0x3E4651, darkHighContrast: 0xB4C1D1)

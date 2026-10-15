@@ -191,9 +191,10 @@ struct HomeView: View {
 
     /// The board, as on the desktop in phone form: the top bar (IOB, last
     /// bolus, battery, pump data), the glucose reading and chart on black, then
-    /// the bottom bar (site, sensor, carbs, insulin, average). Thin full-width
-    /// rules frame the bars. Every item opens its card; the chart's event lane
-    /// opens Events.
+    /// the bottom bar (site, sensor, carbs, insulin, average) straight under the
+    /// graph's time axis, with no colour key between. Thin full-width rules
+    /// frame the bars. Every item opens its card; an event's bubble on the
+    /// chart opens Events.
     private func overview(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             if !c.topBar.isEmpty {
@@ -207,7 +208,7 @@ struct HomeView: View {
 
             GlucoseChartView(
                 display: d, hours: model.chartHours, chartHeight: 150, showsTitle: false,
-                showMmol: showMmol,
+                showsKey: false, showMmol: showMmol,
                 onWindowChange: { model.changeWindow(hours: $0) },
                 onOpenEvents: c.card(.events) == nil ? nil : { open(.events, proxy) }
             )

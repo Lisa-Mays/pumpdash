@@ -300,6 +300,7 @@ class PumpDashStack internal constructor(
         cgmCheckedAt = cgmCheckedAt,
         pumpCheckedAt = pumpCheckedAt,
         cgmConfigured = dexcom != null,
+        pumpCadence = tandem.policy.learnedCadence,
     )
 
     /** Why a feed stopped, when it is something only the user can fix. */
@@ -328,6 +329,7 @@ class PumpDashStack internal constructor(
         return DisplayModelBuilder.build(
             snapshot, engine.lastTrend, clock(), TimeZone.currentSystemDefault(), hours, lastPump != null, alertText(),
             cgmCheckedAt = cgmCheckedAt, pumpCheckedAt = pumpCheckedAt, cgmConfigured = dexcom != null,
+            pumpCadence = tandem.policy.learnedCadence,
         )
     }
 

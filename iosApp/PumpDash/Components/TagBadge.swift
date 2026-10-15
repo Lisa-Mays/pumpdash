@@ -38,14 +38,26 @@ extension LevelTag {
     }
 }
 
-/// An event marker: one monochrome symbol per event type, the same on the
-/// chart and in History. Told apart by shape, never by colour.
+/// An event marker: one symbol per event type, the same on the chart and in
+/// History, so the shape alone tells the events apart. Lists draw it
+/// monochrome; the chart tints it as the desktop board does (insulin in data
+/// blue, a suspend in critical red, a site change in teal) so it reads at a
+/// glance. The colour only repeats what the shape already says.
 struct EventMarkerGlyph: View {
     let type: String
+    var tinted = false
 
     var body: some View {
         Image(systemName: HistoryContent.symbol(for: type))
-            .foregroundStyle(Palette.marker)
+            .foregroundStyle(tinted ? Self.tint(for: type) : Palette.marker)
             .accessibilityHidden(true)
+    }
+
+    static func tint(for type: String) -> Color {
+        switch type {
+        case "Suspend": return Palette.critical
+        case "SiteChange": return Palette.teal
+        default: return Palette.accent
+        }
     }
 }
