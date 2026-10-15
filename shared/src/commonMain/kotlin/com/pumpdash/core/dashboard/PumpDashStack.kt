@@ -101,6 +101,28 @@ class PumpDashStack internal constructor(
             tandem.policy.fastOverride = value
         }
 
+    /**
+     * Days between infusion site changes, 1 to 3, that the site countdown
+     * ([DisplayModel.siteDueText]) runs to. Not persisted here: each app stores
+     * the setting and sets it before the first [loadCached].
+     */
+    @Volatile
+    var siteChangeDays: Int = DisplayModelBuilder.DEFAULT_SITE_CHANGE_DAYS
+        set(value) {
+            field = value.coerceIn(1, 3)
+        }
+
+    /**
+     * Days of sensor life that the sensor countdown ([DisplayModel.sensorDueText])
+     * runs to. Not persisted here: each app stores the setting and sets it
+     * before the first [loadCached].
+     */
+    @Volatile
+    var sensorDays: Int = DisplayModelBuilder.DEFAULT_SENSOR_DAYS
+        set(value) {
+            field = value.coerceIn(1, 30)
+        }
+
     /** What the app has learned about how often the pump uploads (see [UploadMode]). */
     fun uploadMode(): UploadMode =
         UploadMode.classify(tandem.policy.cadenceGaps, tandem.policy.fastOverride, tandem.policy.openUploadAges)
@@ -252,6 +274,8 @@ class PumpDashStack internal constructor(
         pumpCheckedAt = pumpCheckedAt,
         pumpCadence = UploadMode.displayInterval(uploadMode(), tandem.policy.observedCadence),
         pumpUploadMode = uploadMode(),
+        siteChangeDays = siteChangeDays,
+        sensorDays = sensorDays,
     )
 
     /** Why the feed stopped, when it is something only the user can fix. */
@@ -259,7 +283,7 @@ class PumpDashStack internal constructor(
 
     /** Demo Mode's dashboard over [windowHours], made from the clock alone. */
     private fun demoDisplay(windowHours: Int): DisplayModel =
-        DemoScenario.display(clock(), TimeZone.currentSystemDefault(), windowHours)
+        DemoScenario.display(clock(), TimeZone.currentSystemDefault(), windowHours, siteChangeDays, sensorDays)
 
     /** A refresh in Demo Mode: no network and no snapshot write, just the sample as of now. */
     private fun demoRefresh(): DisplayModel = demoDisplay(windowHours = 3).also { listener?.invoke(it) }

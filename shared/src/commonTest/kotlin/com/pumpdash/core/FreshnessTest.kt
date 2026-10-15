@@ -1,13 +1,11 @@
 package com.pumpdash.core
 
+import com.pumpdash.core.dashboard.AgeTier
 import com.pumpdash.core.dashboard.DashboardEngine
 import com.pumpdash.core.dashboard.DisplayModel
 import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.dashboard.Freshness
 import com.pumpdash.core.dashboard.UploadMode
-import com.pumpdash.core.math.ComputedTrend
-import com.pumpdash.core.math.Summary
-import com.pumpdash.core.math.TrendLevel
 import com.pumpdash.core.model.ConnectionStatus
 import com.pumpdash.core.model.DashboardSnapshot
 import com.pumpdash.core.model.GlucoseReading
@@ -21,8 +19,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -223,13 +223,26 @@ class FreshnessTest {
         val d = display(pump = pump, pumpCheckedAt = T0 - 19.minutes)
         assertTrue(d.tandemUpdatesMissed)
         assertEquals(Freshness.DELAYED, d.checkFreshness)
-        assertEquals("19m ago", d.checkedText)
+        assertEquals("19 minutes ago", d.checkedText)
     }
 
     @Test
     fun estimateNoteNoLongerSaysHourly() {
-        val d = display(pump = PumpStatus(dataTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes, iobEstimated = true))
-        assertTrue(d.pumpNoteText.startsWith("IOB estimated since the last pump upload"), d.pumpNoteText)
+        val d = display(pump = PumpStatus(dataTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes, insulinEstimated = true))
+        assertTrue(d.pumpNoteText.startsWith("Insulin estimated since the last pump upload"), d.pumpNoteText)
+        assertFalse(d.pumpNoteText.contains("IOB"), d.pumpNoteText)
+    }
+
+    @Test
+    fun pumpDataAgeFollowsTheNewestEventNotTheTenMinuteSnapshot() {
+        val pump = PumpStatus(dataTime = T0 - 12.minutes, latestEventTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes)
+        val d = display(pump = pump)
+        assertEquals("3m ago", d.pumpDataText)
+        assertEquals(3, d.pumpDataAgeMinutes)
+        assertEquals(Freshness.FRESH, d.pumpFreshness)
+        assertFalse(d.pumpDataTimeIsUpload)
+        // a cache from before the field existed still dates by the snapshot
+        assertEquals("12m ago", display(pump = pump.copy(latestEventTime = null)).pumpDataText)
     }
 
     @Test
@@ -275,14 +288,14 @@ class FreshnessTest {
         // The line is Tandem's last successful check.
         val d = display(pumpCheckedAt = T0 - 9.minutes)
         assertEquals(Freshness.FRESH, d.checkFreshness)
-        assertEquals("9m ago", d.checkedText)
+        assertEquals("9 minutes ago", d.checkedText)
         assertEquals("11:51 AM", d.checkedClockText)
         assertEquals("9m ago", d.pumpCheckedText)
 
         // Tandem failing: the line must not look current.
         val tandemFailing = display(pumpCheckedAt = T0 - 40.minutes)
         assertEquals(Freshness.DELAYED, tandemFailing.checkFreshness)
-        assertEquals("40m ago", tandemFailing.checkedText)
+        assertEquals("40 minutes ago", tandemFailing.checkedText)
     }
 
     @Test
@@ -298,25 +311,73 @@ class FreshnessTest {
     // --- estimated values ----------------------------------------------------------------------
 
     @Test
-    fun estimatedIobIsMarkedAndWithheldPastTheInsulinActionWindow() {
-        fun at(age: Duration, estimated: Boolean = true) =
-            display(pump = PumpStatus(dataTime = T0 - age, iobEstimated = estimated), iob = 1.2)
+    fun iobIsNeverHiddenAndItsColourFollowsTheReportAge() {
+        fun at(age: Duration) = display(pump = PumpStatus(dataTime = T0 - age), iob = 1.2)
 
-        val recent = at(40.minutes)
-        assertTrue(recent.iobIsEstimated)
-        assertFalse(recent.iobWithheld)
-        assertEquals("1.2 u", recent.iobText)
+        // Judged on the whole minutes the screen prints: 10 is green, 11 yellow, 16 red.
+        for ((age, tier) in listOf(
+            0.minutes to AgeTier.Fresh,
+            10.minutes + 59.seconds to AgeTier.Fresh,
+            11.minutes to AgeTier.Aging,
+            15.minutes + 59.seconds to AgeTier.Aging,
+            16.minutes to AgeTier.Old,
+            8.hours to AgeTier.Old,
+        )) {
+            val d = at(age)
+            assertEquals(tier.name, d.iobAgeTier, "age $age")
+            // Always the pump's own number, at any age.
+            assertEquals("1.2 u", d.iobText, "age $age")
+        }
+        assertEquals("16m ago", at(16.minutes).iobAgeText)
+        assertEquals("just now", at(30.seconds).iobAgeText)
+        // No report time: never shown as current.
+        val undated = display(pump = PumpStatus(), iob = 1.2)
+        assertEquals(AgeTier.Old.name, undated.iobAgeTier)
+        assertEquals("", undated.iobAgeText)
+    }
 
-        assertFalse(at(6.hours).iobWithheld, "exactly at the limit")
-        val old = at(6.hours + 1.minutes)
-        assertTrue(old.iobWithheld)
-        // The value itself is untouched; the flag tells the screen not to show it.
-        assertEquals("1.2 u", old.iobText)
+    @Test
+    fun iobAgeIsTheIobReportsNotTheNewestEvent() {
+        // CGM and basal events land between IOB reports; IOB is only as new as its own report.
+        val pump = PumpStatus(dataTime = T0 - 12.minutes, latestEventTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes)
+        val d = display(pump = pump, iob = 0.9)
+        assertEquals("3m ago", d.pumpDataText)
+        assertEquals("12m ago", d.iobAgeText)
+        assertEquals(AgeTier.Aging.name, d.iobAgeTier)
+        assertTrue(d.pumpDataClockText.isNotEmpty())
+        assertTrue(d.iobClockText.isNotEmpty() && d.iobClockText != d.pumpDataClockText, "${d.iobClockText} vs ${d.pumpDataClockText}")
+    }
 
-        // Only an estimate is withheld; a value read straight off the pump is shown with its age.
-        assertFalse(at(8.hours, estimated = false).iobWithheld)
-        // No IOB at all: nothing to withhold.
-        assertFalse(display(pump = PumpStatus(dataTime = T0 - 8.hours, iobEstimated = true)).iobWithheld)
+    @Test
+    fun checkLineAgeIsWholeMinutesInWordsAndColouredLikeIob() {
+        fun at(age: Duration) = display(pump = PumpStatus(dataTime = T0 - 2.minutes), pumpCheckedAt = T0 - age)
+        val cases = listOf(
+            0.seconds to ("just now" to AgeTier.Fresh),
+            59.seconds to ("just now" to AgeTier.Fresh),
+            60.seconds to ("1 minute ago" to AgeTier.Fresh),
+            119.seconds to ("1 minute ago" to AgeTier.Fresh),
+            5.minutes + 30.seconds to ("5 minutes ago" to AgeTier.Fresh),
+            10.minutes + 59.seconds to ("10 minutes ago" to AgeTier.Fresh),
+            11.minutes to ("11 minutes ago" to AgeTier.Aging),
+            15.minutes + 59.seconds to ("15 minutes ago" to AgeTier.Aging),
+            16.minutes to ("16 minutes ago" to AgeTier.Old),
+            59.minutes to ("59 minutes ago" to AgeTier.Old),
+            60.minutes to ("1 hour ago" to AgeTier.Old),
+            2.hours + 50.minutes to ("2 hours ago" to AgeTier.Old),
+            1.days to ("1 day ago" to AgeTier.Old),
+            3.days to ("3 days ago" to AgeTier.Old),
+        )
+        for ((age, expected) in cases) {
+            val d = at(age)
+            assertEquals(expected.first, d.checkedText, "age $age")
+            assertEquals(expected.second.name, d.checkAgeTier, "age $age")
+            assertEquals((T0 - age).toEpochMilliseconds(), d.checkedEpochMillis, "age $age")
+        }
+        // Before any check: no text, no time, and never green.
+        val never = display(pump = PumpStatus(dataTime = T0 - 2.minutes))
+        assertEquals("", never.checkedText)
+        assertEquals(0L, never.checkedEpochMillis)
+        assertEquals(AgeTier.Old.name, never.checkAgeTier)
     }
 
     @Test
@@ -327,30 +388,20 @@ class FreshnessTest {
     }
 
     @Test
-    fun summaryNamesIobOnlyFromCurrentPumpDataAndMarksItEstimated() {
+    fun summaryNamesIobOnlyFromCurrentPumpData() {
         val fall = (0..6).map { GlucoseReading(240 - it * 10, T0 - 30.minutes + (it * 5).minutes) }
         val engine = DashboardEngine()
         fun summaryWith(dataAge: Duration): String {
-            val pump = PumpStatus(dataTime = T0 - dataAge, iobEstimated = true)
+            val pump = PumpStatus(dataTime = T0 - dataAge)
             val snap = engine.build(CgmState(fall.last(), fall, ConnectionStatus.Connected),
                 PumpInterpretation(pump, iob = 1.5), T0, cgmConfigured = true, pumpConfigured = true)
             return DisplayModelBuilder.build(snap, engine.lastTrend, T0, zone, 3, true).summaryText
         }
         val fresh = summaryWith(15.minutes)
-        assertTrue(fresh.endsWith("• 1.5 u IOB (est.)"), fresh)
+        assertTrue(fresh.endsWith("• 1.5 u IOB"), fresh)
         val delayed = summaryWith(2.hours)
         assertFalse(delayed.contains("IOB"), delayed)
         assertTrue(delayed.startsWith("Falling"), delayed)
-    }
-
-    @Test
-    fun summaryKeepsItsOldWordingWhenNotToldTheIobIsEstimated() {
-        val fall = (0..6).map { GlucoseReading(240 - it * 10, T0 - 30.minutes + (it * 5).minutes) }
-        val falling = ComputedTrend(TrendLevel.Falling, -2.0)
-        val plain = Summary.describe(fall, fall.last(), 1.5, falling, T0)!!
-        val marked = Summary.describe(fall, fall.last(), 1.5, falling, T0, iobEstimated = true)!!
-        assertTrue(plain.endsWith("• 1.5 u IOB"), plain)
-        assertEquals("$plain (est.)", marked)
     }
 
     // --- zero and missing ------------------------------------------------------------------------

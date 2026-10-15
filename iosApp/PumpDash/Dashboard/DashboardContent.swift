@@ -1,9 +1,11 @@
 import Foundation
 
 /// The single-screen dashboard, laid out like the desktop board in phone
-/// form: the top bar (IOB, last bolus, battery, pump data), the glucose
-/// reading and chart, then the bottom bar (site, sensor, carbs, insulin,
-/// average). Every item opens its detail card in the twelve cards below.
+/// form: large tiles (by default IOB, pump charge, cartridge insulin), the top
+/// bar (last bolus, pump data), the glucose reading and chart, then the bottom
+/// bar (site, sensor, carbs, average). The user's Home layout can move, add or
+/// remove board items. Every item opens its detail card in the twelve cards
+/// below, except Site and Sensor, which a tap switches between since and until.
 ///
 /// Plain Swift, built only from the other content types and DisplayModel
 /// values as they come, so it can be checked against real shared-module
@@ -62,7 +64,7 @@ struct DashboardContent: Equatable {
         /// "1h ago" since the last bolus, or "".
         var lastBolusAgeText: String = ""
         var glucoseSource: String
-        /// The app's check line, as the navigation bar shows it ("Checked 2m ago").
+        /// The app's check line, as the navigation bar shows it ("Checked 5 minutes ago").
         var checkLine: String
         var problems: [String]
         /// Tandem is connected: the pump chips, strip and cards are shown.
@@ -71,6 +73,11 @@ struct DashboardContent: Equatable {
         var showMmol: Bool = false
         /// Target band in mmol/L ("3.9–10.0"), for the time-in-range card.
         var rangeMmolText: String = ""
+        /// Site and Sensor show the time until the next change instead of the time since the last (tapped to switch).
+        var siteShowsDue: Bool = false
+        var sensorShowsDue: Bool = false
+        /// Where each board item goes (Settings > Home layout).
+        var board: BoardLayout = .standard
     }
 
     /// A tappable element of the overview: a chip, or a fact in the pump row.
@@ -88,6 +95,8 @@ struct DashboardContent: Equatable {
         let levelWord: String?
         /// "Insulin on board, 2.35 units, estimated, pump data 26 minutes ago".
         let spoken: String
+        /// Tapping switches what the item shows (Site, Sensor: since or until) instead of opening its card.
+        var togglesOnTap: Bool = false
     }
 
     struct Row: Equatable, Identifiable {
@@ -141,9 +150,12 @@ struct DashboardContent: Equatable {
 
     static let noValue = "---"
 
-    /// The bar above the chart: IOB, last bolus, battery, pump data (with a pump).
+    /// Large tiles at the top of the board: by default insulin on board, pump
+    /// charge and cartridge insulin (with a pump; the user's Home layout decides).
+    let largeTiles: [OverviewItem]
+    /// The bar above the glucose reading: by default last bolus and pump data (with a pump).
     let topBar: [OverviewItem]
-    /// The bar below the chart: site, sensor, carbs, insulin, average; without
+    /// The bar below the chart: by default site, sensor, carbs, average; without
     /// a pump, average and time in range.
     let bottomBar: [OverviewItem]
     let cards: [Card]
@@ -222,9 +234,11 @@ struct DashboardContent: Equatable {
         // MARK: the bars
         //
         // As on the desktop board: compact items, label and value on one line.
-        // An item carries a short word only when something is unusual. IOB and
-        // carbs grey and say "Delayed" once the pump report is late, so an old
-        // value never looks current; the report's own age is PUMP DATA.
+        // An item carries a short word only when something is unusual. Carbs
+        // grey and say "Delayed" once the pump report is late, so an old value
+        // never looks current; the report's own age is PUMP DATA. IOB is the
+        // pump's own number at any age, coloured by its report's age (green,
+        // yellow, red) and, once past 10 minutes, with that age beside it.
 
         let iobM = metric(.iob), tirM = metric(.timeInRange), avgM = metric(.average), carbsM = metric(.carbs)
         let iobItem = pumpItem("iob")
@@ -236,19 +250,25 @@ struct DashboardContent: Equatable {
                                 detail: detail, tone: metricTone(m), levelWord: nil, spoken: spoken)
         }
         let pumpAge = pin.pumpDataText == Self.noValue ? nil : pin.pumpDataText
+        /// An age tier's tone: the app's green, caution or critical.
+        func ageTone(_ tier: AgeTier?) -> Tone {
+            switch tier {
+            case .fresh?: return .positive
+            case .aging?: return .caution
+            case .old?: return .critical
+            case nil: return .muted
+            }
+        }
+        let iobTone = ageTone(iobM.ageTier)
         let iobSpokenDetail: String
         let iobDetail: String?
-        if i.pumpInput.iobWithheld && pin.iobText != Self.noValue {
-            iobSpokenDetail = "Too old to estimate"
-            iobDetail = iobSpokenDetail
-        } else if let pumpAge {
-            // The same rule that greys the value, so the word and the grey always agree.
-            let late = iobM.subtitleIsWarning
-            iobSpokenDetail = late ? "Delayed · pump \(pumpAge)" : "Pump \(pumpAge)"
-            iobDetail = late ? "Delayed" : nil
-        } else {
+        if !iobM.available {
             iobSpokenDetail = "No pump data"
             iobDetail = iobSpokenDetail
+        } else {
+            // The colour is never the only signal: past 10 minutes the age is written beside it.
+            iobSpokenDetail = iobM.subtitle
+            iobDetail = iobM.ageTier == .fresh ? nil : (pin.iobAgeText.isEmpty ? "Time unknown" : pin.iobAgeText)
         }
         // A partial day is said ("20 h"); a full one needs no word.
         let partialDay: String? = i.statsCoverageHours < DayStatsContent.fullCoverageHours ? "\(i.statsCoverageHours) h" : nil
@@ -259,7 +279,9 @@ struct DashboardContent: Equatable {
 
         let reservoir = pumpItem("reservoir"), battery = pumpItem("battery"), bolus = pumpItem("bolus")
         let sensor = pumpItem("sensor"), site = pumpItem("site")
-        func tile(_ key: String, _ id: CardID, _ label: String, _ item: PumpStatusContent.Item, value: String? = nil, detail: String? = nil) -> OverviewItem {
+        let sensorDue = pumpItem("sensorDue"), siteDue = pumpItem("siteDue")
+        func tile(_ key: String, _ id: CardID, _ label: String, _ item: PumpStatusContent.Item, value: String? = nil, detail: String? = nil,
+                  toggles: Bool = false) -> OverviewItem {
             let shown = value ?? item.value
             let split = DayStatsContent.split(shown)
             var spoken = "\(label), \(item.available ? DayStatsContent.speakable(shown) : "not available")"
@@ -269,7 +291,8 @@ struct DashboardContent: Equatable {
             if p.isStale && item.available { spoken += ", last known" }
             return OverviewItem(id: key, destination: id, label: label, value: item.available ? split.value : Self.noValue,
                                 unit: item.available ? split.unit : nil, badge: item.estimated ? "Est." : nil,
-                                detail: detail, tone: tone(item), levelWord: item.levelWord, spoken: spoken)
+                                detail: detail, tone: tone(item), levelWord: item.levelWord, spoken: spoken,
+                                togglesOnTap: toggles)
         }
         // "4.5 u · 45 g · 8:00 AM": the amount leads; the bar says how long ago, as the desktop does.
         let bolusParts = pin.lastBolusText.components(separatedBy: " · ")
@@ -280,47 +303,66 @@ struct DashboardContent: Equatable {
             : nil
         let bolusAgo = bolus.available ? (i.lastBolusAgeText.isEmpty ? bolusWhen : i.lastBolusAgeText) : nil
 
+        var largeTiles: [OverviewItem] = []
         var topBar: [OverviewItem] = []
         var bottomBar: [OverviewItem] = []
         if i.showsPump {
+            // Every item the board can show; the user's Home layout picks where each goes.
+            var board: [BoardLayout.Item: OverviewItem] = [:]
             let iob = metricItem(.iob, "IOB", iobM, detail: iobDetail, spokenLabel: "Insulin on board")
-            topBar.append(OverviewItem(id: "iob", destination: .iob, label: iob.label, value: iob.value, unit: iob.unit, badge: iob.badge,
-                                       detail: iobDetail, tone: iob.tone, levelWord: nil,
+            board[.iob] = OverviewItem(id: "iob", destination: .iob, label: iob.label, value: iob.value, unit: iob.unit, badge: iob.badge,
+                                       detail: iobDetail, tone: iobTone, levelWord: nil,
                                        spoken: "Insulin on board, \(iobItem.available ? DayStatsContent.speakable(iobItem.value) : "not available")"
-                                         + (iobItem.estimated ? ", estimated" : "")
-                                         + ", \(DayStatsContent.speakable(iobSpokenDetail).lowercased())"))
-            topBar.append(tile("bolus", .bolus, "Bolus", bolus, value: bolusAmount, detail: bolusAgo))
-            topBar.append(tile("battery", .battery, "Battery", battery))
+                                         + ", \(DayStatsContent.speakable(iobSpokenDetail).lowercased())")
+            board[.bolus] = tile("bolus", .bolus, "Bolus", bolus, value: bolusAmount, detail: bolusAgo)
+            board[.battery] = tile("battery", .battery, "Pump charge", battery)
             let age = Self.pumpAgeTier(minutes: pumpAge == nil ? -1 : i.pumpDataAgeMinutes, timeUnknown: pin.pumpDataTimeIsUpload,
                                        uploadIntervalMinutes: pin.uploadIntervalMinutes)
-            topBar.append(OverviewItem(
+            board[.pumpData] = OverviewItem(
                 id: "pumpdata", destination: .sync, label: "Pump data", value: pumpAge ?? Self.noValue,
                 unit: nil, badge: nil, detail: nil, tone: age.tone, levelWord: age.word,
                 spoken: pumpAge.map { "Pump data, \(DayStatsContent.speakable($0))\(age.word.map { ", \($0.lowercased())" } ?? "")" }
-                    ?? "Pump data, not available"))
+                    ?? "Pump data, not available")
 
-            bottomBar.append(tile("site", .site, "Site", site))
-            bottomBar.append(tile("sensor", .sensor, "Sensor", sensor))
+            // Each switches between "2d 4h ago" and "22h left" when tapped; its card opens from a long press.
+            board[.site] = tile("site", .site, "Site", i.siteShowsDue ? siteDue : site, toggles: true)
+            board[.sensor] = tile("sensor", .sensor, "Sensor", i.sensorShowsDue ? sensorDue : sensor, toggles: true)
             // Carbs come from the pump's report: grey and "Delayed" with it.
-            bottomBar.append(metricItem(.carbs, "Carbs", carbsM,
-                                        detail: carbsM.available
-                                          ? (carbsM.subtitleIsWarning ? "Delayed" : nil)
-                                          : (i.carbsText != Self.noValue && !i.carbsCoverToday ? "No data today" : "No pump data"),
-                                        spokenLabel: "Carbs today"))
-            bottomBar.append(tile("insulin", .reservoir, "Insulin", reservoir,
-                                  detail: reservoir.available && reservoir.detail != nil ? reservoir.detail : nil))
-            bottomBar.append(average)
+            board[.carbs] = metricItem(.carbs, "Carbs", carbsM,
+                                       detail: carbsM.available
+                                         ? (carbsM.subtitleIsWarning ? "Delayed" : nil)
+                                         : (i.carbsText != Self.noValue && !i.carbsCoverToday ? "No data today" : "No pump data"),
+                                       spokenLabel: "Carbs today")
+            board[.insulin] = tile("insulin", .reservoir, "Cartridge", reservoir,
+                                   detail: reservoir.available && reservoir.detail != nil ? reservoir.detail : nil)
+            board[.average] = average
+            board[.timeInRange] = timeInRange
+            // Basal and Control-IQ are on the insulin-on-board card; the upload time is on the sync card.
+            let basalItem = pumpItem("basal"), controlIqItem = pumpItem("controliq"), uploadItem = pumpItem("upload")
+            board[.basal] = tile("basal", .iob, "Basal", basalItem)
+            board[.controlIq] = tile("controliq", .iob, "Control-IQ", controlIqItem,
+                                     detail: controlIqItem.available ? controlIqItem.detail : nil)
+            board[.lastUpload] = tile("upload", .sync, "Upload", uploadItem)
+
+            largeTiles = i.board.items(in: .large).compactMap { board[$0] }
+            topBar = i.board.items(in: .top).compactMap { board[$0] }
+            bottomBar = i.board.items(in: .bottom).compactMap { board[$0] }
         } else {
             bottomBar = [average, timeInRange]
         }
+        self.largeTiles = largeTiles
         self.topBar = topBar
         self.bottomBar = bottomBar
-        // Glucose opens from the hero; every other card from its bar item.
-        self.reachable = Set([CardID.glucose] + (topBar + bottomBar).map(\.destination))
+        // Glucose opens from the hero; every other card from its board item.
+        self.reachable = Set([CardID.glucose] + (largeTiles + topBar + bottomBar).map(\.destination))
 
         // MARK: detail cards
 
         var cards: [Card] = []
+        /// "22h left · 10:00 AM", or "---" when the start time is not known.
+        func dueValue(_ item: PumpStatusContent.Item, _ clock: String) -> String {
+            item.available ? ([item.value, clock].filter { !$0.isEmpty }.joined(separator: " · ")) : Self.noValue
+        }
         let h = i.hero
 
         // 1. Glucose
@@ -400,7 +442,7 @@ struct DashboardContent: Equatable {
             let basal = pumpItem("basal"), controlIq = pumpItem("controliq"), extended = pumpItem("extended")
             var iobRows: [Row] = [
                 Row(id: "basis", label: "Basis",
-                    value: iobM.available ? (iobItem.estimated ? "Estimated from the pump's last report" : "Reported by the pump") : Self.noValue,
+                    value: iobM.available ? "Reported by the pump" : Self.noValue,
                     tone: iobM.available ? .normal : .muted),
                 Row(id: "basal", label: "Basal rate", value: basal.value, tone: tone(basal)),
                 Row(id: "controliq", label: "Control-IQ",
@@ -414,8 +456,9 @@ struct DashboardContent: Equatable {
             }
             cards.append(Card(
                 id: .iob, title: CardID.iob.title, symbol: CardID.iob.symbol,
-                value: iobM.value, unit: iobM.unit, badge: iobM.badge, tone: metricTone(iobM), levelWord: nil,
-                summary: iobM.subtitle, timestamp: iobM.available ? pumpAsOf : nil,
+                value: iobM.value, unit: iobM.unit, badge: iobM.badge, tone: iobTone, levelWord: nil,
+                summary: iobM.subtitle,
+                timestamp: iobM.available && !pin.iobClockText.isEmpty ? "Pump report at \(pin.iobClockText)" : nil,
                 rows: iobRows, lists: [], note: p.staleNotice,
                 spoken: "Insulin on board, \(iobM.spokenValue)"
             ))
@@ -528,9 +571,12 @@ struct DashboardContent: Equatable {
                         tone: h.delayed || !h.hasReading ? .caution : .normal),
                 ] + (i.readingAgeText.isEmpty ? [] : [
                     Row(id: "source", label: "Source", value: "CGM via pump upload"),
-                ]),
+                ]) + [
+                    Row(id: "due", label: "Sensor due", value: dueValue(sensorDue, pin.sensorDueClockText), tone: tone(sensorDue)),
+                    Row(id: "life", label: "Sensor life", value: PumpStatusContent.days(pin.sensorDays)),
+                ],
                 lists: [],
-                note: "The session start comes from the pump's log; \"---\" means it is not known or no session is running.",
+                note: "The session start comes from the pump's log; \"---\" means it is not known or no session is running. Sensor life is set in Settings.",
                 spoken: "Sensor started, \(sensor.available ? DayStatsContent.speakable(sensor.value) : "not available")"
             ))
 
@@ -544,9 +590,13 @@ struct DashboardContent: Equatable {
                 id: .site, title: CardID.site.title, symbol: CardID.site.symbol,
                 value: site.value, unit: nil, badge: nil, tone: tone(site), levelWord: nil,
                 summary: site.available ? "Changed \(site.value)" : "No site change in the pump log",
-                timestamp: nil, rows: [],
+                timestamp: nil,
+                rows: [
+                    Row(id: "due", label: "Next change", value: dueValue(siteDue, pin.siteDueClockText), tone: tone(siteDue)),
+                    Row(id: "interval", label: "Change every", value: PumpStatusContent.days(pin.siteChangeDays)),
+                ],
                 lists: [ListSection(title: "Site changes, last 24 hours", items: siteChanges, empty: "None in the last 24 hours")],
-                note: "A change made since the pump's last report shows after its next upload.",
+                note: "A change made since the pump's last report shows after its next upload. The interval is set in Settings.",
                 spoken: "Infusion site changed, \(site.available ? DayStatsContent.speakable(site.value) : "not available")"
             ))
         }

@@ -16,16 +16,29 @@ extension DashboardContent.Tone {
 /// One bar of the board: compact items, label and value on one line, as on
 /// the desktop. Items keep their own widths and wrap onto another row when
 /// the next one doesn't fit; each row then shares what is left, so the bar
-/// runs edge to edge. Tapping an item opens its detail card.
+/// runs edge to edge. Tapping an item opens its detail card; an item that
+/// switches what it shows (Site, Sensor) switches instead, and its card opens
+/// from a long press or the VoiceOver action "Show details".
 struct BarStack: View {
     let items: [DashboardContent.OverviewItem]
     let onOpen: (DashboardContent.CardID) -> Void
+    /// Called with the item's id when an item with togglesOnTap is tapped.
+    var onToggle: ((String) -> Void)? = nil
 
     var body: some View {
         FlowRow(spacing: Self.spacing, rowSpacing: Self.spacing) {
             ForEach(items) { item in
-                BarItem(item: item, accent: Self.accent(item.destination),
-                        highlighted: item.destination == .iob) { onOpen(item.destination) }
+                if item.togglesOnTap, let onToggle {
+                    BarItem(item: item, accent: Self.accent(item), highlighted: Self.isIob(item),
+                            hint: "Switches between time since the last change and time until the next") { onToggle(item.id) }
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.pillRadius, style: .continuous))
+                        .contextMenu {
+                            Button("Show details", systemImage: "info.circle") { onOpen(item.destination) }
+                        }
+                        .accessibilityAction(named: "Show details") { onOpen(item.destination) }
+                } else {
+                    BarItem(item: item, accent: Self.accent(item), highlighted: Self.isIob(item)) { onOpen(item.destination) }
+                }
             }
         }
         // Let the bars grow for low-vision text sizes: FlowRow gives each pill
@@ -37,14 +50,15 @@ struct BarStack: View {
 
     static let spacing: CGFloat = 6
 
-    /// The value's colour while current, as on the desktop board.
-    static func accent(_ id: DashboardContent.CardID) -> Color {
-        switch id {
-        case .iob: return Palette.accent
-        case .timeInRange: return Palette.zone("InRange").ink
-        default: return Palette.textPrimary
-        }
+    /// The value's colour while current, as on the desktop board. By the
+    /// item, not its card: Basal and Control-IQ open the IOB card too.
+    static func accent(_ item: DashboardContent.OverviewItem) -> Color {
+        if isIob(item) { return Palette.accent }
+        return item.destination == .timeInRange ? Palette.zone("InRange").ink : Palette.textPrimary
     }
+
+    /// Insulin on board, the one item drawn blue-tinted.
+    static func isIob(_ item: DashboardContent.OverviewItem) -> Bool { item.id == "iob" }
 }
 
 /// A desktop-board pill: "IOB 0.36 u EST", "BOLUS 3.89 u · 1h ago",
@@ -54,6 +68,8 @@ struct BarItem: View {
     let item: DashboardContent.OverviewItem
     var accent: Color = Palette.textPrimary
     var highlighted = false
+    /// What a tap does, for VoiceOver.
+    var hint = "Shows details"
     let onOpen: () -> Void
 
     private var shape: RoundedRectangle {
@@ -105,11 +121,141 @@ struct BarItem: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.spoken)
-        .accessibilityHint("Shows details")
+        .accessibilityHint(hint)
     }
 
     /// Compact, as on the desktop board, but a 44-pt tap target.
     static let height: CGFloat = 44
+}
+
+/// The board's large tiles: the values checked most, big enough to read at
+/// arm's length. Up to three to a row, sharing the width equally; more start
+/// a new row. At accessibility text sizes each tile takes a row of its own.
+/// Tapping a tile opens its card; Site and Sensor switch instead, as in the bars.
+struct GlanceTiles: View {
+    let items: [DashboardContent.OverviewItem]
+    let onOpen: (DashboardContent.CardID) -> Void
+    var onToggle: ((String) -> Void)? = nil
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var columns: Int {
+        max(1, min(items.count, typeSize.isAccessibilitySize ? 1 : 3))
+    }
+
+    private var rows: [[DashboardContent.OverviewItem]] {
+        stride(from: 0, to: items.count, by: columns).map { Array(items[$0..<min($0 + columns, items.count)]) }
+    }
+
+    var body: some View {
+        VStack(spacing: BarStack.spacing) {
+            ForEach(rows, id: \.first?.id) { row in
+                HStack(spacing: BarStack.spacing) {
+                    ForEach(row) { item in
+                        tile(item)
+                    }
+                    // A short last row keeps the same tile width as the rows above.
+                    ForEach(0..<(columns - row.count), id: \.self) { _ in
+                        Color.clear.frame(maxWidth: .infinity)
+                    }
+                }
+                // Tiles in a row share the tallest one's height.
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    @ViewBuilder
+    private func tile(_ item: DashboardContent.OverviewItem) -> some View {
+        if item.togglesOnTap, let onToggle {
+            GlanceTile(item: item, accent: BarStack.accent(item), highlighted: BarStack.isIob(item),
+                       hint: "Switches between time since the last change and time until the next") { onToggle(item.id) }
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous))
+                .contextMenu {
+                    Button("Show details", systemImage: "info.circle") { onOpen(item.destination) }
+                }
+                .accessibilityAction(named: "Show details") { onOpen(item.destination) }
+        } else {
+            GlanceTile(item: item, accent: BarStack.accent(item), highlighted: BarStack.isIob(item)) { onOpen(item.destination) }
+        }
+    }
+}
+
+/// One large tile: the label, the value in a big numeral, and one line for an
+/// estimate mark, a tier word or a short detail. The same tones and words as a
+/// bar pill, only larger.
+struct GlanceTile: View {
+    let item: DashboardContent.OverviewItem
+    var accent: Color = Palette.textPrimary
+    var highlighted = false
+    /// What a tap does, for VoiceOver.
+    var hint = "Shows details"
+    let onTap: () -> Void
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous)
+    }
+
+    private var hasStatus: Bool {
+        item.badge != nil || item.levelWord != nil || item.detail != nil
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(item.label)
+                    .font(.caption.weight(.medium))
+                    .textCase(.uppercase)
+                    .tracking(0.5)
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                HStack(alignment: .firstTextBaseline, spacing: item.unit == "%" ? 1 : Spacing.tight) {
+                    Text(item.value)
+                        .font(Typography.numeral(.largeTitle, weight: .bold))
+                        .foregroundStyle(item.tone.color(normal: accent))
+                    if let unit = item.unit {
+                        Text(unit)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Palette.textSecondary)
+                    }
+                }
+                .lineLimit(1)
+                // A long value ("2d 4h ago") shrinks to fit rather than truncating.
+                .minimumScaleFactor(0.5)
+                if hasStatus {
+                    HStack(spacing: Spacing.xxs) {
+                        if let badge = item.badge {
+                            TagBadge(text: badge)
+                        }
+                        if let word = item.levelWord {
+                            LevelTag(word: word, critical: item.tone == .critical)
+                        }
+                        if let detail = item.detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(item.tone == .caution || item.tone == .critical
+                                                 ? item.tone.color() : Palette.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Spacing.s)
+            .frame(maxWidth: .infinity, minHeight: Self.minHeight, maxHeight: .infinity, alignment: .topLeading)
+            .background(highlighted ? Palette.accentSurface : Palette.card, in: shape)
+            .overlay(shape.strokeBorder(highlighted ? Palette.accentEdge : Palette.edgeHighlight, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.spoken)
+        .accessibilityHint(hint)
+    }
+
+    static let minHeight: CGFloat = 88
 }
 
 /// Items at their own widths, wrapping onto a new row when the next one

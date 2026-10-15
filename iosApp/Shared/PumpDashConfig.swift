@@ -88,6 +88,46 @@ enum PumpDashConfig {
         UserDefaults.standard.set(on, forKey: "units.mmol")
     }
 
+    // MARK: consumables
+
+    /// Days between infusion site changes that Home's Site countdown can run to.
+    static let siteChangeDayChoices = [1, 2, 3]
+    /// Days of sensor life: 10 (Dexcom G6 and G7) or 15 (15-day sensors).
+    static let sensorDayChoices = [10, 15]
+    /// The shared module's defaults (DisplayModelBuilder): three days, ten days.
+    static let defaultSiteChangeDays = 3
+    static let defaultSensorDays = 10
+
+    static var siteChangeDays: Int {
+        let days = UserDefaults.standard.integer(forKey: "consumables.siteDays")
+        return siteChangeDayChoices.contains(days) ? days : defaultSiteChangeDays
+    }
+
+    static func setSiteChangeDays(_ days: Int) {
+        UserDefaults.standard.set(days, forKey: "consumables.siteDays")
+    }
+
+    static var sensorDays: Int {
+        let days = UserDefaults.standard.integer(forKey: "consumables.sensorDays")
+        return sensorDayChoices.contains(days) ? days : defaultSensorDays
+    }
+
+    static func setSensorDays(_ days: Int) {
+        UserDefaults.standard.set(days, forKey: "consumables.sensorDays")
+    }
+
+    /// Home's Site and Sensor show the time until the next change instead of
+    /// the time since the last; each is switched by tapping it.
+    static let siteShowsDueKey = "home.siteShowsDue"
+    static let sensorShowsDueKey = "home.sensorShowsDue"
+
+    /// Back to a new install's intervals and Home's usual "since" view (Delete all data).
+    static func clearConsumables() {
+        for key in ["consumables.siteDays", "consumables.sensorDays", siteShowsDueKey, sensorShowsDueKey] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
     // MARK: first run
 
     /// The version of the not-for-medical-use notice shown on first run. Raise

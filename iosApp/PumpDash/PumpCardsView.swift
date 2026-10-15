@@ -137,7 +137,8 @@ extension PumpStatusContent.Input {
             insulinLevel: d.insulinLevel,
             insulinIsEstimated: d.insulinIsEstimated,
             iobText: d.iobText,
-            iobIsEstimated: d.iobIsEstimated,
+            iobAgeTier: d.iobAgeTier,
+            iobAgeText: d.iobAgeText,
             basalText: d.basalText,
             controlIqText: d.controlIqText,
             userModeText: d.userModeText,
@@ -155,12 +156,20 @@ extension PumpStatusContent.Input {
             pumpDataTimeIsUpload: d.pumpDataTimeIsUpload,
             lastUploadClockText: d.lastUploadClockText,
             pumpCheckedText: d.pumpCheckedText,
-            iobWithheld: d.iobWithheld,
             insulinAtFloor: d.insulinAtFloor,
             insulinRoundsToZero: d.insulinRoundsToZero,
             lastBolusDayText: d.lastBolusDayText,
             uploadCadenceText: d.pumpUploadCadenceText,
-            uploadIntervalMinutes: Int(d.pumpUploadCadenceMinutes)
+            uploadIntervalMinutes: Int(d.pumpUploadCadenceMinutes),
+            siteDueText: d.siteDueText,
+            siteDueLevel: d.siteDueLevel,
+            siteDueClockText: d.siteDueClockText,
+            sensorDueText: d.sensorDueText,
+            sensorDueLevel: d.sensorDueLevel,
+            sensorDueClockText: d.sensorDueClockText,
+            siteChangeDays: Int(d.siteChangeDays),
+            sensorDays: Int(d.sensorDays),
+            iobClockText: d.iobClockText
         )
     }
 }

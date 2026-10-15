@@ -1,7 +1,6 @@
 package com.pumpdash.app
 
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -35,14 +34,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep glucose, insulin and the Tandem sign-in page out of the recents
-        // thumbnail and screenshots.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             PumpDashTheme {
                 Root(vm)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
     }
 }
 
@@ -67,7 +67,6 @@ private fun Root(vm: AppViewModel) {
     }
 
     if (state.screen != Screen.Dashboard) {
-        BackHandler { vm.show(if (state.screen == Screen.AboutNumbers) Screen.Settings else Screen.Dashboard) }
     }
 
     // First run: the notice must be agreed, then Tandem connected (or Demo Mode

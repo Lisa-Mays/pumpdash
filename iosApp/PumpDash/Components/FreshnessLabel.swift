@@ -13,6 +13,8 @@ struct FreshnessLabel: View {
         case late(critical: Bool)
         /// Nothing to date: no data, or not checked yet.
         case unavailable
+        /// Coloured by the shared AgeTier: green, yellow or red.
+        case age(AgeTier)
     }
 
     let text: String
@@ -25,6 +27,7 @@ struct FreshnessLabel: View {
         case .current, .unavailable: return Palette.textSecondary
         case .stale: return Palette.caution
         case .late(let critical): return critical ? Palette.critical : Palette.caution
+        case .age(let tier): return Palette.age(tier)
         }
     }
 
@@ -34,6 +37,9 @@ struct FreshnessLabel: View {
         case .current: return "clock"
         case .stale: return "clock.badge.exclamationmark"
         case .late(let critical): return critical ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill"
+        case .age(.fresh): return "clock"
+        case .age(.aging): return "clock.badge.exclamationmark"
+        case .age(.old): return "exclamationmark.triangle.fill"
         }
     }
 

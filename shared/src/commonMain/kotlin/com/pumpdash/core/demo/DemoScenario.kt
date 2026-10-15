@@ -56,8 +56,17 @@ object DemoScenario {
     const val DISCLAIMER: String =
         "Demo Mode: every value on this screen is sample data, not a real reading. " + DisplayModelBuilder.DISCLAIMER
 
-    /** The dashboard as Demo Mode shows it at [now], over [windowHours] of chart. */
-    fun display(now: Instant, zone: TimeZone, windowHours: Int): DisplayModel {
+    /**
+     * The dashboard as Demo Mode shows it at [now], over [windowHours] of chart,
+     * with the site and sensor countdowns run to the app's [siteChangeDays] and [sensorDays].
+     */
+    fun display(
+        now: Instant,
+        zone: TimeZone,
+        windowHours: Int,
+        siteChangeDays: Int = DisplayModelBuilder.DEFAULT_SITE_CHANGE_DAYS,
+        sensorDays: Int = DisplayModelBuilder.DEFAULT_SENSOR_DAYS,
+    ): DisplayModel {
         val s = snapshot(now, zone)
         val checked = s.current?.let { minOf(now, it.timestamp + CHECK_AFTER_READING) }
         return DisplayModelBuilder.build(
@@ -72,6 +81,8 @@ object DemoScenario {
             // Uploads every 5 minutes, as with Sugarmate linked: never the hourly suggestion.
             pumpCadence = UPLOAD_EVERY,
             pumpUploadMode = UploadMode.FiveMinute,
+            siteChangeDays = siteChangeDays,
+            sensorDays = sensorDays,
         ).copy(isDemo = true, disclaimer = DISCLAIMER)
     }
 
@@ -117,8 +128,7 @@ object DemoScenario {
             lastUploadTime = upload,
             activeExtendedBolus = null,
             dataTime = dataTime,
-            // Reported a few minutes ago, so shown as the pump said: no estimates.
-            iobEstimated = false,
+            // Reported a few minutes ago, so shown as the pump said: no estimate.
             insulinEstimated = false,
             highThreshold = HIGH,
             lowThreshold = LOW,

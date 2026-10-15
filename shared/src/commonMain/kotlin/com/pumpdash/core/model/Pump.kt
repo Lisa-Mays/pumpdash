@@ -72,11 +72,16 @@ data class PumpStatus(
     /**
      * When the pump last reported, i.e. its newest IOB snapshot (event 81).
      * Tandem's UTC time for it when known, else the pump clock. Estimates
-     * run forward from here, and "Pump data" ages are measured from it.
+     * run forward from here. The pump logs it only every 10 minutes, so
+     * "Pump data" ages are measured from [latestEventTime] when there is one.
      */
     val dataTime: Instant? = null,
-    /** IOB was projected forward from [dataTime], not read off the pump. */
-    val iobEstimated: Boolean = false,
+    /**
+     * Tandem's UTC time of the newest pump event of any type (CGM and basal
+     * land every ~5 minutes): how current the pump feed is. Null from caches
+     * written before it existed, and for logs without UTC times.
+     */
+    val latestEventTime: Instant? = null,
     /** Insulin remaining was projected forward from [dataTime]. */
     val insulinEstimated: Boolean = false,
     /** Pump-profile high glucose threshold, mg/dL. */
