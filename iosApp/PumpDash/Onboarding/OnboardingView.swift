@@ -133,8 +133,7 @@ private struct WelcomeStep: View {
 
     var body: some View {
         OnboardingPage(buttonTitle: "Get Started", action: onContinue) {
-            Emblem(symbol: "waveform.path.ecg")
-            PageTitle("Welcome to PumpDash")
+            WelcomeTitle()
             Text("Caring for someone with diabetes means keeping track of a lot. PumpDash brings the pump and glucose information you check most into one place, so you can see how things are going at a glance.")
                 .textRole(.body, color: Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -157,8 +156,7 @@ private struct NoticeStep: View {
 
     var body: some View {
         OnboardingPage(buttonTitle: "Agree and Continue", buttonEnabled: agreed, action: onAgree) {
-            Emblem(symbol: "exclamationmark.triangle.fill", tint: Palette.caution)
-            PageTitle("Not for medical use")
+            NoticeTitle()
             Text("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
                 .textRole(.body, color: Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -194,12 +192,11 @@ private struct UpdatesStep: View {
             buttonNote: "Press Continue after you've linked Tandem Source in the Sugarmate app to finish setting up PumpDash.",
             action: onContinue
         ) {
-            Emblem(symbol: "clock.arrow.circlepath")
-            PageTitle("How often PumpDash updates")
+            UpdatesTitle()
             Text("PumpDash shows the data your pump uploads to Tandem Source. On its own, a Tandem pump uploads about once an hour, so PumpDash updates roughly hourly.")
                 .textRole(.body, color: Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("For updates around every 5 minutes")
+            Text("To get faster updates")
                 .textRole(.label)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, Spacing.xs)
@@ -209,7 +206,7 @@ private struct UpdatesStep: View {
                 NumberedStep(number: 2, title: "Link Tandem Source",
                              detail: "In Sugarmate, link your Tandem Source account.")
                 NumberedStep(number: 3, title: "Updates around every 5 minutes",
-                             detail: "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. After that, Sugarmate does not need to be running or even installed.")
+                             detail: "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. This app doesn't depend on Sugarmate to function. This step is optional if you want faster updates.")
             }
             // Get Sugarmate opens Sugarmate by Tandem's page in the App Store app;
             // How to link it opens Sugarmate's help inside PumpDash.
@@ -220,7 +217,7 @@ private struct UpdatesStep: View {
             .font(.body.weight(.semibold))
             .tint(Palette.accent)
             .frame(minHeight: 44)
-            Text("PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red. Settings > Updates has these links too.")
+            Text("PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red to reflect the stale data. Settings > Updates has these links too.")
                 .textRole(.caption)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -232,19 +229,18 @@ private struct ConnectTandemStep: View {
     @State private var showDemoAccount = false
 
     var body: some View {
-        OnboardingPage(buttonTitle: "Sign in with Tandem Source", action: {
+        OnboardingPage(buttonTitle: "Sign in with Tandem Source™", action: {
             model.showTandemSignIn = true
         }) {
-            Emblem(symbol: "cross.vial.fill")
-            PageTitle("Connect Tandem Source")
-            Text("PumpDash reads the data your Tandem pump uploads to your Tandem Source account.")
+            PageTitle("Connect Tandem Source™")
+            Text("PumpDash reads the data your Tandem pump uploads to your Tandem Source™ account.")
                 .textRole(.body, color: Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.m) {
                 FeatureRow(symbol: "person.badge.key", title: "Sign in on Tandem's own page",
                            detail: "Your password goes only to Tandem. PumpDash never sees or stores it.")
                 FeatureRow(symbol: "iphone", title: "Kept on this phone",
-                           detail: "PumpDash keeps Tandem's sign-in session on this iPhone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
+                           detail: "PumpDash keeps Tandem's sign-in information on this iPhone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
                 FeatureRow(symbol: "arrow.triangle.2.circlepath", title: "Updates by itself",
                            detail: "While PumpDash is open it checks Tandem every few minutes for new uploads.")
             }
@@ -289,9 +285,8 @@ struct ConnectDexcomView: View {
             secondaryTitle: "Not now",
             secondaryAction: { model.finishDexcomStep() }
         ) {
-            Emblem(symbol: "drop.fill")
-            PageTitle("Connect Dexcom")
-            Text("Optional. Tandem Source brings glucose only with each pump upload, so when PumpDash relies on Tandem Source alone, the reading on screen can be about 10 minutes old. With Dexcom Share, each reading reaches PumpDash within about a minute.")
+            PageTitle("Connect Dexcom®")
+            Text("With Dexcom Share™ enabled, glucose readings update every 5 minutes. If left disabled, readings from the pump can sometimes be up to 10 minutes old.")
                 .textRole(.body, color: Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.m) {
@@ -300,7 +295,7 @@ struct ConnectDexcomView: View {
                 FeatureRow(symbol: "iphone", title: "Kept on this phone",
                            detail: "Your Dexcom username and password are stored only on this iPhone and sent only to Dexcom, never to us.")
                 FeatureRow(symbol: "arrow.triangle.2.circlepath", title: "The pump stays the backup",
-                           detail: "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source.")
+                           detail: "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source™.")
             }
             .padding(.top, Spacing.xs)
             Text("PumpDash is an independent app. It is not affiliated with, endorsed by or sponsored by Dexcom, Inc.")
@@ -524,6 +519,84 @@ private struct PageTitle: View {
             .foregroundStyle(Palette.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Welcome's title: "Welcome to" over the PumpDash wordmark, which stands in
+/// for the word. One heading for VoiceOver.
+private struct WelcomeTitle: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var cap: CGFloat = Wordmark.capHeight(forFontSize: 34)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Welcome to")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Wordmark(capHeight: cap)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Welcome to PumpDash")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The updates step's title: "How often", then the PumpDash wordmark and
+/// "updates" on their own line, or on two lines when they do not fit side by side.
+private struct UpdatesTitle: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var cap: CGFloat = Wordmark.capHeight(forFontSize: 34)
+
+    private func word(_ text: String) -> some View {
+        Text(text)
+            .font(.largeTitle.weight(.bold))
+            .foregroundStyle(Palette.textPrimary)
+            .lineLimit(1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            word("How often")
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: cap * 0.4) {
+                    Wordmark(capHeight: cap)
+                    word("updates")
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Wordmark(capHeight: cap)
+                    word("updates")
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("How often PumpDash updates")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The notice's title beside its warning symbol: the largest of three title
+/// sizes that fits on one line there, else the smallest, wrapping.
+private struct NoticeTitle: View {
+    private let text = "Not for medical use"
+
+    private func title(_ font: Font, lines: Int?) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(Palette.textPrimary)
+            .lineLimit(lines)
+            .fixedSize(horizontal: false, vertical: lines == nil)
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.m) {
+            Emblem(symbol: "exclamationmark.triangle.fill", tint: Palette.caution)
+            ViewThatFits(in: .horizontal) {
+                title(.title.weight(.bold), lines: 1)
+                title(.title2.weight(.bold), lines: 1)
+                title(.title3.weight(.bold), lines: 1)
+                title(.title3.weight(.bold), lines: nil)
+            }
+            .accessibilityAddTraits(.isHeader)
+        }
     }
 }
 

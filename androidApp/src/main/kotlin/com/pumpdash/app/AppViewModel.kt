@@ -20,7 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Full screens over the tabs. Dashboard is the tabs themselves. */
-enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings, AboutNumbers, HomeLayout, DashboardCards }
+enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings, AboutNumbers, Acknowledgments, HomeLayout, DashboardCards }
 
 /** The four primary destinations, as on the iPhone. */
 enum class AppTab { Home, Trends, Pump, History }
@@ -314,7 +314,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val s = _state.value
         show(
             when (s.screen) {
-                Screen.AboutNumbers, Screen.HomeLayout -> Screen.Settings
+                Screen.AboutNumbers, Screen.Acknowledgments, Screen.HomeLayout -> Screen.Settings
                 Screen.DashboardCards -> if (s.cardEditorFromHome) Screen.Dashboard else Screen.Settings
                 Screen.DexcomSignIn -> if (s.dexcomSignInFromSettings) Screen.Settings else Screen.Dashboard
                 else -> Screen.Dashboard

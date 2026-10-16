@@ -193,6 +193,7 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink("About the numbers") { AboutNumbersView() }
+                    NavigationLink("Acknowledgments") { AcknowledgmentsView() }
                     if let url = PumpDashConfig.termsURL { WebPageLink("Terms of Use", destination: url) }
                     if let url = PumpDashConfig.supportURL { WebPageLink("Support", destination: url) }
                     LabeledContent("Version") {
@@ -201,7 +202,7 @@ struct SettingsView: View {
                     Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.")
                         .textRole(.caption)
                 } header: {
-                    ListHeader(text: "About")
+                    ListHeader(text: "About PumpDash")
                 }
                 .clinicalRow()
 

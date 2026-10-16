@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pumpdash.app.AppViewModel
 import com.pumpdash.app.Screen
 import com.pumpdash.app.UiState
@@ -93,8 +94,8 @@ fun checkContent(d: DisplayModel?, refreshing: Boolean): CheckStatusContent = Ch
 /**
  * The centre of Home's top bar. Once the pump data on screen is over 15
  * minutes old it says so in red ("Pump data 20 minutes ago", the same time as
- * PUMP DATA on the board); otherwise it is the title, Home, as on the other
- * tabs. In Demo Mode it says "Sample data".
+ * PUMP DATA on the board); otherwise it shows the PumpDash wordmark. In Demo
+ * Mode it says "Sample data".
  */
 @Composable
 fun FreshnessLine(state: UiState) {
@@ -111,7 +112,8 @@ fun FreshnessLine(state: UiState) {
     }
     val c = checkContent(state.display, state.refreshing)
     if (!c.showsOnHome) {
-        BarTitle("Home")
+        // Recent pump data needs no line: the bar shows the PumpDash wordmark, as small as the bar's title text.
+        Wordmark(capHeightOf(Type.body.first.sp), Modifier.semantics(mergeDescendants = true) { heading() })
         return
     }
     val kind = c.ageTier?.let { FreshnessKind.Age(it) } ?: FreshnessKind.of(c.freshness)

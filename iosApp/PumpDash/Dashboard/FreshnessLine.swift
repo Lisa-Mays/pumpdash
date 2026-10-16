@@ -3,7 +3,7 @@ import PumpDashCore
 
 /// The centre of Home's navigation bar once the pump data on screen is over 15
 /// minutes old: "Pump data 20 minutes ago" in red, the same time as PUMP DATA
-/// on the board. Until then HomeView leaves the bar to its title, Home (see
+/// on the board. Until then HomeView shows the PumpDash wordmark there (see
 /// `shows`). A refresh in progress adds a spinner beside it and never hides
 /// the time.
 struct FreshnessLine: View {
@@ -26,7 +26,7 @@ struct FreshnessLine: View {
         ))
     }
 
-    /// Whether Home's bar shows this line rather than its title.
+    /// Whether Home's bar shows this line rather than the wordmark.
     var shows: Bool { content.showsOnHome }
 
     var body: some View {
