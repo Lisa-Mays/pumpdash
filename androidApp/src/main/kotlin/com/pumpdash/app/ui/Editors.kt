@@ -1,6 +1,10 @@
 package com.pumpdash.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,17 +75,29 @@ fun CardEditorScreen(state: UiState, vm: AppViewModel) {
                 rows = layout.order.mapIndexed { n, id ->
                     {
                         val hidden = layout.isHidden(id)
+                        val caption = when {
+                            hidden -> "Hidden from Home"
+                            id.needsPump && !connected -> "Appears once your pump is connected"
+                            else -> null
+                        }
                         Row(
                             Modifier.listRow(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(Spacing.s),
                         ) {
                             Icon(Symbols.of(id.symbol), null, Modifier.width(22.dp).size(20.dp), tint = if (hidden) Palette.textTertiary else Palette.textSecondary)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                                RoleText(id.title, TextRole.Body, color = if (hidden) Palette.textSecondary else Palette.textPrimary)
-                                when {
-                                    hidden -> RoleText("Hidden from Home", TextRole.Caption)
-                                    id.needsPump && !connected -> RoleText("Appears once your pump is connected", TextRole.Caption)
+                            // The title and its switch are one control, read as the card's name and caption, as on the iPhone.
+                            Row(
+                                Modifier
+                                    .weight(1f)
+                                    .toggleable(value = !hidden, role = Role.Switch) { show -> change(layout.withHidden(id, !show)) }
+                                    .semantics(mergeDescendants = true) {},
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                                    RoleText(id.title, TextRole.Body, color = if (hidden) Palette.textSecondary else Palette.textPrimary)
+                                    caption?.let { RoleText(it, TextRole.Caption) }
                                 }
                             }
                             MoveArrows(id.title, n > 0, n < layout.order.size - 1, { change(layout.moving(id, -1)) }, { change(layout.moving(id, 1)) })
@@ -89,7 +105,7 @@ fun CardEditorScreen(state: UiState, vm: AppViewModel) {
                                 checked = !hidden,
                                 onCheckedChange = { show -> change(layout.withHidden(id, !show)) },
                                 colors = switchColors(),
-                                modifier = Modifier.semantics { contentDescription = "Show ${id.title} on Home" },
+                                modifier = Modifier.clearAndSetSemantics { },
                             )
                         }
                     }
@@ -149,8 +165,10 @@ private fun PlaceMenu(item: BoardLayout.Item, place: BoardLayout.Place, onPick: 
     Box {
         Row(
             Modifier
-                .clickable(role = Role.DropdownList) { open = true }
-                .semantics { contentDescription = "${item.title}, ${place.choice}. Moves it to another place on Home" },
+                .sizeIn(minHeight = 44.dp)
+                .clickable(role = Role.DropdownList, onClickLabel = "Moves it to another place on Home") { open = true }
+                .padding(horizontal = Spacing.xxs)
+                .semantics { contentDescription = "${item.title}, ${place.choice}" },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(place.choice, color = Palette.accent, style = Type.of(Type.subheadline))

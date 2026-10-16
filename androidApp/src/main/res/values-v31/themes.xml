@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and later: the system splash screen is black too. -->
+    <style name="Theme.PumpDash" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorBackground">@android:color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+    </style>
+
+    <!--
+        The system splash screen: the PumpDash wordmark on black in place of the
+        app icon. Android crops the splash image to a 192dp circle, so the
+        wordmark is 184dp wide in its 288dp box.
+    -->
+    <style name="Theme.PumpDash.Launch">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_wordmark</item>
+    </style>
+</resources>

@@ -90,7 +90,8 @@ data class PumpLogEvent(
             // both never double counts.
             64 to ("LID_BOLUS_REQ1" to listOf("carbAmount", "bg", "bolusId", "bolusType")),
             66 to ("LID_BOLUS_REQ3" to listOf("bolusId", "foodBolusSize", "correctionBolusSize", "totalBolusSize")),
-            // About every 5 minutes: the pump's own IOB, daily basal and battery.
+            // The pump's own IOB, daily basal and battery: every 10 minutes while IOB is
+            // above 0, only on the hour once it is 0 (seen on a Mobi in October 2026).
             81 to ("LID_DAILY_BASAL" to listOf("dailyTotalBasal", "lastBasalRate", "iob", "ibc", "abc", "liPoMV")),
             229 to ("LID_USER_MODE_CHANGE" to listOf("currentUserMode", "previousUserMode")),
             230 to ("LID_CIQ_STATE" to listOf("currentPcm", "closedLoopPreferred", "pumpSuspended", "cgmAvailable", "sufficientClosedLoopParams")),

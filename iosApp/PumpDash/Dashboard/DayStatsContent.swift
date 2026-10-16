@@ -140,9 +140,9 @@ struct DayStatsContent: Equatable {
             iobSubtitle = "No pump data"
         } else if i.iobAgeText.isEmpty {
             // A value with no report time: shown red, never presented as current.
-            iobSubtitle = "Pump report · time unknown"
+            iobSubtitle = "Time unknown"
         } else {
-            iobSubtitle = "Pump report · \(i.iobAgeText)"
+            iobSubtitle = "As of \(i.iobAgeText)"
         }
         let iob = Metric(
             kind: .iob,

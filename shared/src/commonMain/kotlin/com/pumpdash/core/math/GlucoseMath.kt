@@ -123,9 +123,12 @@ object GlucoseMath {
     }
 
     /**
-     * How current the pump feed is, for its age, colour and dimming: the newest
-     * event of any type, else the newest IOB snapshot (only every 10 minutes, so
-     * it read 10-16 minutes old between snapshots), else the last upload.
+     * The Pump Data Timestamp: the pump's own time for the newest data in its log
+     * (the newest event of any type, else the newest IOB snapshot, else the last
+     * upload). Every pump data age and every staleness judgement counts from it
+     * (PUMP DATA, the red line at the top of Home, the Pump screen, dimming), so
+     * they all agree with the timestamp on screen. The upload to Tandem Source
+     * comes a few minutes later and is not used for any of them.
      */
     fun pumpDataTime(pump: PumpStatus): Instant? = pump.latestEventTime ?: pump.dataTime ?: pump.lastUploadTime
 
@@ -135,12 +138,12 @@ object GlucoseMath {
         return !connected || (t != null && now - t > pumpDataStaleAfter(cadence))
     }
 
-    /** "about every 5 minutes" or "about once an hour": the interval [expectedUploadInterval] judges the pump by. */
+    /** "around every 5 minutes" or "about once an hour": the interval [expectedUploadInterval] judges the pump by. */
     fun uploadCadenceText(cadence: Duration?): String {
         val interval = expectedUploadInterval(cadence)
         if (interval >= 45.minutes) return "about once an hour"
         val m = interval.inWholeSeconds.toDouble().div(60).roundToInt().coerceAtLeast(1)
-        return if (m == 1) "about every minute" else "about every $m minutes"
+        return if (m == 1) "around every minute" else "around every $m minutes"
     }
 
     fun averageBg(readings: List<GlucoseReading>): Int? {

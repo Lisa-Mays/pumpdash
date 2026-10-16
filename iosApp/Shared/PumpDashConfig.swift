@@ -19,8 +19,10 @@ enum PumpDashConfig {
     static let supportURL: URL? = URL(string: "https://pumpdash.app/support")
 
     /// Sugarmate, which makes the pump upload to Tandem Source about every 5
-    /// minutes once it is linked to the user's Tandem Source account.
-    static let sugarmateDownloadURL: URL? = URL(string: "https://download.sugarmate.io/")
+    /// minutes once it is linked to the user's Tandem Source account. The
+    /// download link is Sugarmate by Tandem's own App Store page (id1111093108),
+    /// with no tracking parameters; iOS opens it in the App Store app.
+    static let sugarmateDownloadURL: URL? = URL(string: "https://apps.apple.com/app/id1111093108")
     static let sugarmateHelpURL: URL? = URL(string: "https://help.sugarmate.io/collections/2658795-getting-started")
 
     // MARK: demo account
@@ -45,31 +47,6 @@ enum PumpDashConfig {
 
     static func markInstalled() {
         UserDefaults.standard.set(true, forKey: "install.marker")
-    }
-
-    // MARK: upload rhythm
-
-    /// The user says Sugarmate is linked to their Tandem Source account, so the
-    /// pump uploads about every 5 minutes and PumpDash polls to match.
-    static var fiveMinuteUploadsConfirmed: Bool {
-        UserDefaults.standard.bool(forKey: "uploads.fiveMinuteConfirmed")
-    }
-
-    static func setFiveMinuteUploadsConfirmed(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: "uploads.fiveMinuteConfirmed")
-    }
-
-    /// When the hourly-uploads suggestion was last put away; it comes back after a week.
-    static var sugarmatePromptDismissedAt: Date? {
-        UserDefaults.standard.object(forKey: "sugarmatePrompt.dismissedAt") as? Date
-    }
-
-    static func recordSugarmatePromptDismissed() {
-        UserDefaults.standard.set(Date(), forKey: "sugarmatePrompt.dismissedAt")
-    }
-
-    static func clearSugarmatePromptDismissed() {
-        UserDefaults.standard.removeObject(forKey: "sugarmatePrompt.dismissedAt")
     }
 
     static var tandemRegion: String {
@@ -160,5 +137,19 @@ enum PumpDashConfig {
 
     static func setDemoMode(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: "demo.mode")
+    }
+
+    /// The Connect Dexcom step after the Tandem sign-in is finished: signed in
+    /// to Dexcom, or "Not now". Delete all data forgets it.
+    static var dexcomStepDone: Bool {
+        UserDefaults.standard.bool(forKey: "dexcom.stepDone")
+    }
+
+    static func setDexcomStepDone(_ done: Bool) {
+        if done {
+            UserDefaults.standard.set(true, forKey: "dexcom.stepDone")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "dexcom.stepDone")
+        }
     }
 }

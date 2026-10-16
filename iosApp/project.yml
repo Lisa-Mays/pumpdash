@@ -42,7 +42,10 @@ targets:
         # The app is dark-only; declaring it stops the white launch-screen flash
         # on a light-mode phone before the SwiftUI preferredColorScheme applies.
         UIUserInterfaceStyle: Dark
-        UILaunchScreen: {}
+        # Launch screen: the PumpDash wordmark centred on black, as on Android.
+        UILaunchScreen:
+          UIImageName: LaunchWordmark
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.healthcare-fitness

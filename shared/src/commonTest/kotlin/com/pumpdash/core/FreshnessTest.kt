@@ -116,6 +116,7 @@ class FreshnessTest {
         assertEquals("11:56 AM", fresh.lastUploadClockText)
         assertFalse(fresh.pumpDataTimeIsUpload)
 
+        // 21 minutes since the pump's own time is late, though the upload was only 19 minutes ago.
         val late = display(pump = PumpStatus(dataTime = T0 - 21.minutes, lastUploadTime = T0 - 19.minutes))
         assertEquals(Freshness.DELAYED, late.pumpFreshness)
         assertTrue(late.pumpIsStale)
@@ -128,7 +129,7 @@ class FreshnessTest {
         val pump = PumpStatus(dataTime = T0 - 26.minutes, lastUploadTime = T0 - 24.minutes)
         val unknown = display(pump = pump)
         assertEquals(Freshness.DELAYED, unknown.pumpFreshness)
-        assertEquals("about every 5 minutes", unknown.pumpUploadCadenceText)
+        assertEquals("around every 5 minutes", unknown.pumpUploadCadenceText)
         assertEquals("FiveMinute", unknown.pumpUploadMode)
         assertFalse(unknown.pumpUploadsHourly)
 
@@ -137,7 +138,7 @@ class FreshnessTest {
         assertTrue(fast.pumpIsStale)
         assertEquals("Danger", fast.pumpDataLevel)
         assertEquals(5, fast.pumpUploadCadenceMinutes)
-        assertEquals("about every 5 minutes", fast.pumpUploadCadenceText)
+        assertEquals("around every 5 minutes", fast.pumpUploadCadenceText)
 
         val current = display(pump = PumpStatus(dataTime = T0 - 8.minutes, lastUploadTime = T0 - 6.minutes), pumpCadence = 5.minutes)
         assertEquals(Freshness.FRESH, current.pumpFreshness)
@@ -191,7 +192,7 @@ class FreshnessTest {
         assertEquals("on a schedule PumpDash is still learning", learning.pumpUploadCadenceText)
     }
 
-    // --- Disconnected - Stale Data ------------------------------------------------------------
+    // --- Missed Tandem uploads (a flag in the model; the apps show no message for it) ---------
 
     @Test
     fun disconnectedAfterMoreThanTwoMissedTandemUploads() {
@@ -234,14 +235,17 @@ class FreshnessTest {
     }
 
     @Test
-    fun pumpDataAgeFollowsTheNewestEventNotTheTenMinuteSnapshot() {
+    fun pumpDataAgeCountsFromThePumpsOwnTimeNotTheUpload() {
         val pump = PumpStatus(dataTime = T0 - 12.minutes, latestEventTime = T0 - 3.minutes, lastUploadTime = T0 - 1.minutes)
         val d = display(pump = pump)
+        // The Pump Data Timestamp is the newest event in the pump's log: its age, clock, tier and words agree.
         assertEquals("3m ago", d.pumpDataText)
         assertEquals(3, d.pumpDataAgeMinutes)
+        assertEquals("3 minutes ago", d.pumpDataWords)
+        assertTrue(d.pumpDataClockText != d.lastUploadClockText)
         assertEquals(Freshness.FRESH, d.pumpFreshness)
         assertFalse(d.pumpDataTimeIsUpload)
-        // a cache from before the field existed still dates by the snapshot
+        // A cache from before the newest-event field existed dates by the IOB snapshot.
         assertEquals("12m ago", display(pump = pump.copy(latestEventTime = null)).pumpDataText)
     }
 
@@ -346,6 +350,25 @@ class FreshnessTest {
         assertEquals(AgeTier.Aging.name, d.iobAgeTier)
         assertTrue(d.pumpDataClockText.isNotEmpty())
         assertTrue(d.iobClockText.isNotEmpty() && d.iobClockText != d.pumpDataClockText, "${d.iobClockText} vs ${d.pumpDataClockText}")
+    }
+
+    @Test
+    fun iobAtZeroIsCurrentWhileThePumpDataIsUntilABolus() {
+        // The pump reported IOB 0 on the hour, 40 minutes ago; its log is current to 2 minutes ago.
+        val pump = PumpStatus(dataTime = T0 - 40.minutes, latestEventTime = T0 - 2.minutes, lastUploadTime = T0 - 1.minutes)
+        val zero = display(pump = pump, iob = 0.0)
+        assertEquals(AgeTier.Fresh.name, zero.iobAgeTier)
+        assertEquals("2m ago", zero.iobAgeText)
+        // Stale pump data makes the 0 stale too.
+        val old = display(pump = pump.copy(latestEventTime = T0 - 25.minutes), iob = 0.0)
+        assertEquals(AgeTier.Old.name, old.iobAgeTier)
+        // A bolus after the 0 report: the 0 is out of date until the pump reports again.
+        val bolus = com.pumpdash.core.model.BolusEvent(com.pumpdash.core.model.BolusType.Standard, 1.0, null, T0 - 5.minutes)
+        assertEquals(AgeTier.Old.name, display(pump = pump, iob = 0.0, lastBolus = bolus).iobAgeTier)
+        // Above 0 the report's own time counts, as before.
+        val above = display(pump = pump, iob = 0.3)
+        assertEquals("40m ago", above.iobAgeText)
+        assertEquals(AgeTier.Old.name, above.iobAgeTier)
     }
 
     @Test

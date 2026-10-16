@@ -1,6 +1,15 @@
 package com.pumpdash.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.pumpdash.core.dashboard.AgeTier
 import com.pumpdash.core.presentation.ArrowDirection
@@ -150,18 +160,24 @@ fun IconLabel(
  */
 @Composable
 fun DemoBanner() {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(Palette.demo)
             .heightIn(min = 40.dp)
             .padding(horizontal = Metrics.pageInset, vertical = Spacing.xxs)
             .clearAndSetSemantics { contentDescription = "Demo Mode. Every value shown is sample data, not a real reading." },
-        horizontalArrangement = Arrangement.spacedBy(Spacing.s, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        Text("DEMO", color = Palette.onDemo, style = Type.of(Type.title3, FontWeight.Black, tracking = 3f), maxLines = 1, softWrap = false)
-        Text("Sample data · not real readings", color = Palette.onDemo, style = Type.of(Type.subheadline, FontWeight.SemiBold))
+        // Side by side where both fit, else stacked and centred, as on the iPhone.
+        SideBySideOrStacked(
+            gap = Spacing.s,
+            stackedGap = Spacing.tight,
+            arrangement = SideBySide.Center,
+            stackedCentered = true,
+            first = { Text("DEMO", color = Palette.onDemo, style = Type.of(Type.title3, FontWeight.Black, tracking = 3f), maxLines = 1, softWrap = false) },
+            second = { Text("Sample data · not real readings", color = Palette.onDemo, style = Type.of(Type.subheadline, FontWeight.SemiBold), textAlign = TextAlign.Center) },
+        )
     }
 }
 
@@ -180,25 +196,50 @@ fun StatusBanner(
     val fill = if (kind == BannerKind.Critical) Palette.criticalSurface else Palette.cautionSurface
     val shape = RoundedCornerShape(Metrics.tileRadius)
     var m = Modifier.fillMaxWidth().clip(shape).background(fill, shape)
-    if (action != null) m = m.clickable(role = Role.Button, onClickLabel = actionTitle, onClick = action)
-    Row(
-        m.heightIn(min = 44.dp).padding(Spacing.s),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Symbols.of(symbol), null, Modifier.size(20.dp), tint = ink)
-        RoleText(text, TextRole.Callout, Modifier.weight(1f), color = Palette.textPrimary)
-        if (actionTitle != null && action != null) {
-            Text(
-                actionTitle,
-                color = Palette.page,
-                style = Type.of(Type.subheadline, FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .background(Palette.accent, CircleShape)
-                    .padding(horizontal = Spacing.s, vertical = Spacing.xs),
-            )
+    m = if (action != null && actionTitle != null) {
+        // The whole banner is the button: read as the message, with the action as its hint.
+        m.clickable(role = Role.Button, onClickLabel = actionTitle, onClick = action)
+            .clearAndSetSemantics {
+                contentDescription = text
+                role = Role.Button
+                onClick(label = actionTitle) { action(); true }
+            }
+    } else {
+        m.clearAndSetSemantics { contentDescription = text }
+    }
+    val message: @Composable () -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Symbols.of(symbol), null, Modifier.size(20.dp), tint = ink)
+            RoleText(text, TextRole.Callout, Modifier.weight(1f), color = Palette.textPrimary)
+        }
+    }
+    val pill: @Composable () -> Unit = {
+        Text(
+            actionTitle.orEmpty(),
+            color = Palette.page,
+            style = Type.of(Type.subheadline, FontWeight.SemiBold),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier
+                .background(Palette.accent, CircleShape)
+                .padding(horizontal = Spacing.s, vertical = Spacing.xs),
+        )
+    }
+    val hasAction = actionTitle != null && action != null
+    if (hasAction && isAccessibilityTextSize()) {
+        // The action moves under the message at accessibility text sizes.
+        Column(m.heightIn(min = 44.dp).padding(Spacing.s), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            message()
+            pill()
+        }
+    } else {
+        Row(
+            m.heightIn(min = 44.dp).padding(Spacing.s),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) { message() }
+            if (hasAction) pill()
         }
     }
 }
@@ -221,7 +262,15 @@ sealed interface FreshnessKind {
 }
 
 @Composable
-fun FreshnessLabel(text: String, kind: FreshnessKind, modifier: Modifier = Modifier, refreshing: Boolean = false, maxLines: Int = Int.MAX_VALUE) {
+fun FreshnessLabel(
+    text: String,
+    kind: FreshnessKind,
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    maxLines: Int = Int.MAX_VALUE,
+    /** One line that shrinks to 0.8 of its size before it is cut off, as the iPhone's top line. */
+    shrinkToFit: Boolean = false,
+) {
     val color = when (kind) {
         FreshnessKind.Current, FreshnessKind.Unavailable -> Palette.textSecondary
         FreshnessKind.Stale -> Palette.caution
@@ -246,24 +295,56 @@ fun FreshnessLabel(text: String, kind: FreshnessKind, modifier: Modifier = Modif
         } else if (shown.isNotEmpty()) {
             Icon(Symbols.of(symbol), null, Modifier.size(13.dp), tint = color)
         }
-        if (shown.isNotEmpty()) RoleText(shown, TextRole.Caption, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        if (shown.isNotEmpty()) {
+            if (shrinkToFit) {
+                val size = TextRole.Caption.style.fontSize.value
+                androidx.compose.foundation.text.BasicText(
+                    shown,
+                    style = TextRole.Caption.style.copy(color = color),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
+                        minFontSize = (size * 0.8f).sp,
+                        maxFontSize = size.sp,
+                        stepSize = 0.25.sp,
+                    ),
+                )
+            } else {
+                RoleText(shown, TextRole.Caption, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
 /** One choice among a few. */
 data class SegmentOption<T>(val value: T, val label: String, val spoken: String? = null)
 
-/** The desktop board's window pills ("3h 6h 12h 24h"): the chosen one on a blue-tinted pill, each a 44 dp target. */
+/**
+ * The desktop board's window pills ("3h 6h 12h 24h"): the chosen one on a
+ * blue-tinted pill, each a 44 dp target. [title] names the group for
+ * TalkBack; a light selection tick plays when the choice changes.
+ */
 @Composable
-fun <T> PillPicker(options: List<SegmentOption<T>>, selection: T, onSelect: (T) -> Unit) {
+fun <T> PillPicker(options: List<SegmentOption<T>>, selection: T, onSelect: (T) -> Unit, title: String? = null) {
     val shape = RoundedCornerShape(Metrics.pillRadius - 2.dp)
-    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.tight), verticalAlignment = Alignment.CenterVertically) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        Modifier.selectableGroup().semantics { title?.let { contentDescription = it }; isTraversalGroup = true },
+        horizontalArrangement = Arrangement.spacedBy(Spacing.tight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         options.forEach { o ->
             val chosen = o.value == selection
             Box(
                 Modifier
                     .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                    .clickable(role = Role.Tab) { if (!chosen) onSelect(o.value) }
+                    .clickable(role = Role.Tab) {
+                        if (!chosen) {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onSelect(o.value)
+                        }
+                    }
                     .semantics { selected = chosen; contentDescription = o.spoken ?: o.label },
                 contentAlignment = Alignment.Center,
             ) {
@@ -282,13 +363,22 @@ fun <T> PillPicker(options: List<SegmentOption<T>>, selection: T, onSelect: (T) 
     }
 }
 
-/** A native-style segmented control sized to its content. */
+/**
+ * A native-style segmented control sized to its content. [title] names it for
+ * TalkBack ("Units", "Site change"); a light selection tick plays when the
+ * user changes it, the one haptic besides the chart's, as on the iPhone.
+ */
 @Composable
-fun <T> SegmentedPicker(options: List<SegmentOption<T>>, selection: T, onSelect: (T) -> Unit, enabled: Boolean = true) {
+fun <T> SegmentedPicker(options: List<SegmentOption<T>>, selection: T, onSelect: (T) -> Unit, enabled: Boolean = true, title: String? = null) {
     val track = RoundedCornerShape(9.dp)
     val thumb = RoundedCornerShape(7.dp)
+    val haptic = LocalHapticFeedback.current
     Row(
-        Modifier.background(Color(0xFF1F1F23), track).padding(2.dp),
+        Modifier
+            .background(Color(0xFF1F1F23), track)
+            .padding(2.dp)
+            .selectableGroup()
+            .semantics { title?.let { contentDescription = it }; isTraversalGroup = true },
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEach { o ->
@@ -297,19 +387,26 @@ fun <T> SegmentedPicker(options: List<SegmentOption<T>>, selection: T, onSelect:
                 Modifier
                     .clip(thumb)
                     .background(if (chosen) Color(0xFF5A5A5F) else Color.Transparent, thumb)
-                    .clickable(enabled = enabled, role = Role.Tab) { if (!chosen) onSelect(o.value) }
+                    .clickable(enabled = enabled, role = Role.Tab) {
+                        if (!chosen) {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onSelect(o.value)
+                        }
+                    }
                     .semantics { selected = chosen; contentDescription = o.spoken ?: o.label }
+                    .weight(1f, fill = false)
                     .heightIn(min = 30.dp)
                     .widthIn(min = 56.dp)
                     .padding(horizontal = Spacing.s),
                 contentAlignment = Alignment.Center,
             ) {
+                // Wraps inside its segment at large text sizes rather than being cut off.
                 Text(
                     o.label,
                     color = if (enabled) Palette.textPrimary else Palette.textTertiary,
                     style = Type.of(Type.footnote, if (chosen) FontWeight.SemiBold else FontWeight.Medium),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                 )
             }
         }
@@ -345,7 +442,7 @@ fun MetricCard(metric: DayStatsContent.Metric, modifier: Modifier = Modifier) {
     Column(
         modifier
             .surface()
-            .heightIn(min = 116.dp)
+            .heightIn(min = 116.dp * LocalDensity.current.fontScale)
             .padding(Metrics.cardPadding)
             .clearAndSetSemantics { contentDescription = "${metric.spokenLabel}, ${metric.spokenValue}" },
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -355,7 +452,13 @@ fun MetricCard(metric: DayStatsContent.Metric, modifier: Modifier = Modifier) {
             metric.badge?.let { TagBadge(it) }
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(if (metric.unit == "%") 1.dp else Spacing.xxs)) {
-            RoleText(metric.value, TextRole.Metric, color = if (metric.valueIsMuted) Palette.textSecondary else Palette.textPrimary, maxLines = 1)
+            FitText(
+                metric.value,
+                color = if (metric.valueIsMuted) Palette.textSecondary else Palette.textPrimary,
+                size = Type.title.first, line = Type.title.second, weight = FontWeight.SemiBold,
+                minScale = 0.7f,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             metric.unit?.let { RoleText(it, TextRole.Unit, Modifier.padding(bottom = 4.dp)) }
         }
         metric.barFraction?.let { MeterBar(it, Palette.inRange.fill) }
@@ -408,6 +511,17 @@ fun LoadingState(message: String = "Loading") {
     ) {
         CircularProgressIndicator(Modifier.size(22.dp), color = Palette.accent, strokeWidth = 2.dp)
         RoleText(message, TextRole.Caption)
+    }
+}
+
+/** Waiting for the first data, centred on the page. */
+@Composable
+fun LoadingScreen(message: String) {
+    Box(Modifier.fillMaxSize().background(Palette.page), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            CircularProgressIndicator(Modifier.size(22.dp), color = Palette.accent, strokeWidth = 2.dp)
+            RoleText(message, TextRole.Caption)
+        }
     }
 }
 
@@ -485,18 +599,24 @@ val IconRowInset = Spacing.m + 20.dp + Spacing.s
 
 /** A row's padding and minimum height inside a ListSection. */
 fun Modifier.listRow(onClick: (() -> Unit)? = null, enabled: Boolean = true): Modifier {
-    val base = if (onClick != null) this.clickable(enabled = enabled, onClick = onClick) else this
+    val base = if (onClick != null) this.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else this
     return base.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = Spacing.m, vertical = 11.dp)
 }
 
-/** A label with its value on the right: LabeledContent. */
+/**
+ * A label with its value on the right: LabeledContent. When the two do not fit
+ * on one line (a narrow screen or a large text size), the value goes under the
+ * label instead of squeezing it.
+ */
 @Composable
 fun LabeledRow(label: String, value: String, valueColor: Color = Palette.textSecondary, valueRole: TextRole = TextRole.MetricInline) {
-    Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        RoleText(label, TextRole.Body, Modifier.weight(1f, fill = false))
-        Spacer(Modifier.weight(1f))
-        RoleText(value, valueRole, color = valueColor, align = TextAlign.End)
-    }
+    SideBySideOrStacked(
+        modifier = Modifier.listRow().semantics(mergeDescendants = true) {},
+        gap = Spacing.s,
+        stackedGap = Spacing.xxs,
+        first = { RoleText(label, TextRole.Body) },
+        second = { RoleText(value, valueRole, color = valueColor) },
+    )
 }
 
 /** A row that opens a page: its title and a chevron. */
@@ -511,11 +631,15 @@ fun LinkRow(title: String, color: Color = Palette.textPrimary, chevron: Boolean 
 /** A labelled switch row. */
 @Composable
 fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, tint: Color = Palette.accent, enabled: Boolean = true) {
-    Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+    Row(
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange).listRow(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+    ) {
         RoleText(title, TextRole.Body, Modifier.weight(1f), color = if (enabled) Palette.textPrimary else Palette.textTertiary)
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedTrackColor = tint,
@@ -549,21 +673,35 @@ fun InfoRow(
         verticalAlignment = Alignment.Top,
     ) {
         Icon(Symbols.of(symbol), null, Modifier.padding(top = 1.dp).size(20.dp), tint = Palette.marker)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-            RoleText(title, TextRole.Body)
-            if (!subtitle.isNullOrEmpty()) RoleText(subtitle, TextRole.Callout)
+        val titles: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                RoleText(title, TextRole.Body)
+                if (!subtitle.isNullOrEmpty()) RoleText(subtitle, TextRole.Callout)
+            }
         }
         if (value != null || levelWord != null || valueDetail != null) {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                if (value != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-                        RoleText(value, TextRole.MetricInline, color = valueColor, align = TextAlign.End)
-                        badge?.let { TagBadge(it) }
+            // The value block beside the title where both fit, under it where not.
+            SideBySideOrStacked(
+                modifier = Modifier.weight(1f),
+                gap = Spacing.s,
+                stackedGap = Spacing.xxs,
+                centerVertically = false,
+                first = titles,
+                second = {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                        if (value != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                                RoleText(value, TextRole.MetricInline, color = valueColor, align = TextAlign.End)
+                                badge?.let { TagBadge(it) }
+                            }
+                        }
+                        levelWord?.let { LevelTag(it, levelIsCritical) }
+                        valueDetail?.let { RoleText(it, TextRole.Caption, align = TextAlign.End) }
                     }
-                }
-                levelWord?.let { LevelTag(it, levelIsCritical) }
-                valueDetail?.let { RoleText(it, TextRole.Caption, align = TextAlign.End) }
-            }
+                },
+            )
+        } else {
+            Box(Modifier.weight(1f)) { titles() }
         }
     }
 }
@@ -591,7 +729,9 @@ fun FitText(
     androidx.compose.foundation.text.BasicText(
         text,
         modifier = modifier,
-        style = Type.style(size, line, weight, tnum = true).copy(color = color),
+        // Line height relative to the font, so a shrunk value is shorter as well as narrower
+        // and can fit a short space too; at full size it is the same [line].
+        style = Type.style(size, line, weight, tnum = true).copy(color = color, lineHeight = (line / size).em),
         maxLines = 1,
         softWrap = false,
         autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(

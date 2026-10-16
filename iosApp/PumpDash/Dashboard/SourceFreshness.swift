@@ -24,10 +24,10 @@ enum AgeTier: String, Equatable {
     init(shared name: String) { self = AgeTier(rawValue: name) ?? .old }
 }
 
-/// The navigation bar's line: when the app last heard back from Tandem.
-/// This is the app's check, not the age of any
-/// reading; the hero and the pump card carry those. Once Tandem has missed
-/// more than two uploads in a row it reads "Disconnected - Stale Data" in red instead.
+/// The navigation bar's line: how old the pump data on screen is ("Pump data
+/// 20 minutes ago"), in whole minutes, coloured by the IOB rule. It matches the
+/// board's PUMP DATA, not the time of the app's last check. Home shows it only
+/// once it is red (`showsOnHome`); it never says "Disconnected".
 struct CheckStatusContent: Equatable {
 
     struct Input: Equatable {
@@ -39,54 +39,50 @@ struct CheckStatusContent: Equatable {
         var refreshing: Bool
         /// "Tandem": the source the line follows, for VoiceOver.
         var sourceName: String
-        /// The shared module's flag: Tandem has missed more than two uploads in a row.
-        var tandemUpdatesMissed: Bool = false
-        /// The shared module's AgeTier for [checkedText]: the line's colour, by the same rule as IOB.
+        /// The shared module's AgeTier for [checkedText].
         var checkAgeTier: String = AgeTier.old.rawValue
+        /// "just now", "1 minute ago", "3 minutes ago" since the pump data on screen, or "" without it.
+        var pumpDataWords: String = ""
+        /// "9:30 PM", "10/4 9:30 PM", or "": when the pump data on screen is from.
+        var pumpDataClockText: String = ""
+        /// The shared module's AgeTier for [pumpDataWords]: the line's colour, by the same rule as IOB.
+        var pumpDataAgeTier: String = AgeTier.old.rawValue
     }
 
-    /// "Checked just now", "Checked 5 minutes ago", "Disconnected - Stale Data", "Not checked yet", or "Refreshing".
+    /// "Pump data just now", "Pump data 3 minutes ago", "No pump data yet", "Not checked yet", or "Refreshing".
     let text: String
     let freshness: SourceFreshness
     let spoken: String
-    /// Drawn in the critical red: Tandem updates have stopped.
-    let critical: Bool
-    /// The colour of a "Checked ..." line: green to 10 minutes, yellow to 15, red after. Nil otherwise.
+    /// The colour of a "Pump data ..." line: green to 10 minutes, yellow to 15, red after. Nil otherwise.
     let ageTier: AgeTier?
+
+    /// Whether Home shows the line: only once the pump data on screen is red,
+    /// over 15 minutes old. Otherwise Home's bar shows its title.
+    var showsOnHome: Bool { ageTier == .old }
 
     init(_ i: Input) {
         let state = SourceFreshness(shared: i.checkFreshness)
-        // While a refresh is running Tandem may be about to answer (the app was
-        // in the background), so the line waits for it before turning red.
-        if i.tandemUpdatesMissed && !i.refreshing {
-            freshness = .delayed
-            critical = true
+        if i.pumpDataWords.isEmpty {
+            freshness = .unavailable
             ageTier = nil
-            text = "Disconnected - Stale Data"
-            var spoken = "Disconnected, stale data. Tandem has missed more than two updates in a row"
             if !i.checkedText.isEmpty {
-                spoken += ", last successful Tandem check \(DayStatsContent.speakable(i.checkedText))"
-                if !i.checkedClockText.isEmpty { spoken += ", at \(i.checkedClockText)" }
+                text = "No pump data yet"
+            } else {
+                text = i.refreshing ? "Refreshing" : "Not checked yet"
             }
+            var spoken = text
+            if !i.checkedText.isEmpty { spoken += ", last successful \(i.sourceName) check \(DayStatsContent.speakable(i.checkedText))" }
+            if i.refreshing && !i.checkedText.isEmpty { spoken += ", refreshing" }
             self.spoken = spoken
             return
         }
-        critical = false
-        if i.checkedText.isEmpty {
-            freshness = .unavailable
-            ageTier = nil
-            text = i.refreshing ? "Refreshing" : "Not checked yet"
-            spoken = i.refreshing ? "Refreshing" : "Not checked yet"
-            return
-        }
         freshness = state
-        let tier = AgeTier(shared: i.checkAgeTier)
+        let tier = AgeTier(shared: i.pumpDataAgeTier)
         ageTier = tier
-        // Always "Checked" and whole minutes; the colour says when it is getting old.
-        text = "Checked \(i.checkedText)"
-        let check = "successful \(i.sourceName) check \(DayStatsContent.speakable(i.checkedText))"
-        var spoken = tier == .fresh ? "Last \(check)" : "Checks delayed, last \(check)"
-        if !i.checkedClockText.isEmpty { spoken += ", at \(i.checkedClockText)" }
+        // Whole minutes since the pump data on screen; the colour says when it is getting old.
+        text = "Pump data \(i.pumpDataWords)"
+        var spoken = (tier == .fresh ? "Pump data from " : "Pump data delayed, from ") + DayStatsContent.speakable(i.pumpDataWords)
+        if !i.pumpDataClockText.isEmpty { spoken += ", at \(i.pumpDataClockText)" }
         if i.refreshing { spoken += ", refreshing" }
         self.spoken = spoken
     }

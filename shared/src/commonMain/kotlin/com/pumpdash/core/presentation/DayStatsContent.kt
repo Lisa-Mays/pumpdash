@@ -149,8 +149,8 @@ class DayStatsContent(i: Input) {
         val iobSubtitle = when {
             !iobAvailable -> "No pump data"
             // A value with no report time: shown red, never presented as current.
-            i.iobAgeText.isEmpty() -> "Pump report · time unknown"
-            else -> "Pump report · ${i.iobAgeText}"
+            i.iobAgeText.isEmpty() -> "Time unknown"
+            else -> "As of ${i.iobAgeText}"
         }
         val iob = Metric(
             kind = Kind.Iob,

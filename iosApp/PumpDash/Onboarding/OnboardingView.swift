@@ -2,9 +2,10 @@ import SwiftUI
 
 /// Where the app opens: a blank page for the moment it takes to read the
 /// saved sign-in, the first-run steps until the medical-use notice is agreed
-/// and Tandem Source is connected (or Demo Mode is on), then the dashboard.
+/// and Tandem Source is connected (or Demo Mode is on), the Connect Dexcom
+/// step once after that, then the dashboard.
 enum AppEntry: Equatable {
-    case launching, onboarding, dashboard
+    case launching, onboarding, connectDexcom, dashboard
 }
 
 /// The app's root. The Tandem sign-in and Settings sheets are presented here,
@@ -12,7 +13,6 @@ enum AppEntry: Equatable {
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Group {
@@ -20,67 +20,105 @@ struct RootView: View {
             case .launching:
                 Palette.page.ignoresSafeArea()
             case .onboarding:
-                // A fresh set of steps whenever the agreement changes (Delete all
-                // data from the sign-in step goes back to Welcome, not the step it was on).
-                OnboardingView().id(model.agreedToNotice)
+                // OnboardingView itself goes back to Welcome when the agreement is
+                // cleared (Delete all data), and keeps its step when the user agrees.
+                OnboardingView()
+            case .connectDexcom:
+                ConnectDexcomView()
             case .dashboard:
                 ContentView()
             }
         }
         .animation(Motion.state(reduceMotion: reduceMotion), value: model.entry)
         .sheet(isPresented: $model.showTandemSignIn) { TandemSignInView().environmentObject(model) }
+        .sheet(isPresented: $model.showDexcomSignIn) { DexcomSignInView().environmentObject(model) }
         .sheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
             SettingsView().environmentObject(model)
-        }
-        // The pump uploads hourly: suggest Sugarmate, which makes it upload every 5 minutes.
-        .alert("Get updates every 5 minutes", isPresented: $model.showSugarmatePrompt) {
-            Button("Get Sugarmate") {
-                model.sugarmatePromptDismissed()
-                if let url = PumpDashConfig.sugarmateDownloadURL { openURL(url) }
-            }
-            Button("How to Link It") {
-                model.sugarmatePromptDismissed()
-                if let url = PumpDashConfig.sugarmateHelpURL { openURL(url) }
-            }
-            Button("I've Linked Sugarmate") { model.setFiveMinuteUploadsConfirmed(true) }
-            Button("Not Now", role: .cancel) { model.sugarmatePromptDismissed() }
-        } message: {
-            Text("Your pump is uploading to Tandem Source about once an hour, so PumpDash can only show new data hourly. Download Sugarmate and link it to your Tandem Source account, and your pump will upload about every 5 minutes.")
         }
     }
 }
 
 /// First run: Welcome, the not-for-medical-use notice the user must agree to,
-/// then Tandem Source sign-in. Once the notice is agreed it is not shown
-/// again (until Delete all data), so signing out later lands on the sign-in step.
+/// how often PumpDash updates (and how Sugarmate makes it faster), then Tandem
+/// Source sign-in. Once the notice is agreed it is not shown again (until
+/// Delete all data), so signing out later lands on the sign-in step.
 struct OnboardingView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    enum Step: Int { case welcome, notice, connect }
+    enum Step: Int, CaseIterable { case welcome, notice, updates, connect }
 
-    /// Nil until the user moves: then the first step not yet done.
+    /// Nil until the user moves: then the step they moved to.
     @State private var chosen: Step?
     @State private var agreed = false
 
     private var step: Step { chosen ?? (model.agreedToNotice ? .connect : .welcome) }
 
-    var body: some View {
-        Group {
-            switch step {
-            case .welcome:
-                WelcomeStep { go(.notice) }
-            case .notice:
-                NoticeStep(agreed: $agreed, onBack: { go(.welcome) }) {
+    /// The steps a swipe reaches: not past the notice until its box is ticked
+    /// (or it was agreed before).
+    private var steps: [Step] {
+        agreed || model.agreedToNotice ? Step.allCases : [.welcome, .notice]
+    }
+
+    /// The step on screen. Swiping on from the ticked notice agrees to it, as
+    /// Agree and Continue does.
+    private var page: Binding<Step> {
+        Binding(
+            get: { step },
+            set: { next in
+                if next.rawValue > Step.notice.rawValue && !model.agreedToNotice {
                     model.agreeToNotice()
-                    go(.connect)
                 }
-            case .connect:
-                ConnectTandemStep()
+                chosen = next
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Back, the step dots and Settings stay in place while the steps slide under them.
+            OnboardingHeader(
+                step: step.rawValue,
+                showsBack: step == .notice,
+                onBack: { go(.welcome) },
+                showsSettings: step == .connect
+            )
+            TabView(selection: page) {
+                ForEach(steps, id: \.self) { item in
+                    stepView(item).tag(item)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+        }
+        .background(Palette.page.ignoresSafeArea())
+        // The notice's box is already ticked when it was agreed before.
+        .onAppear {
+            if model.agreedToNotice { agreed = true }
+        }
+        // Delete all data clears the agreement: start over at Welcome, unticked.
+        .onChange(of: model.agreedToNotice) { _, isAgreed in
+            if !isAgreed {
+                chosen = nil
+                agreed = false
             }
         }
-        .transition(.opacity)
-        .background(Palette.page.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private func stepView(_ item: Step) -> some View {
+        switch item {
+        case .welcome:
+            WelcomeStep { go(.notice) }
+        case .notice:
+            NoticeStep(agreed: $agreed) {
+                model.agreeToNotice()
+                go(.updates)
+            }
+        case .updates:
+            UpdatesStep { go(.connect) }
+        case .connect:
+            ConnectTandemStep()
+        }
     }
 
     private func go(_ next: Step) {
@@ -94,7 +132,7 @@ private struct WelcomeStep: View {
     let onContinue: () -> Void
 
     var body: some View {
-        OnboardingPage(step: 0, buttonTitle: "Get Started", action: onContinue) {
+        OnboardingPage(buttonTitle: "Get Started", action: onContinue) {
             Emblem(symbol: "waveform.path.ecg")
             PageTitle("Welcome to PumpDash")
             Text("Caring for someone with diabetes means keeping track of a lot. PumpDash brings the pump and glucose information you check most into one place, so you can see how things are going at a glance.")
@@ -115,11 +153,10 @@ private struct WelcomeStep: View {
 
 private struct NoticeStep: View {
     @Binding var agreed: Bool
-    let onBack: () -> Void
     let onAgree: () -> Void
 
     var body: some View {
-        OnboardingPage(step: 1, buttonTitle: "Agree and Continue", buttonEnabled: agreed, onBack: onBack, action: onAgree) {
+        OnboardingPage(buttonTitle: "Agree and Continue", buttonEnabled: agreed, action: onAgree) {
             Emblem(symbol: "exclamationmark.triangle.fill", tint: Palette.caution)
             PageTitle("Not for medical use")
             Text("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
@@ -145,12 +182,57 @@ private struct NoticeStep: View {
     }
 }
 
+/// How often PumpDash updates: hourly on the pump's own schedule, about every
+/// 5 minutes once Sugarmate is linked to Tandem Source. Informational only;
+/// PumpDash learns the upload rhythm from the uploads themselves.
+private struct UpdatesStep: View {
+    let onContinue: () -> Void
+
+    var body: some View {
+        OnboardingPage(
+            buttonTitle: "Continue",
+            buttonNote: "Press Continue after you've linked Tandem Source in the Sugarmate app to finish setting up PumpDash.",
+            action: onContinue
+        ) {
+            Emblem(symbol: "clock.arrow.circlepath")
+            PageTitle("How often PumpDash updates")
+            Text("PumpDash shows the data your pump uploads to Tandem Source. On its own, a Tandem pump uploads about once an hour, so PumpDash updates roughly hourly.")
+                .textRole(.body, color: Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("For updates around every 5 minutes")
+                .textRole(.label)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Spacing.xs)
+            VStack(alignment: .leading, spacing: Spacing.m) {
+                NumberedStep(number: 1, title: "Install Sugarmate",
+                             detail: "Download Sugarmate by Tandem from the App Store and sign in.")
+                NumberedStep(number: 2, title: "Link Tandem Source",
+                             detail: "In Sugarmate, link your Tandem Source account.")
+                NumberedStep(number: 3, title: "Updates around every 5 minutes",
+                             detail: "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. After that, Sugarmate does not need to be running or even installed.")
+            }
+            // Get Sugarmate opens Sugarmate by Tandem's page in the App Store app;
+            // How to link it opens Sugarmate's help inside PumpDash.
+            HStack(spacing: Spacing.m) {
+                if let url = PumpDashConfig.sugarmateDownloadURL { Link("Get Sugarmate", destination: url) }
+                if let url = PumpDashConfig.sugarmateHelpURL { WebPageLink("How to link it", destination: url) }
+            }
+            .font(.body.weight(.semibold))
+            .tint(Palette.accent)
+            .frame(minHeight: 44)
+            Text("PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red. Settings > Updates has these links too.")
+                .textRole(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ConnectTandemStep: View {
     @EnvironmentObject private var model: AppModel
     @State private var showDemoAccount = false
 
     var body: some View {
-        OnboardingPage(step: 2, buttonTitle: "Sign in with Tandem Source", showsSettings: true, action: {
+        OnboardingPage(buttonTitle: "Sign in with Tandem Source", action: {
             model.showTandemSignIn = true
         }) {
             Emblem(symbol: "cross.vial.fill")
@@ -192,6 +274,41 @@ private struct ConnectTandemStep: View {
             PolicyLinks()
         }
         .sheet(isPresented: $showDemoAccount) { DemoAccountView().environmentObject(model) }
+    }
+}
+
+/// After the Tandem sign-in, once: offers Dexcom Share for fresher glucose.
+/// Optional. "Not now" goes to the dashboard, and Settings can connect it later.
+struct ConnectDexcomView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        OnboardingPage(
+            buttonTitle: "Sign in to Dexcom",
+            action: { model.showDexcomSignIn = true },
+            secondaryTitle: "Not now",
+            secondaryAction: { model.finishDexcomStep() }
+        ) {
+            Emblem(symbol: "drop.fill")
+            PageTitle("Connect Dexcom")
+            Text("Optional. Tandem Source brings glucose only with each pump upload, so when PumpDash relies on Tandem Source alone, the reading on screen can be about 10 minutes old. With Dexcom Share, each reading reaches PumpDash within about a minute.")
+                .textRole(.body, color: Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Spacing.m) {
+                FeatureRow(symbol: "person.crop.circle.badge.checkmark", title: "The sensor wearer's account",
+                           detail: "Sign in with the Dexcom account the sensor is linked to, not a follower account. In the Dexcom app, Share must be on with at least one follower.")
+                FeatureRow(symbol: "iphone", title: "Kept on this phone",
+                           detail: "Your Dexcom username and password are stored only on this iPhone and sent only to Dexcom, never to us.")
+                FeatureRow(symbol: "arrow.triangle.2.circlepath", title: "The pump stays the backup",
+                           detail: "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source.")
+            }
+            .padding(.top, Spacing.xs)
+            Text("PumpDash is an independent app. It is not affiliated with, endorsed by or sponsored by Dexcom, Inc.")
+                .textRole(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            PolicyLinks()
+        }
+        .padding(.top, Spacing.s)
     }
 }
 
@@ -254,12 +371,13 @@ private struct DemoAccountView: View {
 }
 
 /// Privacy Policy, Terms of Use and Support links, shown on the first-run steps.
+/// Each opens inside PumpDash, with Done to come back to the step.
 private struct PolicyLinks: View {
     var body: some View {
         HStack(spacing: Spacing.m) {
-            if let url = PumpDashConfig.privacyPolicyURL { Link("Privacy Policy", destination: url) }
-            if let url = PumpDashConfig.termsURL { Link("Terms of Use", destination: url) }
-            if let url = PumpDashConfig.supportURL { Link("Support", destination: url) }
+            if let url = PumpDashConfig.privacyPolicyURL { WebPageLink("Privacy Policy", destination: url) }
+            if let url = PumpDashConfig.termsURL { WebPageLink("Terms of Use", destination: url) }
+            if let url = PumpDashConfig.supportURL { WebPageLink("Support", destination: url) }
         }
         .font(.footnote.weight(.semibold))
         .tint(Palette.accent)
@@ -268,49 +386,30 @@ private struct PolicyLinks: View {
 
 // MARK: - Building blocks
 
-/// One step's page: step dots and optional Back and Settings at the top, the
-/// content scrolling under them, and the main button pinned at the bottom.
-private struct OnboardingPage<Content: View>: View {
+/// The bar above the steps: Back on the notice, the step dots, and Settings
+/// on the sign-in step.
+private struct OnboardingHeader: View {
     @EnvironmentObject private var model: AppModel
     let step: Int
-    let buttonTitle: String
-    let buttonEnabled: Bool
-    let onBack: (() -> Void)?
+    let showsBack: Bool
+    let onBack: () -> Void
     let showsSettings: Bool
-    let action: () -> Void
-    let content: Content
-
-    init(
-        step: Int,
-        buttonTitle: String,
-        buttonEnabled: Bool = true,
-        onBack: (() -> Void)? = nil,
-        showsSettings: Bool = false,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.step = step
-        self.buttonTitle = buttonTitle
-        self.buttonEnabled = buttonEnabled
-        self.onBack = onBack
-        self.showsSettings = showsSettings
-        self.action = action
-        self.content = content()
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                if let onBack {
+        // Back and Settings each get an equal side, so the dots stay centred.
+        HStack(spacing: Spacing.xs) {
+            Group {
+                if showsBack {
                     Button(action: onBack) {
                         Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
                     }
                 } else {
-                    Color.clear.frame(width: 44, height: 44)
+                    Color.clear.frame(width: 0, height: 0)
                 }
-                Spacer()
-                StepDots(current: step, count: 3)
-                Spacer()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            StepDots(current: step, count: 4)
+            Group {
                 if showsSettings {
                     Button { model.showSettings = true } label: {
                         Image(systemName: "gearshape").imageScale(.large)
@@ -318,12 +417,49 @@ private struct OnboardingPage<Content: View>: View {
                     .accessibilityLabel("Settings")
                     .frame(minWidth: 44, minHeight: 44)
                 } else {
-                    Color.clear.frame(width: 44, height: 44)
+                    Color.clear.frame(width: 0, height: 0)
                 }
             }
-            .padding(.horizontal, Metrics.pageInset)
-            .frame(minHeight: 44)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, Metrics.pageInset)
+        .frame(minHeight: 44)
+    }
+}
 
+/// One step's page: the content scrolling, and the main button pinned at the
+/// bottom. A button note is pinned directly above the button, so it stays in
+/// view however far the content scrolls.
+private struct OnboardingPage<Content: View>: View {
+    let buttonTitle: String
+    let buttonEnabled: Bool
+    let buttonNote: String?
+    let action: () -> Void
+    /// A plain button under the main one ("Not now"), or nil.
+    let secondaryTitle: String?
+    let secondaryAction: (() -> Void)?
+    let content: Content
+
+    init(
+        buttonTitle: String,
+        buttonEnabled: Bool = true,
+        buttonNote: String? = nil,
+        action: @escaping () -> Void,
+        secondaryTitle: String? = nil,
+        secondaryAction: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.buttonTitle = buttonTitle
+        self.buttonEnabled = buttonEnabled
+        self.buttonNote = buttonNote
+        self.action = action
+        self.secondaryTitle = secondaryTitle
+        self.secondaryAction = secondaryAction
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.l) {
                     content
@@ -335,6 +471,16 @@ private struct OnboardingPage<Content: View>: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
+
+            if let buttonNote {
+                Text(buttonNote)
+                    .textRole(.callout)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 560)
+                    .padding(.horizontal, Spacing.xl)
+                    .padding(.top, Spacing.s)
+            }
 
             Button(action: action) {
                 Text(buttonTitle)
@@ -350,7 +496,19 @@ private struct OnboardingPage<Content: View>: View {
             .frame(maxWidth: 560)
             .padding(.horizontal, Spacing.xl)
             .padding(.top, Spacing.s)
-            .padding(.bottom, Spacing.m)
+            .padding(.bottom, secondaryTitle == nil ? Spacing.m : 0)
+
+            if let secondaryTitle, let secondaryAction {
+                Button(action: secondaryAction) {
+                    Text(secondaryTitle)
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .tint(Palette.accent)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, Spacing.xl)
+                .padding(.bottom, Spacing.s)
+            }
         }
         .background(Palette.page.ignoresSafeArea())
     }
@@ -407,6 +565,34 @@ private struct FeatureRow: View {
     }
 }
 
+/// One numbered instruction: the number on a tinted disc, a title and a line under it.
+private struct NumberedStep: View {
+    let number: Int
+    let title: String
+    let detail: String
+    /// 32 points at the standard text size, larger with Dynamic Type so the number stays inside it.
+    @ScaledMetric(relativeTo: .subheadline) private var disc: CGFloat = 32
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Spacing.s) {
+            Text("\(number)")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Palette.accent)
+                .frame(width: disc, height: disc)
+                .background(Palette.accentSurface, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.accentEdge, lineWidth: 1))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(title).textRole(.title)
+                Text(detail).textRole(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Step \(number), \(title). \(detail)")
+    }
+}
+
 private struct NoticePoint: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -424,6 +610,7 @@ private struct NoticePoint: View {
 }
 
 private struct StepDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let current: Int
     let count: Int
 
@@ -435,6 +622,7 @@ private struct StepDots: View {
                     .frame(width: i == current ? 20 : 8, height: 8)
             }
         }
+        .animation(Motion.state(reduceMotion: reduceMotion), value: current)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Step \(current + 1) of \(count)")
     }
