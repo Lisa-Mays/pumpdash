@@ -2,6 +2,26 @@ package com.pumpdash.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.outlined.SmartDisplay
+import androidx.compose.runtime.remember
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +53,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,8 +66,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,11 +80,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pumpdash.app.AppViewModel
 import com.pumpdash.app.Links
 import com.pumpdash.app.Screen
@@ -71,101 +96,163 @@ import com.pumpdash.app.UiState
 
 /**
  * First run: Welcome, the not-for-medical-use notice the user must agree to,
- * then Tandem Source sign-in. Once the notice is agreed it is not shown again
- * (until Delete all data), so signing out later lands on the sign-in step.
+ * how often PumpDash updates (and how Sugarmate makes it faster), then Tandem
+ * Source sign-in. Once the notice is agreed it is not shown again (until
+ * Delete all data), so signing out later lands on the sign-in step.
  */
 @Composable
 fun OnboardingScreen(state: UiState, vm: AppViewModel) {
-    // -1 until the user moves: then the first step not yet done. Keyed on the
-    // agreement, so Delete all data from the sign-in step starts over at Welcome.
-    var chosen by rememberSaveable(state.agreedToNotice) { mutableIntStateOf(-1) }
-    var agreed by rememberSaveable(state.agreedToNotice) { mutableStateOf(false) }
-    val step = if (chosen >= 0) chosen else if (state.agreedToNotice) 2 else 0
+    // The notice's box: already ticked when the notice was agreed before.
+    var agreed by rememberSaveable { mutableStateOf(state.agreedToNotice) }
+    val agreedNow by rememberUpdatedState(state.agreedToNotice)
+    // The steps swipe back and forth, but not past the notice until its box is
+    // ticked (or it was agreed before), as on the iPhone. Opens on Welcome, or
+    // on the sign-in step once the notice is agreed.
+    val pager = rememberPagerState(initialPage = if (state.agreedToNotice) 3 else 0) { if (agreed || agreedNow) 4 else 2 }
+    val scope = rememberCoroutineScope()
+    fun go(page: Int) {
+        scope.launch { pager.animateScrollToPage(page) }
+    }
+    // Swiping on from the ticked notice agrees to it, as Agree and continue does.
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { if (it >= 2 && !agreedNow) vm.agreeToNotice() }
+    }
+    // Delete all data clears the agreement: start over at Welcome, unticked.
+    // Only on that change, so a font size or theme change keeps the step.
+    var wasAgreed by rememberSaveable { mutableStateOf(state.agreedToNotice) }
+    LaunchedEffect(state.agreedToNotice) {
+        if (wasAgreed && !state.agreedToNotice) {
+            pager.scrollToPage(0)
+            agreed = false
+        }
+        wasAgreed = state.agreedToNotice
+    }
+    val step = pager.currentPage
+    val uri = LocalUriHandler.current
+    val context = LocalContext.current
     var showDemoAccount by rememberSaveable { mutableStateOf(false) }
     // System Back on the notice returns to Welcome rather than leaving the app.
-    BackHandler(enabled = step == 1) { chosen = 0 }
+    BackHandler(enabled = step == 1) { go(0) }
     if (showDemoAccount) DemoAccountDialog(vm, onDismiss = { showDemoAccount = false })
 
-    when (step) {
-        0 -> OnboardingPage(
-            step = 0,
-            button = "Get started",
-            onButton = { chosen = 1 },
-        ) {
-            Emblem(Icons.Default.Favorite, MaterialTheme.colorScheme.primary)
-            PageTitle("Welcome to PumpDash")
-            Lead("Caring for someone with diabetes means keeping track of a lot. PumpDash brings the pump and glucose information you check most into one place, so you can see how things are going at a glance.")
-            Feature(Icons.Default.Home, "Everything at a glance", "Glucose and its trend, insulin on board, reservoir, battery, and site and sensor age on one screen.")
-            Feature(Icons.Default.DateRange, "The day so far", "Boluses, carbs, basal and site changes on the chart, so it is easy to see what happened when.")
-            Feature(Icons.Default.Lock, "Private by design", "Your data stays on this phone. PumpDash has no servers and no accounts of its own.")
-        }
-        1 -> OnboardingPage(
-            step = 1,
-            button = "Agree and continue",
-            buttonEnabled = agreed,
-            onBack = { chosen = 0 },
-            onButton = {
-                vm.agreeToNotice()
-                chosen = 2
-            },
-        ) {
-            Emblem(Icons.Default.Warning, Palette.caution)
-            PageTitle("Not for medical use")
-            Lead("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
-            NoticePoint("Values can be delayed, missing or estimated, and may not match the pump.")
-            NoticePoint("Never use PumpDash to decide on insulin doses, treatment or any other medical decision.")
-            NoticePoint("Always check the pump or CGM itself, and follow the advice of a healthcare professional.")
-            NoticePoint("In an emergency, call your local emergency number.")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-                    .toggleable(value = agreed, role = Role.Checkbox, onValueChange = { agreed = it })
-                    .padding(12.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                // The row handles the tap and announces the state; the box only draws it.
-                Checkbox(checked = agreed, onCheckedChange = null)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "I understand PumpDash is not a medical device, and I agree not to rely on it for medical purposes or treatment decisions.",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-            PolicyLinks()
-        }
-        else -> OnboardingPage(
-            step = 2,
-            button = "Sign in with Tandem Source",
-            onSettings = { vm.show(Screen.Settings) },
-            onButton = { vm.show(Screen.TandemSignIn) },
-        ) {
-            Emblem(Icons.Default.AccountCircle, MaterialTheme.colorScheme.primary)
-            PageTitle("Connect Tandem Source")
-            Lead("PumpDash reads the data your Tandem pump uploads to your Tandem Source account.")
-            Feature(Icons.Default.Lock, "Sign in on Tandem's own page", "Your password goes only to Tandem. PumpDash never sees or stores it.")
-            Feature(Icons.Default.Phone, "Kept on this phone", "PumpDash keeps Tandem's sign-in session on this phone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
-            Feature(Icons.Default.Refresh, "Updates by itself", "While PumpDash is open it checks Tandem every few minutes for new uploads.")
-            state.problems.firstOrNull()?.let { problem ->
-                Text(
-                    problem,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.critical,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Palette.critical.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                )
-            }
-            TextButton(onClick = { showDemoAccount = true }) {
-                Text("Use a demo account", fontWeight = FontWeight.SemiBold)
-            }
-            Text(
-                "PumpDash is an independent app. It is not made by or affiliated with Tandem Diabetes Care.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            // Back, the step dots and Settings stay in place while the steps slide under them.
+            OnboardingHeader(
+                step = step,
+                onBack = if (step == 1) ({ go(0) }) else null,
+                onSettings = if (step == 3) ({ vm.show(Screen.Settings) }) else null,
             )
-            PolicyLinks()
+            HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.Top) { page ->
+                when (page) {
+                    0 -> OnboardingPage(
+                        button = "Get started",
+                        onButton = { go(1) },
+                    ) {
+                        Emblem(Icons.Default.Favorite, MaterialTheme.colorScheme.primary)
+                        PageTitle("Welcome to PumpDash")
+                        Lead("Caring for someone with diabetes means keeping track of a lot. PumpDash brings the pump and glucose information you check most into one place, so you can see how things are going at a glance.")
+                        Feature(Icons.Default.Home, "Everything at a glance", "Glucose and its trend, insulin on board, reservoir, battery, and site and sensor age on one screen.")
+                        Feature(Icons.Default.DateRange, "The day so far", "Boluses, carbs, basal and site changes on the chart, so it is easy to see what happened when.")
+                        Feature(Icons.Default.Lock, "Private by design", "Your data stays on this phone. PumpDash has no servers and no accounts of its own.")
+                    }
+                    1 -> OnboardingPage(
+                        button = "Agree and continue",
+                        buttonEnabled = agreed,
+                        onButton = {
+                            vm.agreeToNotice()
+                            go(2)
+                        },
+                    ) {
+                        Emblem(Icons.Default.Warning, Palette.caution)
+                        PageTitle("Not for medical use")
+                        Lead("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
+                        NoticePoint("Values can be delayed, missing or estimated, and may not match the pump.")
+                        NoticePoint("Never use PumpDash to decide on insulin doses, treatment or any other medical decision.")
+                        NoticePoint("Always check the pump or CGM itself, and follow the advice of a healthcare professional.")
+                        NoticePoint("In an emergency, call your local emergency number.")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+                                .toggleable(value = agreed, role = Role.Checkbox, onValueChange = { agreed = it })
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            // The row handles the tap and announces the state; the box only draws it.
+                            Checkbox(checked = agreed, onCheckedChange = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                "I understand PumpDash is not a medical device, and I agree not to rely on it for medical purposes or treatment decisions.",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                        PolicyLinks()
+                    }
+                    // How often PumpDash updates: hourly on the pump's own schedule, about every
+                    // 5 minutes once Sugarmate is linked. Informational only; PumpDash learns the
+                    // upload rhythm from the uploads themselves.
+                    2 -> OnboardingPage(
+                        button = "Continue",
+                        buttonNote = "Press Continue after you've linked Tandem Source in the Sugarmate app to finish setting up PumpDash.",
+                        onButton = { go(3) },
+                    ) {
+                        Emblem(Icons.Default.Update, MaterialTheme.colorScheme.primary)
+                        PageTitle("How often PumpDash updates")
+                        Lead("PumpDash shows the data your pump uploads to Tandem Source. On its own, a Tandem pump uploads about once an hour, so PumpDash updates roughly hourly.")
+                        RoleText("For updates around every 5 minutes", TextRole.Label, Modifier.padding(top = 8.dp).semantics { heading() })
+                        NumberedStep(1, "Install Sugarmate", "Download Sugarmate by Tandem from Google Play and sign in.")
+                        NumberedStep(2, "Link Tandem Source", "In Sugarmate, link your Tandem Source account.")
+                        NumberedStep(3, "Updates around every 5 minutes", "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. After that, Sugarmate does not need to be running or even installed.")
+                        // Get Sugarmate opens Sugarmate by Tandem's Google Play listing in the Play Store
+                        // app; How to link it opens Sugarmate's help over PumpDash.
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { uri.openUri(Links.SUGARMATE_DOWNLOAD) }) { Text("Get Sugarmate", fontWeight = FontWeight.SemiBold) }
+                            TextButton(onClick = { Links.openPage(context, Links.SUGARMATE_HELP) }) { Text("How to link it", fontWeight = FontWeight.SemiBold) }
+                        }
+                        RoleText(
+                            "PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red. Settings > Updates has these links too.",
+                            TextRole.Caption,
+                        )
+                    }
+                    else -> OnboardingPage(
+                        button = "Sign in with Tandem Source",
+                        onButton = { vm.show(Screen.TandemSignIn) },
+                    ) {
+                        Emblem(Icons.Default.AccountCircle, MaterialTheme.colorScheme.primary)
+                        PageTitle("Connect Tandem Source")
+                        Lead("PumpDash reads the data your Tandem pump uploads to your Tandem Source account.")
+                        Feature(Icons.Default.Lock, "Sign in on Tandem's own page", "Your password goes only to Tandem. PumpDash never sees or stores it.")
+                        Feature(Icons.Default.Phone, "Kept on this phone", "PumpDash keeps Tandem's sign-in session on this phone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
+                        Feature(Icons.Default.Refresh, "Updates by itself", "While PumpDash is open it checks Tandem every few minutes for new uploads.")
+                        state.problems.firstOrNull()?.let { problem ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Palette.criticalSurface, RoundedCornerShape(Metrics.chipRadius))
+                                    .padding(Spacing.s)
+                                    .semantics(mergeDescendants = true) {},
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(Symbols.of("exclamationmark.circle.fill"), null, Modifier.padding(top = 2.dp).size(16.dp), tint = Palette.critical)
+                                RoleText(problem, TextRole.Callout, color = Palette.critical)
+                            }
+                        }
+                        TextButton(onClick = { showDemoAccount = true }, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Icon(Icons.Outlined.SmartDisplay, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(Spacing.xs))
+                            Text("Use a demo account", fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            "PumpDash is an independent app. It is not made by or affiliated with Tandem Diabetes Care.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        PolicyLinks()
+                    }
+                }
+            }
         }
     }
 }
@@ -176,7 +263,12 @@ private fun DemoAccountDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var failed by rememberSaveable { mutableStateOf(false) }
+    val usernameFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
+    // The username field is ready to type in as soon as the dialog opens, as on the iPhone.
+    LaunchedEffect(Unit) { runCatching { usernameFocus.requestFocus() } }
     fun signIn() {
+        if (username.isEmpty() || password.isEmpty()) return
         if (vm.signInDemoAccount(username, password)) onDismiss() else failed = true
     }
     AlertDialog(
@@ -184,16 +276,26 @@ private fun DemoAccountDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         title = { Text("Demo account") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Next moves to the password; Go opens the demo. The red note stays until the next try.
                 OutlinedTextField(
-                    value = username, onValueChange = { username = it; failed = false },
+                    value = username, onValueChange = { username = it },
                     label = { Text("Username") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier.focusRequester(usernameFocus).semantics { contentType = ContentType.Username },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
                 )
                 OutlinedTextField(
-                    value = password, onValueChange = { password = it; failed = false },
+                    value = password, onValueChange = { password = it },
                     label = { Text("Password") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.focusRequester(passwordFocus).semantics { contentType = ContentType.Password },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { signIn() }),
                 )
                 Text(
                     if (failed) "That is not the demo account. The username is demo and the password is demo."
@@ -208,63 +310,137 @@ private fun DemoAccountDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     )
 }
 
-/** Privacy Policy, Terms of Use and Support links, shown on the first-run steps. */
+/**
+ * Privacy Policy, Terms of Use and Support links, shown on the first-run steps, in footnote
+ * type as on the iPhone. Each opens over PumpDash, with an X to come back to the step.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PolicyLinks() {
-    val uri = LocalUriHandler.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { uri.openUri(Links.PRIVACY) }) { Text("Privacy Policy") }
-        TextButton(onClick = { uri.openUri(Links.TERMS) }) { Text("Terms of Use") }
-        TextButton(onClick = { uri.openUri(Links.SUPPORT) }) { Text("Support") }
+    val context = LocalContext.current
+    val style = Type.of(Type.footnote, FontWeight.SemiBold)
+    val padding = PaddingValues(horizontal = Spacing.xs, vertical = Spacing.xxs)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        TextButton(onClick = { Links.openPage(context, Links.PRIVACY) }, contentPadding = padding) { Text("Privacy Policy", style = style) }
+        TextButton(onClick = { Links.openPage(context, Links.TERMS) }, contentPadding = padding) { Text("Terms of Use", style = style) }
+        TextButton(onClick = { Links.openPage(context, Links.SUPPORT) }, contentPadding = padding) { Text("Support", style = style) }
     }
 }
 
-/** One step: step dots and optional Back and Settings at the top, scrolling content, the main button pinned at the bottom. */
+/** The bar above the steps: Back on the notice, the step dots, and Settings on the sign-in step. */
+@Composable
+private fun OnboardingHeader(step: Int, onBack: (() -> Unit)?, onSettings: (() -> Unit)?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp)) {
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { StepDots(step, 4) }
+        Box(Modifier.size(48.dp)) {
+            if (onSettings != null) IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
+        }
+    }
+}
+
+/**
+ * One step: scrolling content and the main button pinned at the bottom. A [buttonNote] is
+ * pinned directly above the button, so it stays in view however far the content scrolls.
+ */
 @Composable
 private fun OnboardingPage(
-    step: Int,
     button: String,
     buttonEnabled: Boolean = true,
-    onBack: (() -> Unit)? = null,
-    onSettings: (() -> Unit)? = null,
+    buttonNote: String? = null,
     onButton: () -> Unit,
+    /** A plain button under the main one ("Not now"), or null. */
+    secondary: String? = null,
+    onSecondary: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(48.dp)) {
-                    if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { StepDots(step, 3) }
-                Box(Modifier.size(48.dp)) {
-                    if (onSettings != null) IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
+    Column(Modifier.fillMaxSize()) {
+        // Content, note and button are at most 560 wide and centred on wide screens, as on the iPhone.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 content()
             }
-            Button(
-                onClick = onButton,
-                enabled = buttonEnabled,
-                shape = RoundedCornerShape(16.dp),
+        }
+        if (buttonNote != null) {
+            Text(
+                buttonNote,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally)
                     .widthIn(max = 560.dp)
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-                    .height(52.dp),
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 12.dp),
+            )
+        }
+        Button(
+            onClick = onButton,
+            enabled = buttonEnabled,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .heightIn(min = 52.dp),
+        ) {
+            Text(button, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        }
+        if (secondary != null && onSecondary != null) {
+            TextButton(
+                onClick = onSecondary,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
+                    .heightIn(min = 44.dp),
             ) {
-                Text(button, fontWeight = FontWeight.SemiBold)
+                Text(secondary, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+/**
+ * After the Tandem sign-in, once: offers Dexcom Share for fresher glucose.
+ * Optional. "Not now" goes to the dashboard, and Settings can connect it later.
+ */
+@Composable
+fun ConnectDexcomScreen(vm: AppViewModel) {
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            OnboardingPage(
+                button = "Sign in to Dexcom",
+                onButton = { vm.showDexcomSignIn(fromSettings = false) },
+                secondary = "Not now",
+                onSecondary = { vm.finishDexcomStep() },
+            ) {
+                Emblem(Icons.Default.Favorite, MaterialTheme.colorScheme.primary)
+                PageTitle("Connect Dexcom")
+                Lead("Optional. Tandem Source brings glucose only with each pump upload, so when PumpDash relies on Tandem Source alone, the reading on screen can be about 10 minutes old. With Dexcom Share, each reading reaches PumpDash within about a minute.")
+                Feature(Icons.Default.AccountCircle, "The sensor wearer's account", "Sign in with the Dexcom account the sensor is linked to, not a follower account. In the Dexcom app, Share must be on with at least one follower.")
+                Feature(Icons.Default.Phone, "Kept on this phone", "Your Dexcom username and password are stored only on this phone and sent only to Dexcom, never to us.")
+                Feature(Icons.Default.Refresh, "The pump stays the backup", "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source.")
+                Text(
+                    "PumpDash is an independent app. It is not affiliated with, endorsed by or sponsored by Dexcom, Inc.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PolicyLinks()
             }
         }
     }
@@ -301,8 +477,35 @@ private fun Emblem(icon: ImageVector, tint: Color) {
 
 @Composable
 private fun Feature(icon: ImageVector, title: String, detail: String) {
-    Row(verticalAlignment = Alignment.Top) {
+    // One TalkBack stop for the title and its line, as on the iPhone.
+    Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Top) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** One numbered instruction: the number on a tinted disc, a title and a line under it. */
+@Composable
+private fun NumberedStep(number: Int, title: String, detail: String) {
+    Row(
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "Step $number, $title. $detail" },
+        verticalAlignment = Alignment.Top,
+    ) {
+        // 32 dp at the standard text size, larger with the text so the number stays inside it.
+        val disc = with(LocalDensity.current) { maxOf(32.dp, Type.subheadline.second.sp.toDp() + 10.dp) }
+        Box(
+            Modifier
+                .size(disc)
+                .background(Palette.accentSurface, CircleShape)
+                .border(1.dp, Palette.accentEdge, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("$number", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.SemiBold, tnum = true))
+        }
         Spacer(Modifier.width(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
@@ -332,10 +535,11 @@ private fun StepDots(current: Int, count: Int) {
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Step ${current + 1} of $count" },
     ) {
         repeat(count) { i ->
+            val width by animateDpAsState(if (i == current) 20.dp else 8.dp, label = "step dot")
             Box(
                 Modifier
                     .height(8.dp)
-                    .width(if (i == current) 20.dp else 8.dp)
+                    .width(width)
                     .background(
                         if (i == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         CircleShape,

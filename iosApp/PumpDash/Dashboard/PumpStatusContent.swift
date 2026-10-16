@@ -6,7 +6,8 @@ import Foundation
 /// Plain Swift with no SwiftUI or Kotlin types, so the rules can be checked
 /// against real shared-module output without a device. Every value is the
 /// shared module's text as it comes; every Ok/Warn/Danger tier is the shared
-/// module's, and so is the freshness, judged by the pump's own report time.
+/// module's, and so is the freshness, judged from the Pump Data Timestamp (the
+/// pump's own time for its newest data).
 /// Missing arrives as "---" and stays "---"; a real zero ("0 u/h") is shown
 /// as a value. Insulin remaining is a calculation, never a cartridge reading:
 /// a zero is the calculation's floor and is said so, not shown as empty.
@@ -39,7 +40,7 @@ struct PumpStatusContent: Equatable {
         var pumpDataLevel: String
         /// The shared module's pump freshness: "Fresh", "Delayed" or "Unavailable".
         var pumpFreshness: String
-        /// "9:30 PM", "10/4 9:30 PM", or "".
+        /// The Pump Data Timestamp, the pump's own time for its newest data: "9:30 PM", "10/4 9:30 PM", or "".
         var pumpDataClockText: String
         /// The log has no report time; the age shown is the upload's.
         var pumpDataTimeIsUpload: Bool
@@ -51,8 +52,8 @@ struct PumpStatusContent: Equatable {
         var insulinRoundsToZero: Bool
         /// "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time.
         var lastBolusDayText: String
-        /// "about every 5 minutes" (Sugarmate), the upload interval the shared module expects.
-        var uploadCadenceText: String = "about every 5 minutes"
+        /// "around every 5 minutes" (Sugarmate), the upload interval the shared module expects.
+        var uploadCadenceText: String = "around every 5 minutes"
         /// The expected upload interval in minutes; 0 while the rhythm is still being learned.
         var uploadIntervalMinutes: Int = 5
         /// "1d 6h left", "due now", "3h overdue", or "---": the next site change, by the interval set in Settings.
@@ -70,6 +71,10 @@ struct PumpStatusContent: Equatable {
         var sensorDays: Int = 10
         /// When the pump reported its IOB: "9:30 PM", "10/4 9:30 PM", or "".
         var iobClockText: String = ""
+        /// The Pump Data Received time, when PumpDash last got the data from Tandem: "9:31 PM", or "".
+        var checkedClockText: String = ""
+        /// The shared module's AgeTier for the pump data age: the Pump screen shows its freshness only when Old (red).
+        var pumpDataAgeTier: String = AgeTier.old.rawValue
     }
 
     /// The shared module's StatusLevel names.
@@ -120,10 +125,14 @@ struct PumpStatusContent: Equatable {
     /// The pump values are last known, not current.
     let isStale: Bool
     let staleNotice: String?
-    /// When the values are from, when the pump last uploaded, when the app last
-    /// checked Tandem, and what is estimated. One fact per line.
+    /// "Pump Data Timestamp: 9:30 PM" (the pump's own time for its newest data) and
+    /// "Pump Data Received: 9:31 PM" (the app's check). One fact per line.
     let timeLines: [String]
-    /// The freshness line and the time lines, for VoiceOver.
+    /// The Pump screen shows `freshness` above `timeLines` only when there is no
+    /// pump data or it is red (the same rule as the line at the top of Home), or
+    /// when there is no time to show.
+    let showsFreshness: Bool
+    /// The freshness line (when shown) and the time lines, for VoiceOver.
     let spokenFreshness: String
     /// Home's pump row under the glucose: insulin on board and when the pump last reported.
     struct Strip: Equatable {
@@ -150,6 +159,9 @@ struct PumpStatusContent: Equatable {
     let summaryNote: String?
     /// Pump screen: Device, Insulin delivery, Consumables.
     let groups: [ItemGroup]
+    /// Items the Pump screen does not list but cards and the board still use:
+    /// the pump's upload and the app's check, which its top lines already say.
+    let otherItems: [Item]
     let spokenSummary: String
 
     init(_ i: Input) {
@@ -221,15 +233,16 @@ struct PumpStatusContent: Equatable {
                              noTier: i.insulinAtFloor, muted: i.insulinAtFloor)
         let controlIq = item("controliq", "point.3.filled.connected.trianglepath.dotted", "Control-IQ", i.controlIqText,
                              detail: i.userModeText == Self.noValue ? nil : i.userModeText)
-        let upload = item("upload", "icloud.and.arrow.up", "Last upload", i.lastUploadText,
+        let upload = item("upload", "icloud.and.arrow.up", "Pump Data Timestamp", i.lastUploadText,
                           detail: i.lastUploadClockText.isEmpty ? nil : "At \(i.lastUploadClockText)",
                           level: i.lastUploadLevel, words: (warn: "Delayed", danger: "Very delayed"))
-        let checked = item("checked", "arrow.clockwise", "Tandem checked",
+        let checked = item("checked", "arrow.clockwise", "Pump Data Received",
                            i.pumpCheckedText.isEmpty ? Self.noValue : i.pumpCheckedText,
                            unavailableReason: "Not checked yet")
         // The pump's own IOB at any age, never estimated or hidden. Its colour
         // and its word say how old the report is: green to 10 minutes, yellow
-        // to 15, red after (or with no report time).
+        // to 15, red after (or with no report time). No clock time of its own:
+        // the Pump screen names only the Pump Data Timestamp and Received times.
         let iobTier = AgeTier(shared: i.iobAgeTier)
         let iobTimeKnown = !i.iobAgeText.isEmpty
         let iobLevel: String
@@ -239,7 +252,6 @@ struct PumpStatusContent: Equatable {
         case .old: iobLevel = "Danger"
         }
         let iob = item("iob", "drop.circle", "Insulin on board", i.iobText,
-                       detail: iobTimeKnown ? "Pump report \(i.iobAgeText)" : "Report time unknown",
                        level: iobLevel,
                        words: (warn: "Over 10 min old", danger: iobTimeKnown ? "Over 15 min old" : "Time unknown"),
                        ageTier: iobTier)
@@ -300,20 +312,21 @@ struct PumpStatusContent: Equatable {
             summaryNote = isStale ? "\(i.extendedBolusText), as of the last pump data" : i.extendedBolusText
         }
 
+        // Two moments, each named once: the pump's own time for its newest data, and
+        // when PumpDash got it from Tandem. A log with no event has no pump time.
         var lines: [String] = []
         if hasData {
             if i.pumpDataTimeIsUpload {
-                lines.append("Report time unknown")
+                lines.append("Pump Data Timestamp: unknown")
             } else if !i.pumpDataClockText.isEmpty {
-                lines.append("Pump report at \(i.pumpDataClockText)")
+                lines.append("Pump Data Timestamp: \(i.pumpDataClockText)")
             }
-            if !i.lastUploadClockText.isEmpty { lines.append("Uploaded to Tandem at \(i.lastUploadClockText)") }
         }
-        if !i.pumpCheckedText.isEmpty { lines.append("Tandem checked \(i.pumpCheckedText)") }
-        // IOB is never estimated; only the reservoir is run forward from the report.
-        if reservoir.estimated { lines.append("Reservoir estimated from that report") }
+        if !i.checkedClockText.isEmpty { lines.append("Pump Data Received: \(i.checkedClockText)") }
         timeLines = lines
-        spokenFreshness = ([freshness] + lines).map { DayStatsContent.speakable($0) }.joined(separator: ", ")
+        showsFreshness = !hasData || lines.isEmpty || AgeTier(shared: i.pumpDataAgeTier) == .old
+        spokenFreshness = ((showsFreshness ? [freshness] : []) + lines)
+            .map { DayStatsContent.speakable($0) }.joined(separator: ", ")
 
         let asOf: String
         if !hasData {
@@ -326,7 +339,7 @@ struct PumpStatusContent: Equatable {
             asOf = "As of pump data \(i.pumpDataText)."
         }
         groups = [
-            ItemGroup(id: "device", title: "Device", items: [battery, reservoir, upload, checked],
+            ItemGroup(id: "device", title: "Device", items: [battery, reservoir],
                   footer: "\(asOf) The pump uploads \(i.uploadCadenceText). The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge."),
             ItemGroup(id: "delivery", title: "Insulin delivery", items: [iob, basal, controlIq, lastBolus, extended],
                   footer: asOf),
@@ -334,6 +347,7 @@ struct PumpStatusContent: Equatable {
                   footer: (hasData ? "\(asOf) A change made since then shows after the next upload." : asOf)
                     + " Due times count \(Self.days(i.siteChangeDays)) from a site change and \(Self.days(i.sensorDays)) from a sensor start, as set in Settings."),
         ]
+        otherItems = [upload, checked]
 
         // Everything Home shows, in the order it shows it.
         let note = summaryNote.map { "extended bolus running, \(DayStatsContent.speakable($0))" }

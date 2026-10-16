@@ -132,7 +132,11 @@ class CardLayout private constructor(order: List<CardID>, hidden: Set<CardID>) {
  */
 class BoardLayout private constructor(given: Map<Place, List<Item>>) {
 
-    /** Everything the board can show. [raw] is saved; keep it stable. */
+    /**
+     * Everything the board can show. [raw] is saved; keep it stable. The
+     * 24-hour average is not one: it is a detail card only, and an "average"
+     * in a saved layout is dropped like any unknown name.
+     */
     enum class Item(val raw: String, val title: String, val symbol: String) {
         Iob("iob", "Insulin on board", "drop.circle"),
         Bolus("bolus", "Last bolus", "syringe"),
@@ -142,10 +146,10 @@ class BoardLayout private constructor(given: Map<Place, List<Item>>) {
         Site("site", "Site", "bandage"),
         Sensor("sensor", "Sensor", "sensor.tag.radiowaves.forward"),
         Carbs("carbs", "Carbs today", "fork.knife"),
-        Average("average", "24-hour average", "chart.bar.xaxis"),
         TimeInRange("timeInRange", "Time in range", "target"),
         Basal("basal", "Basal rate", "chart.line.flattrend.xyaxis"),
-        ControlIq("controlIq", "Control-IQ", "point.3.filled.connected.trianglepath.dotted"),
+        /** Sleep, Exercise, or whether Control-IQ is on. */
+        ControlIq("controlIq", "Pump mode", "point.3.filled.connected.trianglepath.dotted"),
         LastUpload("lastUpload", "Last upload", "icloud.and.arrow.up");
 
         companion object {
@@ -204,13 +208,13 @@ class BoardLayout private constructor(given: Map<Place, List<Item>>) {
         /** The key the layout is saved under. */
         const val STORAGE_KEY = "boardLayout"
 
-        /** Insulin on board, pump charge and cartridge insulin large; the rest as the board has always shown it. */
+        /** Insulin on board, pump charge and cartridge insulin large; the pump's mode in the bottom bar where carbs were. */
         val standard = BoardLayout(
             mapOf(
                 Place.Large to listOf(Item.Iob, Item.Battery, Item.Insulin),
                 Place.Top to listOf(Item.Bolus, Item.PumpData),
-                Place.Bottom to listOf(Item.Site, Item.Sensor, Item.Carbs, Item.Average),
-                Place.Hidden to listOf(Item.TimeInRange, Item.Basal, Item.ControlIq, Item.LastUpload),
+                Place.Bottom to listOf(Item.Site, Item.Sensor, Item.ControlIq),
+                Place.Hidden to listOf(Item.Carbs, Item.TimeInRange, Item.Basal, Item.LastUpload),
             ),
         )
 
@@ -250,8 +254,8 @@ class BoardLayout private constructor(given: Map<Place, List<Item>>) {
         private fun defaultPlace(item: Item): Place = when (item) {
             Item.Iob, Item.Battery, Item.Insulin -> Place.Large
             Item.Bolus, Item.PumpData -> Place.Top
-            Item.Site, Item.Sensor, Item.Carbs, Item.Average -> Place.Bottom
-            Item.TimeInRange, Item.Basal, Item.ControlIq, Item.LastUpload -> Place.Hidden
+            Item.Site, Item.Sensor, Item.ControlIq -> Place.Bottom
+            Item.Carbs, Item.TimeInRange, Item.Basal, Item.LastUpload -> Place.Hidden
         }
     }
 }

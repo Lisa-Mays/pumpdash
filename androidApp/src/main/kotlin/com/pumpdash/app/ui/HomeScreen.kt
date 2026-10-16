@@ -5,6 +5,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,12 +42,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,8 +71,7 @@ import com.pumpdash.core.presentation.DashboardContent
 import com.pumpdash.core.presentation.DashboardContent.CardID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
+import kotlin.math.min
 
 private const val SOURCE_NAME = "Tandem"
 
@@ -82,15 +83,18 @@ fun checkContent(d: DisplayModel?, refreshing: Boolean): CheckStatusContent = Ch
         checkFreshness = d?.checkFreshness ?: "Unavailable",
         refreshing = refreshing,
         sourceName = SOURCE_NAME,
-        tandemUpdatesMissed = d?.tandemUpdatesMissed ?: false,
         checkAgeTier = d?.checkAgeTier ?: "Old",
+        pumpDataWords = d?.pumpDataWords ?: "",
+        pumpDataClockText = d?.pumpDataClockText ?: "",
+        pumpDataAgeTier = d?.pumpDataAgeTier ?: "Old",
     ),
 )
 
 /**
- * The centre of Home's top bar: when the app last heard back from Tandem
- * ("Checked 5 minutes ago"), green to 10 minutes, yellow to 15 and red after.
- * In Demo Mode no check runs, so it says "Sample data".
+ * The centre of Home's top bar. Once the pump data on screen is over 15
+ * minutes old it says so in red ("Pump data 20 minutes ago", the same time as
+ * PUMP DATA on the board); otherwise it is the title, Home, as on the other
+ * tabs. In Demo Mode it says "Sample data".
  */
 @Composable
 fun FreshnessLine(state: UiState) {
@@ -106,15 +110,24 @@ fun FreshnessLine(state: UiState) {
         return
     }
     val c = checkContent(state.display, state.refreshing)
-    val kind = when {
-        c.critical -> FreshnessKind.Late(true)
-        c.ageTier != null -> FreshnessKind.Age(c.ageTier!!)
-        else -> FreshnessKind.of(c.freshness)
+    if (!c.showsOnHome) {
+        BarTitle("Home")
+        return
     }
-    FreshnessLabel(c.text, kind, Modifier.semantics(mergeDescendants = true) { contentDescription = c.spoken }, refreshing = state.refreshing, maxLines = 1)
+    val kind = c.ageTier?.let { FreshnessKind.Age(it) } ?: FreshnessKind.of(c.freshness)
+    // As the iPhone's top line: text grows to about 1.35 times its size, then
+    // one line shrinks to 0.8 of that before anything is cut off.
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, min(density.fontScale, 1.35f))) {
+        FreshnessLabel(
+            c.text, kind,
+            Modifier.semantics(mergeDescendants = true) { contentDescription = c.spoken },
+            refreshing = state.refreshing, maxLines = 1, shrinkToFit = true,
+        )
+    }
 }
 
-private fun shortClock(epochSeconds: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochSeconds * 1000))
+private fun shortClock(epochSeconds: Long): String = DateFormatHolder.clock(epochSeconds)
 
 /** Everything Home shows, from one display and the user's settings. */
 fun dashboardContent(state: UiState, d: DisplayModel): DashboardContent {
@@ -150,7 +163,8 @@ fun pumpConnected(state: UiState): Boolean = state.display?.pumpConfigured == tr
 fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = rememberLazyListState()) {
     val d = state.display
     if (d == null) {
-        Box(Modifier.fillMaxSize().background(Palette.page)) { LoadingState("Starting") }
+        // Starting, inside the list, as on the iPhone.
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(Palette.page)) { item("loading") { LoadingState("Starting") } }
         return
     }
     val scope = rememberCoroutineScope()
@@ -168,7 +182,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     var sheetCard by remember { mutableStateOf<CardID?>(null) }
 
     // Item positions, for scrolling to a card.
-    val banners = (if (state.tandemNeedsSignIn) 1 else 0) + state.problems.size
+    val banners = (if (state.tandemNeedsSignIn) 1 else 0) + (if (state.dexcomNeedsSignIn) 1 else 0) + state.problems.size
     val boardIndex = banners + (if (nothingConnected) 1 else 0)
     val firstCardIndex = boardIndex + 2
 
@@ -180,8 +194,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
         expanded = expanded + id.raw
         highlighted = id
         val at = shown.indexOfFirst { it.id == id }
-        if (at >= 0) scope.launch {
-            listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
+        scope.launch {
+            if (at >= 0) listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
             delay(1600)
             if (highlighted == id) highlighted = null
         }
@@ -195,96 +209,92 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
 
     fun changeLayout(next: CardLayout) = vm.setCardsLayout(next.stored)
 
-    var pulled by remember { mutableStateOf(false) }
-    LaunchedEffect(state.refreshing) { if (!state.refreshing) pulled = false }
-    val pullState = rememberPullToRefreshState()
     val showsReturn by remember { derivedStateOf { listState.firstVisibleItemIndex > boardIndex } }
 
-    Box(Modifier.fillMaxSize().background(Palette.page)) {
-        PullToRefreshBox(
-            isRefreshing = pulled,
-            onRefresh = { pulled = true; vm.refresh(force = true) },
-            state = pullState,
-            indicator = {
-                PullToRefreshDefaults.Indicator(
-                    state = pullState, isRefreshing = pulled, modifier = Modifier.align(Alignment.TopCenter),
-                    containerColor = Palette.elevated, color = Palette.accent,
-                )
-            },
+    // Named "Home" for TalkBack, as the iPhone's navigation title.
+    Box(Modifier.fillMaxSize().background(Palette.page).semantics { paneTitle = "Home" }) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xxl * 2),
+            verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xxl * 2),
-                verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
-            ) {
-                if (state.tandemNeedsSignIn) item("signin") {
-                    StatusBanner(
-                        "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
-                        actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
-                    )
-                }
-                state.problems.forEachIndexed { n, p ->
-                    item("problem-$n") { StatusBanner("exclamationmark.triangle", p, BannerKind.Critical) }
-                }
-                if (nothingConnected) item("setup-top") { TandemSetupCard { vm.show(Screen.TandemSignIn) } }
+            if (state.tandemNeedsSignIn) item("signin") {
+                StatusBanner(
+                    "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
+                    actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
+                )
+            }
+            if (state.dexcomNeedsSignIn) item("dexcom-signin") {
+                StatusBanner(
+                    "person.crop.circle.badge.exclamationmark", "Dexcom refused the saved password.",
+                    actionTitle = "Sign in", action = { vm.showDexcomSignIn(fromSettings = false) },
+                )
+            }
+            state.problems.forEachIndexed { n, p ->
+                item("problem-$n") { StatusBanner("exclamationmark.triangle", p, BannerKind.Critical) }
+            }
+            if (nothingConnected) item("setup-top") { TandemSetupCard { vm.show(Screen.TandemSignIn) } }
 
-                item("board") { Board(state, d, content, ::open, ::toggleTile, vm) }
+            item("board") { Board(state, d, content, ::open, ::toggleTile, vm) }
 
-                item("details") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
-                        Spacer(Modifier.weight(1f))
-                        Box(
-                            Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).clickable { vm.showCardEditor(fromHome = true) },
-                            contentAlignment = Alignment.Center,
-                        ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
-                    }
+            item("details") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                            .clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) }
+                            .semantics { contentDescription = "Edit cards" },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
                 }
+            }
 
-                shown.forEach { card ->
-                    item(card.id.raw) {
-                        Box {
-                            DetailCard(
-                                card = card,
-                                expanded = card.id.raw in expanded,
-                                highlighted = highlighted == card.id,
-                                onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
-                                onLongPress = { menuFor = card.id },
-                            )
-                            CardMenu(
-                                open = menuFor == card.id,
-                                onDismiss = { menuFor = null },
-                                canUp = layout.canMove(card.id, -1, present),
-                                canDown = layout.canMove(card.id, 1, present),
-                                onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
-                                onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
-                                onHide = { changeLayout(layout.withHidden(card.id, true)) },
-                                onEdit = { vm.showCardEditor(fromHome = true) },
-                            )
-                        }
-                    }
-                }
-
-                if (hiddenCount > 0) item("hidden") {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable { vm.showCardEditor(fromHome = true) },
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconLabel(
-                            if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
-                            "eye.slash", TextRole.Callout, color = Palette.accent,
+            shown.forEach { card ->
+                item(card.id.raw) {
+                    // Moving or hiding a card animates, as on the iPhone.
+                    Box(Modifier.animateItem()) {
+                        DetailCard(
+                            card = card,
+                            expanded = card.id.raw in expanded,
+                            highlighted = highlighted == card.id,
+                            onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
+                            onLongPress = { menuFor = card.id },
+                        )
+                        CardMenu(
+                            open = menuFor == card.id,
+                            onDismiss = { menuFor = null },
+                            canUp = layout.canMove(card.id, -1, present),
+                            canDown = layout.canMove(card.id, 1, present),
+                            onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
+                            onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
+                            onHide = { changeLayout(layout.withHidden(card.id, true)) },
+                            onEdit = { vm.showCardEditor(fromHome = true) },
                         )
                     }
                 }
-                item("disclaimer") {
-                    RoleText(
-                        d.disclaimer, TextRole.Caption,
-                        Modifier.fillMaxWidth().padding(horizontal = Spacing.m).padding(top = Spacing.xs),
-                        align = TextAlign.Center,
+            }
+
+            if (hiddenCount > 0) item("hidden") {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconLabel(
+                        if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
+                        "eye.slash", TextRole.Callout, color = Palette.accent,
                     )
                 }
+            }
+            item("disclaimer") {
+                RoleText(
+                    d.disclaimer, TextRole.Caption,
+                    Modifier.fillMaxWidth().padding(horizontal = Spacing.m).padding(top = Spacing.xs),
+                    align = TextAlign.Center,
+                )
             }
         }
 
@@ -298,7 +308,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
                     .size(44.dp)
                     .background(androidx.compose.ui.graphics.Color(0xF21C1D22), CircleShape)
                     .border(0.5.dp, Palette.edgeHighlight, CircleShape)
-                    .clickable { scope.launch { listState.animateScrollToItem(boardIndex) } }
+                    .clickable(role = Role.Button, onClickLabel = "Scrolls to the glucose overview") {
+                        scope.launch { listState.animateScrollToItem(boardIndex) }
+                    }
                     .semantics { contentDescription = "Back to top" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Symbols.of("arrow.up"), null, Modifier.size(20.dp), tint = Palette.textPrimary) }
@@ -308,6 +320,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     sheetCard?.let { id ->
         HiddenCardSheet(
             card = content.card(id),
+            demoMode = state.demoMode,
             onDismiss = { sheetCard = null },
             onShow = {
                 changeLayout(layout.withHidden(id, false))
@@ -406,42 +419,53 @@ private fun CardMenu(
     }
 }
 
-/** A hidden card, opened from its board item: the full card, always expanded. */
+/**
+ * A hidden card, opened from its board item: the full card, always expanded,
+ * half height first and full on a drag, scrolling when it is long. In Demo
+ * Mode the DEMO bar sits under the title, as on every screen.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HiddenCardSheet(card: DashboardContent.Card?, onDismiss: () -> Unit, onShow: () -> Unit) {
+private fun HiddenCardSheet(card: DashboardContent.Card?, demoMode: Boolean, onDismiss: () -> Unit, onShow: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
         containerColor = Palette.page,
-        dragHandle = null,
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = Metrics.pageInset).navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
-        ) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = Metrics.pageInset)) {
                 Text(
                     "Hidden from Home", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold),
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).semantics { heading() },
                 )
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) {
                     Text("Done", color = Palette.accent, style = Type.of(Type.body, FontWeight.SemiBold))
                 }
             }
-            if (card != null) {
-                DetailCard(card, expanded = true, highlighted = false, collapsible = false)
-            } else {
-                RoleText("No data for this card yet.", TextRole.Callout)
+            if (demoMode) DemoBanner()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Metrics.pageInset)
+                    .padding(top = Spacing.s),
+                verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (card != null) {
+                    DetailCard(card, expanded = true, highlighted = false, collapsible = false)
+                } else {
+                    RoleText("No data for this card yet.", TextRole.Callout, Modifier.fillMaxWidth())
+                }
+                OutlinedButton(
+                    onClick = onShow,
+                    modifier = Modifier.heightIn(min = 50.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.accent.copy(alpha = 0.15f), contentColor = Palette.accent),
+                    border = null,
+                ) { Text("Show on Home", style = Type.of(Type.body, FontWeight.SemiBold)) }
+                Spacer(Modifier.heightIn(min = Spacing.m))
             }
-            OutlinedButton(
-                onClick = onShow,
-                modifier = Modifier.heightIn(min = 50.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.accent.copy(alpha = 0.15f), contentColor = Palette.accent),
-                border = null,
-            ) { Text("Show on Home", style = Type.of(Type.body, FontWeight.SemiBold)) }
-            Spacer(Modifier.heightIn(min = Spacing.m))
         }
     }
 }

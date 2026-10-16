@@ -15,11 +15,11 @@ Shared/
 PumpDash/
   PumpDashApp.swift      entry point
   AppModel.swift         holds the shared PumpDashStack, publishes DisplayModel
-  ContentView.swift      dashboard: hero number, chart, stats, pump cards
+  ContentView.swift      the four tabs: Home, Trends, Pump, History
   GlucoseChartView.swift Swift Charts line + range band + markers + basal
   PumpCardsView.swift    pump status grid
   TandemSignInView.swift WKWebView sign-in driven by shared SignInFlow
-  Onboarding/            first run: Welcome, the medical-use notice, Tandem sign-in
+  Onboarding/            first run: Welcome, the medical-use notice, how often it updates, Tandem sign-in
   SettingsView.swift     accounts, units, region
 ```
 
@@ -56,7 +56,7 @@ TestFlight build.
 
 ## Building on a Mac (optional)
 
-Requires Xcode 15 or newer, a JDK 17 or newer, and XcodeGen.
+Requires Xcode 26 or newer (App Store uploads need the iOS 26 SDK), a JDK 17 or newer, and XcodeGen.
 
 Double-click `generate.command` (installs XcodeGen via Homebrew if missing, generates
 `PumpDash.xcodeproj`, opens it). In Xcode:

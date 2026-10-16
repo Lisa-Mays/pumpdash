@@ -31,8 +31,8 @@ object TipJar {
     val options: List<TipOption> = listOf(
         TipOption("tip_small", "Small coffee", 99),
         TipOption("tip_coffee", "Coffee", 299),
+        // The cap is $4.99: no tip should be large while PumpDash depends on Tandem Source.
         TipOption("tip_lunch", "Lunch", 499),
-        TipOption("tip_big", "Big thanks", 999),
     )
 
     val productIds: List<String> = options.map { it.productId }

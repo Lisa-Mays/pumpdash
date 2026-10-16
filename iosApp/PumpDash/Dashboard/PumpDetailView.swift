@@ -41,10 +41,12 @@ struct PumpDetailView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    FreshnessTag(content: c, alignment: .leading)
+                    if c.showsFreshness {
+                        FreshnessTag(content: c, alignment: .leading)
+                    }
                     ForEach(c.timeLines, id: \.self) { line in
                         Text(line)
-                            .textRole(.caption)
+                            .textRole(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -82,7 +84,6 @@ struct PumpDetailView: View {
             }
         }
         .clinicalList()
-        .refreshable { await model.refresh(force: true) }
     }
 
     /// Last-known values are secondary, never faded; tiers are the shared module's.

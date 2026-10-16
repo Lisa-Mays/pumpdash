@@ -75,7 +75,6 @@ struct HomeView: View {
                 }
             }
             .background(Palette.page)
-            .refreshable { await model.refresh(force: true) }
             .sheet(item: $sheetCard, onDismiss: {
                 if let id = revealAfterSheet {
                     revealAfterSheet = nil
@@ -89,23 +88,22 @@ struct HomeView: View {
             NavigationStack { CardEditorView(showsDone: true) }
                 .environmentObject(model)
         }
-        // The Sugarmate suggestion waits while one of these sheets is open.
-        .onChange(of: sheetCard) { _, card in model.dashboardSheetOpen = card != nil || showsEditor }
-        .onChange(of: showsEditor) { _, open in model.dashboardSheetOpen = open || sheetCard != nil }
-        // "Home" is never drawn (the principal item takes the title's place);
-        // it names the screen for VoiceOver.
+        // The bar's title while the pump data line is not shown; it also names the screen for VoiceOver.
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                if model.demoMode {
-                    // No check runs in Demo Mode, so there is no check time to show.
-                    Label("Sample data", systemImage: "theatermasks.fill")
-                        .textRole(.callout, color: Palette.demo)
-                        .lineLimit(1)
-                        .accessibilityLabel("Demo Mode, sample data")
-                } else {
-                    FreshnessLine(display: model.display, refreshing: model.refreshing, sourceName: sourceName)
+            // Recent pump data needs no line: the bar then shows the title, Home, as the other tabs do.
+            if model.demoMode || freshnessLine.shows {
+                ToolbarItem(placement: .principal) {
+                    if model.demoMode {
+                        // No check runs in Demo Mode, so there is no check time to show.
+                        Label("Sample data", systemImage: "theatermasks.fill")
+                            .textRole(.callout, color: Palette.demo)
+                            .lineLimit(1)
+                            .accessibilityLabel("Demo Mode, sample data")
+                    } else {
+                        freshnessLine
+                    }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -117,6 +115,11 @@ struct HomeView: View {
 
     /// The check line follows Tandem, the app's one data source.
     private var sourceName: String { "Tandem" }
+
+    /// The bar's pump data line, shown only once the data is over 15 minutes old.
+    private var freshnessLine: FreshnessLine {
+        FreshnessLine(display: model.display, refreshing: model.refreshing, sourceName: sourceName)
+    }
 
     private var pumpConnected: Bool {
         guard let d = model.display else { return model.tandemSignedIn }
@@ -203,7 +206,7 @@ struct HomeView: View {
     /// The board, as on the desktop in phone form: the large tiles (by default
     /// IOB, pump charge, cartridge insulin), the top bar (last bolus, pump
     /// data), the glucose reading and chart on black, then the bottom bar (site,
-    /// sensor, carbs, average) straight under the graph's time axis, with no
+    /// sensor, pump mode) straight under the graph's time axis, with no
     /// colour key between. Settings > Home layout moves items between these or
     /// off the board. Thin full-width rules frame the bars. Every item opens its
     /// card, except Site and Sensor (a tap switches them, a long press opens the
@@ -372,7 +375,9 @@ struct HomeView: View {
         let check = CheckStatusContent(.init(
             checkedText: d.checkedText, checkedClockText: d.checkedClockText,
             checkFreshness: d.checkFreshness, refreshing: model.refreshing, sourceName: sourceName,
-            tandemUpdatesMissed: d.tandemUpdatesMissed, checkAgeTier: d.checkAgeTier
+            checkAgeTier: d.checkAgeTier,
+            pumpDataWords: d.pumpDataWords, pumpDataClockText: d.pumpDataClockText,
+            pumpDataAgeTier: d.pumpDataAgeTier
         ))
         return DashboardContent.Input(
             hero: GlucoseHeroContent(GlucoseHeroContent.Input(d, showMmol: showMmol)),
@@ -394,6 +399,7 @@ struct HomeView: View {
             readingAgeText: d.readingAgeText, readingClockText: d.readingClockText,
             pumpDataAgeMinutes: Int(d.pumpDataAgeMinutes), lastBolusAgeText: d.lastBolusAgeText,
             glucoseSource: d.glucoseSource,
+            cgmConfigured: d.cgmConfigured,
             checkLine: model.demoMode ? "Demo Mode · not checked" : check.text,
             problems: model.problems, showsPump: pumpConnected,
             showMmol: showMmol, rangeMmolText: d.rangeMmolText,
@@ -412,6 +418,13 @@ struct HomeView: View {
                 text: "Your Tandem sign-in has expired.",
                 actionTitle: "Sign in"
             ) { model.showTandemSignIn = true }
+        }
+        if model.dexcomNeedsSignIn {
+            StatusBanner(
+                systemImage: "person.crop.circle.badge.exclamationmark",
+                text: "Dexcom refused the saved password.",
+                actionTitle: "Sign in"
+            ) { model.showDexcomSignIn = true }
         }
         ForEach(model.problems, id: \.self) { p in
             StatusBanner(systemImage: "exclamationmark.triangle", text: p, kind: .critical)

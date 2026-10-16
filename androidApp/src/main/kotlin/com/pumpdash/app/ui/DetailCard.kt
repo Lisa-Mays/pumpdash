@@ -9,6 +9,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,11 +61,14 @@ fun DetailCard(
 ) {
     val highlight by animateFloatAsState(if (highlighted) 1f else 0f, tween(if (highlighted) 200 else 600), label = "highlight")
     val shape = RoundedCornerShape(Metrics.cardRadius)
+    val longPress by rememberUpdatedState(onLongPress)
     Column(
         modifier
             .fillMaxWidth()
             .surface()
             .border(1.5.dp, Palette.accent.copy(alpha = highlight), shape)
+            // The menu opens from a long press anywhere on the card, details included, as on the iPhone.
+            .then(if (onLongPress != null) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { longPress?.invoke() }) } else Modifier)
             .padding(Metrics.cardPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
@@ -139,17 +145,17 @@ private fun Details(card: DashboardContent.Card) {
     }
 }
 
-/** A label and its value, side by side. */
+/** A label and its value: side by side where both fit, the value under the label where not. */
 @Composable
 private fun DetailRow(row: DashboardContent.Row) {
-    Row(
-        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "${row.label}, ${Words.speakable(row.value)}" },
-        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-        verticalAlignment = Alignment.Top,
-    ) {
-        RoleText(row.label, TextRole.Callout, Modifier.padding(top = 1.dp))
-        RoleText(row.value, TextRole.MetricInline, Modifier.weight(1f), color = row.tone.color(), align = TextAlign.End)
-    }
+    SideBySideOrStacked(
+        modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "${row.label}, ${Words.speakable(row.value)}" },
+        gap = Spacing.s,
+        stackedGap = Spacing.tight,
+        centerVertically = false,
+        first = { RoleText(row.label, TextRole.Callout, Modifier.padding(top = 1.dp)) },
+        second = { RoleText(row.value, TextRole.MetricInline, color = row.tone.color(), align = TextAlign.End) },
+    )
 }
 
 /** A titled list inside a card: recent readings, today's meals, the pump log. */

@@ -1,5 +1,6 @@
 package com.pumpdash.core
 
+import com.pumpdash.core.dashboard.AgeTier
 import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.demo.DemoScenario
 import com.pumpdash.core.presentation.BoardLayout
@@ -10,12 +11,14 @@ import com.pumpdash.core.presentation.DashboardContent.CardID
 import com.pumpdash.core.presentation.DashboardContent.Tone
 import com.pumpdash.core.presentation.EventLaneLayout
 import com.pumpdash.core.presentation.GlucoseZoneRows
+import com.pumpdash.core.presentation.PumpStatusContent
 import com.pumpdash.core.presentation.Words
 import kotlinx.datetime.TimeZone
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 class PresentationTest {
 
@@ -72,6 +75,70 @@ class PresentationTest {
         val moved = l.moving(BoardLayout.Item.Iob, BoardLayout.Place.Hidden)
         assertEquals(BoardLayout.Place.Hidden, moved.place(BoardLayout.Item.Iob))
         assertEquals(BoardLayout.Item.Iob, moved.items(BoardLayout.Place.Hidden).last())
+        // A layout saved while the average was a board item: it is dropped like any unknown name.
+        val old = BoardLayout.parse("large:iob,average;bottom:site,average,carbs")
+        assertEquals(listOf(BoardLayout.Item.Iob, BoardLayout.Item.Battery, BoardLayout.Item.Insulin), old.items(BoardLayout.Place.Large))
+        assertEquals(listOf(BoardLayout.Item.Site, BoardLayout.Item.Carbs, BoardLayout.Item.Sensor, BoardLayout.Item.ControlIq), old.items(BoardLayout.Place.Bottom))
+        assertFalse(old.stored.contains("average"))
+        assertEquals(listOf(BoardLayout.Item.Site, BoardLayout.Item.Sensor, BoardLayout.Item.ControlIq), BoardLayout.standard.items(BoardLayout.Place.Bottom))
+        assertEquals(BoardLayout.Place.Hidden, BoardLayout.standard.place(BoardLayout.Item.Carbs))
+        assertEquals("Pump mode", BoardLayout.Item.ControlIq.title)
+    }
+
+    @Test
+    fun modePillSaysSleepOrExerciseElseWhetherControlIqIsOn() {
+        val base = DemoScenario.display(T0, utc, 3)
+        fun mode(ciq: String, user: String): String {
+            val c = DashboardContent(
+                DashboardContent.Input.from(
+                    base.copy(controlIqText = ciq, userModeText = user), showMmol = false, checkLine = "", problems = emptyList(),
+                    showsPump = true, siteShowsDue = false, sensorShowsDue = false, board = BoardLayout.standard,
+                ) { "t" },
+            )
+            return c.bottomBar.first { it.id == "controliq" }.value
+        }
+        assertEquals("Sleep", mode("On", "Sleep"))
+        assertEquals("Exercise", mode("On", "Exercise"))
+        assertEquals("Control-IQ on", mode("On", "Standard"))
+        assertEquals("Control-IQ on", mode("On", "---"))
+        assertEquals("Control-IQ off", mode("Off", "Standard"))
+        // Sleep and Exercise only run with Control-IQ on; suspended comes before everything.
+        assertEquals("Control-IQ off", mode("Off", "Sleep"))
+        assertEquals("Suspended", mode("Suspended", "Sleep"))
+        assertEquals("Sleep", mode("---", "Sleep"))
+        assertEquals(Words.NO_VALUE, mode("---", "---"))
+    }
+
+    @Test
+    fun pumpTimesAreTheUploadTimestampAndWhenTheDataWasReceived() {
+        val base = DemoScenario.display(T0, utc, 3).copy(
+            pumpDataText = "4m ago", pumpDataClockText = "11:56 AM", lastUploadClockText = "11:56 AM",
+            checkedClockText = "11:57 AM", pumpDataAgeTier = AgeTier.Fresh.name, iobClockText = "11:48 AM",
+        )
+        val p = PumpStatusContent(PumpStatusContent.Input.from(base))
+        assertEquals(listOf("Pump Data Timestamp: 11:56 AM", "Pump Data Received: 11:57 AM"), p.timeLines)
+        // No other time on the Pump screen: no age tag while current, no IOB clock.
+        assertFalse(p.showsFreshness)
+        assertTrue(p.item("iob").detail == null, "${p.item("iob").detail}")
+        assertTrue(PumpStatusContent(PumpStatusContent.Input.from(base.copy(pumpDataAgeTier = AgeTier.Old.name))).showsFreshness)
+        // No event in the log: the pump's time is unknown, never the upload's clock in its place.
+        val unknown = PumpStatusContent(PumpStatusContent.Input.from(base.copy(pumpDataTimeIsUpload = true)))
+        assertEquals(listOf("Pump Data Timestamp: unknown", "Pump Data Received: 11:57 AM"), unknown.timeLines)
+
+        val c = DashboardContent(
+            DashboardContent.Input.from(
+                base, showMmol = false, checkLine = "", problems = emptyList(),
+                showsPump = true, siteShowsDue = false, sensorShowsDue = false, board = BoardLayout.standard,
+            ) { "t" },
+        )
+        for (id in listOf(CardID.Iob, CardID.Reservoir, CardID.Battery, CardID.Sync)) {
+            assertEquals("Pump Data Timestamp: 11:56 AM", c.card(id)?.timestamp, id.name)
+        }
+        val sync = c.card(CardID.Sync)!!.rows.associate { it.label to it.value }
+        assertEquals("11:56 AM", sync["Pump Data Timestamp"])
+        assertEquals("11:57 AM", sync["Pump Data Received"])
+        assertFalse("Newest pump data" in sync)
+        assertFalse("Dashboard" in sync)
     }
 
     @Test
@@ -98,7 +165,9 @@ class PresentationTest {
         )
         assertEquals(listOf("iob", "battery", "insulin"), c.largeTiles.map { it.id })
         assertEquals(listOf("bolus", "pumpdata"), c.topBar.map { it.id })
-        assertEquals(listOf("site", "sensor", "carbs", "average"), c.bottomBar.map { it.id })
+        // The 24-hour average is a detail card only, never a board item; the pump's mode took the carbs' place.
+        assertEquals(listOf("site", "sensor", "controliq"), c.bottomBar.map { it.id })
+        assertEquals("Mode", c.bottomBar.last().label)
         assertEquals(CardID.entries.toList(), c.cards.map { it.id })
         // Fresh demo IOB is green and carries no age word.
         assertEquals(Tone.Positive, c.largeTiles.first().tone)
@@ -116,17 +185,59 @@ class PresentationTest {
             ) { "t" },
         )
         assertTrue(c.largeTiles.isEmpty() && c.topBar.isEmpty())
-        assertEquals(listOf("average", "timeInRange"), c.bottomBar.map { it.id })
+        assertEquals(listOf("timeInRange"), c.bottomBar.map { it.id })
         assertEquals(listOf(CardID.Glucose, CardID.TimeInRange, CardID.Average, CardID.Sync), c.cards.map { it.id })
         assertEquals(DashboardContent.reachable(false), c.reachable)
     }
 
     @Test
-    fun checkLineFollowsTheAgeTier() {
-        val fresh = CheckStatusContent(CheckStatusContent.Input("just now", "9:41 PM", "Fresh", false, "Tandem", false, "Fresh"))
-        assertEquals("Checked just now", fresh.text)
-        val old = CheckStatusContent(CheckStatusContent.Input("16 minutes ago", "9:25 PM", "Delayed", false, "Tandem", false, "Old"))
-        assertTrue(old.text.contains("16 minutes ago"))
+    fun topLineShowsThePumpDataAgeNotTheCheck() {
+        fun line(pumpWords: String, tier: String, checked: String = "just now", refreshing: Boolean = false) =
+            CheckStatusContent(
+                CheckStatusContent.Input(
+                    checkedText = checked, checkedClockText = "9:41 PM", checkFreshness = "Fresh", refreshing = refreshing,
+                    sourceName = "Tandem", checkAgeTier = "Fresh",
+                    pumpDataWords = pumpWords, pumpDataClockText = "9:38 PM", pumpDataAgeTier = tier,
+                ),
+            )
+        // Checked just now, but the data is 3 minutes old: the line says the data's age.
+        val fresh = line("3 minutes ago", "Fresh")
+        assertEquals("Pump data 3 minutes ago", fresh.text)
+        assertEquals(AgeTier.Fresh, fresh.ageTier)
+        assertEquals("Pump data just now", line("just now", "Fresh").text)
+        val old = line("16 minutes ago", "Old")
+        assertEquals("Pump data 16 minutes ago", old.text)
+        assertEquals(AgeTier.Old, old.ageTier)
+        assertEquals("No pump data yet", line("", "Old").text)
+        assertEquals("Not checked yet", line("", "Old", checked = "").text)
+        assertEquals("Refreshing", line("", "Old", checked = "", refreshing = true).text)
+        // Home shows the line only once it is red; it never says "Disconnected".
+        assertFalse(fresh.showsOnHome)
+        assertFalse(line("12 minutes ago", "Aging").showsOnHome)
+        assertTrue(old.showsOnHome)
+        assertEquals("Pump data 40 minutes ago", line("40 minutes ago", "Old").text)
+        assertFalse(line("", "Old").showsOnHome)
+        assertFalse(line("", "Old", checked = "", refreshing = true).showsOnHome)
+    }
+
+    @Test
+    fun pumpDataWordsMatchThePumpDataPillMinuteForMinute() {
+        val s = DemoScenario.snapshot(T0, utc)
+        for (m in 0..40) {
+            val now = T0 + m.minutes
+            val d = DisplayModelBuilder.build(s, null, now, utc, 3, pumpConfigured = true, pumpCheckedAt = now)
+            assertEquals("just now", d.checkedText)
+            val minutes = if (d.pumpDataText == "just now") 0 else d.pumpDataText.removeSuffix("m ago").toInt()
+            val words = when (minutes) {
+                0 -> "just now"
+                1 -> "1 minute ago"
+                else -> "$minutes minutes ago"
+            }
+            assertEquals(words, d.pumpDataWords, "at +$m min")
+            val tier = if (minutes <= 10) AgeTier.Fresh else if (minutes <= 15) AgeTier.Aging else AgeTier.Old
+            assertEquals(tier.name, d.pumpDataAgeTier, "at +$m min")
+            assertTrue(d.pumpDataEpochMillis > 0)
+        }
     }
 
     @Test

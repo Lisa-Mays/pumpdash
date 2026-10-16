@@ -63,12 +63,15 @@ class DashboardEngine(
 
         lastTrend = Trend.compute(history, current)
 
+        // Either feed working keeps the dashboard live: with Dexcom failing, the
+        // pump's relayed readings carry on, each judged by its own age, rather
+        // than every value turning "not connected".
         val status = when {
             !cgmConfigured && !pumpConfigured -> ConnectionStatus.Disconnected
+            cgmConfigured && cgm?.status == ConnectionStatus.Connected -> ConnectionStatus.Connected
+            pumpConfigured && pump != null -> ConnectionStatus.Connected
             cgm?.status == ConnectionStatus.Error -> ConnectionStatus.Error
             cgm?.status == ConnectionStatus.Connecting -> ConnectionStatus.Connecting
-            cgmConfigured && cgm?.status == ConnectionStatus.Connected -> ConnectionStatus.Connected
-            !cgmConfigured && pumpConfigured && pump != null -> ConnectionStatus.Connected
             else -> ConnectionStatus.Disconnected
         }
 

@@ -1,5 +1,7 @@
 package com.pumpdash.app
 
+import android.app.UiModeManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -17,36 +19,37 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import com.pumpdash.app.ui.AboutNumbersScreen
 import com.pumpdash.app.ui.BoardEditorScreen
 import com.pumpdash.app.ui.CardEditorScreen
 import com.pumpdash.app.ui.DateFormatHolder
 import com.pumpdash.app.ui.Palette
 import com.pumpdash.app.ui.TabsRoot
+import com.pumpdash.app.ui.ConnectDexcomScreen
+import com.pumpdash.app.ui.DexcomSignInScreen
 import com.pumpdash.app.ui.OnboardingScreen
 import com.pumpdash.app.ui.PumpDashTheme
 import com.pumpdash.app.ui.SettingsScreen
 import com.pumpdash.app.ui.TandemSignInScreen
-import com.pumpdash.app.ui.TipJarScreen
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
-    private val tips: TipJarViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The launch theme only shows the wordmark while the app starts.
+        setTheme(R.style.Theme_PumpDash)
         // Always dark, as on the iPhone: light status and navigation bar icons on black.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        DateFormatHolder.is24h = android.text.format.DateFormat.is24HourFormat(this)
+        readDisplaySettings()
         setContent {
             PumpDashTheme {
                 Root(vm)
@@ -56,10 +59,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // A tip paid with a method that settles later is finished here once Play reports it.
-        tips.reconcileIfPending()
+        // The clock format and contrast may have changed in the phone's settings while away.
+        readDisplaySettings()
+    }
+
+    /**
+     * The phone's 24-hour setting and short time format, which every clock time
+     * follows, and its contrast setting: raised (Android 14 and later) uses the
+     * iPhone's Increase Contrast colours.
+     */
+    private fun readDisplaySettings() {
+        DateFormatHolder.is24h = android.text.format.DateFormat.is24HourFormat(this)
+        DateFormatHolder.time = android.text.format.DateFormat.getTimeFormat(this)
+        Palette.highContrast = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            (getSystemService(UiModeManager::class.java)?.contrast ?: 0f) >= 0.5f
+        } else {
+            false
+        }
     }
 }
+
+/** What sits under any full screen. */
+private enum class Base { Onboarding, Blank, ConnectDexcom, Tabs }
 
 @Composable
 private fun Root(vm: AppViewModel) {
@@ -81,49 +102,61 @@ private fun Root(vm: AppViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (state.screen != Screen.Dashboard) {
-        BackHandler { vm.back() }
-    } else if (state.tab != AppTab.Home) {
-        // Back from another tab returns Home before leaving the app.
-        BackHandler { vm.selectTab(AppTab.Home) }
-    }
-
     // First run: the notice must be agreed, then Tandem connected (or Demo Mode
     // turned on in Settings). Signing out later lands back on the sign-in step.
     val needsTandem = !state.demoMode && state.accountStateKnown && !state.tandemSignedIn
-    when {
-        state.screen == Screen.TandemSignIn -> TandemSignInScreen(vm)
-        state.screen == Screen.Settings -> SettingsScreen(state, vm)
-        state.screen == Screen.AboutNumbers -> AboutNumbersScreen(state, vm)
-        state.screen == Screen.TipJar -> TipJarScreen(state, vm)
-        state.screen == Screen.HomeLayout -> BoardEditorScreen(state, vm)
-        state.screen == Screen.DashboardCards -> CardEditorScreen(state, vm)
-        !state.agreedToNotice || needsTandem -> OnboardingScreen(state, vm)
+    val base = when {
+        !state.agreedToNotice || needsTandem -> Base.Onboarding
         // Reading the saved sign-in: a blank page rather than a flash of the sign-in step.
-        !state.demoMode && !state.accountStateKnown ->
-            Box(Modifier.fillMaxSize().background(Palette.page))
-        else -> TabsRoot(state, vm)
+        !state.demoMode && !state.accountStateKnown -> Base.Blank
+        // Once, after the Tandem sign-in: the optional Connect Dexcom step.
+        !state.demoMode && !state.dexcomConfigured && !state.dexcomStepDone -> Base.ConnectDexcom
+        else -> Base.Tabs
     }
-    if (state.showSugarmatePrompt) SugarmatePrompt(vm)
+    val overScreen = state.screen != Screen.Dashboard
+
+    Box(Modifier.fillMaxSize().background(Palette.page)) {
+        // The page under a full screen stays composed, as under the iPhone's sheets, so
+        // Home keeps its scroll position and open cards while Settings or an editor is up.
+        // Hidden from TalkBack while covered.
+        Box(Modifier.fillMaxSize().then(if (overScreen) Modifier.clearAndSetSemantics { } else Modifier)) {
+            // A short crossfade between the first-run screens and the tabs, as on the iPhone.
+            Crossfade(targetState = base, animationSpec = tween(300), label = "root") { shown ->
+                when (shown) {
+                    Base.Onboarding -> OnboardingScreen(state, vm)
+                    Base.Blank -> Box(Modifier.fillMaxSize().background(Palette.page))
+                    Base.ConnectDexcom -> ConnectDexcomScreen(vm)
+                    Base.Tabs -> TabsRoot(state, vm)
+                }
+            }
+        }
+        if (overScreen) {
+            // Opaque and holding every touch, so nothing underneath can be reached.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Palette.page)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+            ) {
+                when (state.screen) {
+                    Screen.TandemSignIn -> TandemSignInScreen(vm)
+                    Screen.DexcomSignIn -> DexcomSignInScreen(state, vm)
+                    Screen.Settings -> SettingsScreen(state, vm)
+                    Screen.AboutNumbers -> AboutNumbersScreen(state, vm)
+                    Screen.HomeLayout -> BoardEditorScreen(state, vm)
+                    Screen.DashboardCards -> CardEditorScreen(state, vm)
+                    Screen.Dashboard -> Unit
+                }
+            }
+        }
+    }
+
+    // After the screens, so these take Back before anything underneath.
+    if (overScreen) {
+        BackHandler { vm.back() }
+    } else if (base == Base.Tabs && state.tab != AppTab.Home) {
+        // Back from another tab returns Home before leaving the app.
+        BackHandler { vm.selectTab(AppTab.Home) }
+    }
 }
 
-/** The pump uploads hourly: suggest Sugarmate, which makes it upload every 5 minutes. */
-@Composable
-private fun SugarmatePrompt(vm: AppViewModel) {
-    val uri = LocalUriHandler.current
-    AlertDialog(
-        onDismissRequest = { vm.sugarmatePromptDismissed() },
-        title = { Text("Get updates every 5 minutes") },
-        text = {
-            Text("Your pump is uploading to Tandem Source about once an hour, so PumpDash can only show new data hourly. Download Sugarmate and link it to your Tandem Source account, and your pump will upload about every 5 minutes.")
-        },
-        confirmButton = {
-            Column {
-                TextButton(onClick = { vm.sugarmatePromptDismissed(); uri.openUri(Links.SUGARMATE_DOWNLOAD) }) { Text("Get Sugarmate") }
-                TextButton(onClick = { vm.sugarmatePromptDismissed(); uri.openUri(Links.SUGARMATE_HELP) }) { Text("How to link it") }
-                TextButton(onClick = { vm.setFiveMinuteUploadsConfirmed(true) }) { Text("I've linked Sugarmate") }
-                TextButton(onClick = { vm.sugarmatePromptDismissed() }) { Text("Not now") }
-            }
-        },
-    )
-}

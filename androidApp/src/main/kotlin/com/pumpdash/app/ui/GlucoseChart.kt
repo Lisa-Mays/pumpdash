@@ -4,13 +4,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +42,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -76,14 +83,10 @@ import kotlin.math.sqrt
 
 private val windowOptions = listOf(3, 6, 12, 24).map { SegmentOption(it, "${it}h", "$it hours") }
 
-/** Every lane reserves the same width for its labels, so a time on one lane sits above the same time on the others. */
-private val axisLabelWidth = 30.dp
+/** Between the plot and its labels. Every lane reserves the same label width, so a time on one lane sits above the same time on the others. */
 private val axisGap = 6.dp
-private val markerSize = 12.dp
-private val eventLaneHeight = markerSize + 12.dp
 private val basalLaneHeight = 40.dp
-private val timeAxisHeight = 26.dp
-private val axisLineColor = Palette.textTertiary.copy(alpha = 0.55f)
+private val axisLineColor: Color get() = Palette.textTertiary.copy(alpha = 0.55f)
 
 private class Plotted(val epochSeconds: Long, val value: Double, val segment: Int, val zoneName: String)
 private class Marker(val id: String, val epochSeconds: Long, val type: String, val title: String, val detail: String, val whenText: String)
@@ -139,7 +142,7 @@ private fun timeTicks(start: Long, end: Long, hours: Int, zone: ZoneId): List<Ti
     return out
 }
 
-private fun shortTime(epochSeconds: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochSeconds * 1000))
+private fun shortTime(epochSeconds: Long): String = DateFormatHolder.clock(epochSeconds)
 
 private fun axisNumber(v: Double, mmol: Boolean) = if (mmol) Words.oneDecimal(v) else v.toInt().toString()
 
@@ -213,13 +216,21 @@ fun GlucoseChartPanel(
             ),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (showsTitle) {
-                RoleText("Glucose", TextRole.Label, Modifier.semantics { heading(); contentDescription = "Glucose. ${d.spoken}" })
+        if (showsTitle) {
+            // The title and window pills side by side where they fit, stacked where not. The
+            // title carries the chart's spoken overview, as the iPhone's does.
+            SideBySideOrStacked(
+                modifier = Modifier.fillMaxWidth(),
+                gap = Spacing.xs,
+                stackedGap = 0.dp,
+                first = { RoleText("Glucose", TextRole.Label, Modifier.semantics { heading(); contentDescription = "Glucose. ${d.spoken}" }) },
+                second = { PillPicker(windowOptions, hours, onWindowChange, title = "Chart window") },
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PillPicker(windowOptions, hours, onWindowChange, title = "Chart window")
                 Spacer(Modifier.weight(1f))
             }
-            PillPicker(windowOptions, hours, onWindowChange)
-            if (!showsTitle) Spacer(Modifier.weight(1f))
         }
         Graph(d, chartHeight, onOpenEvents)
         if (showsKey) {
@@ -237,11 +248,17 @@ private fun footerText(d: Derived, display: DisplayModel): String {
     return "Glucose, ${d.unitLabel} · $basal"
 }
 
+/** The chart's key; wraps to a second line on a narrow screen or at a large text size. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Legend(hasBasal: Boolean) {
     val items = listOf("In range" to Palette.inRange.fill, "High" to Palette.high.fill, "Low" to Palette.low.fill) +
         (if (hasBasal) listOf("Basal" to Palette.basal) else emptyList())
-    Row(Modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+    FlowRow(
+        Modifier.clearAndSetSemantics { },
+        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
         items.forEach { (name, color) ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
                 val basal = name == "Basal"
@@ -257,6 +274,14 @@ private fun Graph(d: Derived, chartHeight: Dp, onOpenEvents: (() -> Unit)?) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    // The label gutter, markers and time axis grow with the text size, as the
+    // iPhone's scaled metrics; the 9-point lane captions stay 9 points and fit the gutter.
+    val fontScale = density.fontScale
+    val axisLabelWidth = 30.dp * fontScale
+    val markerSize = min(12f * fontScale, 16f).dp
+    val eventLaneHeight = markerSize + 12.dp
+    val timeAxisHeight = 26.dp * fontScale
+    val laneCaption = Type.style(9f / fontScale, 11f / fontScale, FontWeight.SemiBold, tracking = 0.4f / fontScale)
     var selectedPoint by remember { mutableStateOf<Long?>(null) }
     var selectedMarker by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedMarker) {
@@ -266,7 +291,7 @@ private fun Graph(d: Derived, chartHeight: Dp, onOpenEvents: (() -> Unit)?) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = d.spoken }) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         val widthPx = constraints.maxWidth.toFloat()
         val gutterPx = with(density) { (axisLabelWidth + axisGap).toPx() }
         val plotW = max(1f, widthPx - gutterPx)
@@ -280,30 +305,47 @@ private fun Graph(d: Derived, chartHeight: Dp, onOpenEvents: (() -> Unit)?) {
         val seriesH = with(density) { chartHeight.toPx() }
         val eventsTop = seriesH + with(density) { 1.dp.toPx() }
 
+        // The hold keeps going through refreshes: it reads the newest chart, and the
+        // reading under the finger is kept by its own time.
+        val latest by rememberUpdatedState(d)
+        val latestPlotW by rememberUpdatedState(plotW)
         Column(Modifier.fillMaxWidth()) {
-            // Glucose lane, with press-and-hold inspection.
-            Canvas(
-                Modifier
-                    .fillMaxWidth()
-                    .height(chartHeight)
-                    .pointerInput(d, plotW) {
-                        fun select(pos: Offset) {
-                            val t = d.start + (pos.x / plotW) * (d.end - d.start)
-                            val nearest = d.plotted.minByOrNull { abs(it.epochSeconds - t) }
-                            val id = if (nearest != null && abs(nearest.epochSeconds - t) <= 5 * 60) nearest.epochSeconds else null
-                            if (id != selectedPoint) {
-                                selectedPoint = id
-                                if (id != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            // Glucose lane, with press-and-hold inspection, and one TalkBack element per reading.
+            Box(Modifier.fillMaxWidth().height(chartHeight)) {
+                Canvas(
+                    Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) {
+                            fun select(pos: Offset) {
+                                val now = latest
+                                val t = now.start + (pos.x / latestPlotW) * (now.end - now.start)
+                                val nearest = now.plotted.minByOrNull { abs(it.epochSeconds - t) }
+                                val id = if (nearest != null && abs(nearest.epochSeconds - t) <= 5 * 60) nearest.epochSeconds else null
+                                if (id != selectedPoint) {
+                                    selectedPoint = id
+                                    if (id != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
-                        }
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { select(it) },
-                            onDrag = { change, _ -> change.consume(); select(change.position) },
-                            onDragEnd = { selectedPoint = null },
-                            onDragCancel = { selectedPoint = null },
-                        )
-                    },
-            ) { drawSeries(d, plotW, measurer) }
+                            val slop = 10.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // A hold is a quarter second within 10 points, as on the iPhone; moving sooner scrolls the page.
+                                if (isHold(down, 250L, slop)) {
+                                    select(down.position)
+                                    drag(down.id) { change ->
+                                        change.consume()
+                                        select(change.position)
+                                    }
+                                    selectedPoint = null
+                                }
+                            }
+                        },
+                ) { drawSeries(d, plotW, measurer) }
+                val readings = remember(d, plotW) {
+                    d.plotted.map { p -> d.x(p.epochSeconds, plotW) to "${shortTime(p.epochSeconds)}, ${ChartWords.pointValue(p.value, p.zoneName, d.mmol)}" }
+                }
+                AccessibleMarks(readings, Modifier.matchParentSize())
+            }
 
             if (d.hasEvents) {
                 LaneDivider(Palette.gridLine)
@@ -327,11 +369,18 @@ private fun Graph(d: Derived, chartHeight: Dp, onOpenEvents: (() -> Unit)?) {
                                 if (selectedMarker != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         },
-                ) { drawEventGrid(d, plotW, measurer) }
+                ) { drawEventGrid(d, plotW, measurer, laneCaption) }
             }
             if (d.hasBasal) {
                 LaneDivider(Palette.gridLine)
-                Canvas(Modifier.fillMaxWidth().height(basalLaneHeight).clearAndSetSemantics { }) { drawBasal(d, plotW, measurer) }
+                // The basal band, with one TalkBack element per rate change.
+                Box(Modifier.fillMaxWidth().height(basalLaneHeight)) {
+                    Canvas(Modifier.matchParentSize().clearAndSetSemantics { }) { drawBasal(d, plotW, measurer, laneCaption) }
+                    val steps = remember(d, plotW) {
+                        d.steps.map { st -> d.x(st.epochSeconds, plotW) to "${shortTime(st.epochSeconds)}, ${ChartWords.basalValue(st.rate)}" }
+                    }
+                    AccessibleMarks(steps, Modifier.matchParentSize())
+                }
             }
             LaneDivider(axisLineColor)
             Canvas(Modifier.fillMaxWidth().height(timeAxisHeight).clearAndSetSemantics { }) { drawTimeAxis(d, plotW, measurer) }
@@ -395,6 +444,42 @@ private fun Floating(centerX: Float, bottomY: Float, widthPx: Float, content: @C
     }
 }
 
+/**
+ * Invisible TalkBack elements, one per mark at its place across the plot: a
+ * time, then what was there. The drawing itself says nothing, so each value
+ * is read once, as the iPhone's chart marks are.
+ */
+@Composable
+private fun AccessibleMarks(marks: List<Pair<Float, String>>, modifier: Modifier) {
+    val width = with(LocalDensity.current) { 12.dp.roundToPx() }
+    Layout(
+        content = { marks.forEach { (_, label) -> Box(Modifier.semantics { contentDescription = label }) } },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val h = constraints.maxHeight
+        val placeables = measurables.map { it.measure(Constraints.fixed(width, h)) }
+        layout(constraints.maxWidth, h) {
+            placeables.forEachIndexed { i, p ->
+                val x = (marks[i].first - width / 2f).toInt().coerceIn(0, max(0, constraints.maxWidth - width))
+                p.place(x, 0)
+            }
+        }
+    }
+}
+
+/** True once the finger has stayed down within [slop] for [ms]; false if it lifts, moves away or the page takes it first. */
+private suspend fun AwaitPointerEventScope.isHold(down: PointerInputChange, ms: Long, slop: Float): Boolean {
+    val ended = withTimeoutOrNull(ms) {
+        var holding = true
+        while (holding) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+            holding = change != null && change.pressed && !change.isConsumed && (change.position - down.position).getDistance() <= slop
+        }
+        true
+    }
+    return ended == null
+}
+
 private fun Modifier.offsetPx(x: Int, y: Int): Modifier = this.then(
     Modifier.layout { measurable, constraints ->
         val p = measurable.measure(constraints)
@@ -418,7 +503,6 @@ private fun LaneDivider(color: Color) {
 private fun yPos(d: Derived, v: Double, h: Float): Float = ((d.yTop - v) / (d.yTop - d.yFloor) * h).toFloat()
 
 private val axisText = Type.of(Type.caption2, tnum = true)
-private val laneCaption = Type.style(9f, 11f, FontWeight.SemiBold, tracking = 0.4f)
 
 private fun DrawScope.gutterText(measurer: TextMeasurer, text: String, centerY: Float, style: androidx.compose.ui.text.TextStyle, color: Color) {
     val layout = measurer.measure(text, style.copy(color = color), maxLines = 1, softWrap = false)
@@ -467,12 +551,12 @@ private fun DrawScope.drawSeries(d: Derived, plotW: Float, measurer: TextMeasure
     d.plotted.forEach { p -> drawCircle(Palette.zone(p.zoneName).fill, r, Offset(d.x(p.epochSeconds, plotW), yPos(d, p.value, h))) }
 }
 
-private fun DrawScope.drawEventGrid(d: Derived, plotW: Float, measurer: TextMeasurer) {
+private fun DrawScope.drawEventGrid(d: Derived, plotW: Float, measurer: TextMeasurer, laneCaption: androidx.compose.ui.text.TextStyle) {
     verticalGrid(d, plotW)
     gutterText(measurer, "EVENTS", size.height / 2, laneCaption, Palette.textSecondary)
 }
 
-private fun DrawScope.drawBasal(d: Derived, plotW: Float, measurer: TextMeasurer) {
+private fun DrawScope.drawBasal(d: Derived, plotW: Float, measurer: TextMeasurer, laneCaption: androidx.compose.ui.text.TextStyle) {
     val h = size.height
     val top = max(d.steps.maxOf { it.rate }, 0.1) * 1.15
     fun y(rate: Double) = (h - rate / top * h).toFloat()
@@ -514,9 +598,17 @@ private fun DrawScope.drawTimeAxis(d: Derived, plotW: Float, measurer: TextMeasu
     }
 }
 
-/** Whether the phone shows 24-hour time; set once by the app. */
+/**
+ * The phone's clock settings, read by the app when it starts and each time it
+ * comes back: whether it shows 24-hour time, and its short time format, so
+ * every clock time on screen follows the phone, as on the iPhone.
+ */
 object DateFormatHolder {
     var is24h: Boolean = false
+    var time: DateFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
+
+    /** "9:40 PM", or "21:40" on a 24-hour phone. */
+    fun clock(epochSeconds: Long): String = time.format(Date(epochSeconds * 1000))
 }
 
 /** Fritsch–Carlson monotone cubic through the points: never overshoots between readings. */

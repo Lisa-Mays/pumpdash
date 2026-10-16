@@ -14,8 +14,6 @@ struct PumpDashApp: App {
                 .preferredColorScheme(.dark)
                 // Data blue for everything tappable, tabs included.
                 .tint(Palette.accent)
-                // Finishes tips that complete outside the Tip Jar (Ask to Buy, an interrupted purchase).
-                .onAppear { TipJarStore.shared.start() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.becameActive() }

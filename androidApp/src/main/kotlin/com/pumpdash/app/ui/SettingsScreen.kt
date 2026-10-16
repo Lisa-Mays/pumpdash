@@ -31,9 +31,6 @@ import com.pumpdash.app.Prefs
 import com.pumpdash.app.Screen
 import com.pumpdash.app.UiState
 import com.pumpdash.core.presentation.Words
-import com.pumpdash.core.tips.TipJar
-import java.text.DateFormat
-import java.util.Date
 
 private val unitOptions = listOf(
     SegmentOption(false, "mg/dL", "milligrams per deciliter"),
@@ -69,20 +66,23 @@ fun SettingsPage(
     }
 }
 
-/** A label with a control on the right. */
+/** A label with its control on the right where both fit, the control under the label where not. */
 @Composable
 private fun ControlRow(label: String, control: @Composable () -> Unit) {
-    Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        RoleText(label, TextRole.Body, Modifier.weight(1f))
-        control()
-    }
+    SideBySideOrStacked(
+        modifier = Modifier.listRow(),
+        gap = Spacing.s,
+        stackedGap = Spacing.xs,
+        first = { RoleText(label, TextRole.Body) },
+        second = control,
+    )
 }
 
 @Composable
 fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var region by remember { mutableStateOf(vm.tandemRegion()) }
-    // The region the app is running on: a change applies after a restart.
-    val regionInUse = remember { vm.tandemRegion() }
+    // The region the app was started with: a change applies after a restart.
+    val regionInUse = vm.tandemRegionInUse()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     val context = LocalContext.current
@@ -93,14 +93,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         }.getOrNull() ?: "?"
     }
     val uploadRhythm = if (state.demoMode) "Every 5 minutes (demo)"
-    // What the uploads show, not the switch, so the user can see whether linking worked.
+    // What the uploads themselves show, so the user can see whether linking worked.
     else vm.stack.learnedUploadText().replaceFirstChar { it.uppercase() }
-    val next = vm.nextPollEpochSeconds()
-    val nextText = when {
-        state.demoMode -> "Paused in Demo Mode"
-        next == 0L -> "When the app is opened"
-        else -> DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(next * 1000))
-    }
+    // Nothing scheduled yet (signed out, or no pump read): the background loop's own 5-minute wait, as on the iPhone.
+    val next = vm.nextPollEpochSeconds().takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000 + 5 * 60)
+    val nextText = if (state.demoMode) "Paused in Demo Mode" else DateFormatHolder.clock(next)
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -108,7 +105,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             containerColor = Palette.elevated,
             shape = RoundedCornerShape(16.dp),
             title = { Text("Delete all data?", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold)) },
-            text = { RoleText("Signs out of Tandem and erases all stored readings and pump data on this device. This cannot be undone.", TextRole.Callout) },
+            text = { RoleText("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.", TextRole.Callout) },
             confirmButton = {
                 TextButton(onClick = { showDeleteConfirm = false; vm.deleteAllData() }) {
                     Text("Delete everything", color = Palette.critical, style = Type.of(Type.body, FontWeight.SemiBold))
@@ -129,13 +126,31 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 } else {
                     add { LinkRow("Sign in with Tandem", color = Palette.accent, chevron = false, enabled = !state.demoMode) { vm.show(Screen.TandemSignIn) } }
                 }
-                add { ControlRow("Region") { SegmentedPicker(regionOptions, region, { region = it; vm.setTandemRegion(it) }) } }
+                add { ControlRow("Region") { SegmentedPicker(regionOptions, region, { region = it; vm.setTandemRegion(it) }, title = "Region") } }
                 if (region != regionInUse) add { PlainRow { RoleText("Region changes apply after the app restarts.", TextRole.Caption) } }
             })
         }
+        item("dexcom") {
+            ListSection(
+                header = "Dexcom",
+                footer = "Optional. Through Tandem Source alone, glucose can be about 10 minutes behind; Dexcom Share brings each reading within about a minute, and the pump's readings stay the backup. Your Dexcom sign-in stays on this phone and is sent only to Dexcom. PumpDash is not affiliated with, endorsed by or sponsored by Dexcom, Inc.",
+                rows = buildList {
+                    if (state.dexcomConfigured) {
+                        add { LabeledRow("Signed in as", if (state.demoMode) "Hidden in Demo Mode" else state.dexcomUsername ?: "Dexcom account", valueRole = TextRole.Callout) }
+                        if (state.dexcomNeedsSignIn && !state.demoMode) {
+                            add { PlainRow { RoleText("Dexcom refused the saved password.", TextRole.Callout, color = Palette.critical) } }
+                            add { LinkRow("Sign in again", color = Palette.accent, chevron = false) { vm.showDexcomSignIn(fromSettings = true) } }
+                        }
+                        add { LinkRow("Sign out of Dexcom", color = Palette.critical, chevron = false, enabled = !state.demoMode) { vm.removeDexcom() } }
+                    } else {
+                        add { LinkRow("Connect Dexcom", color = Palette.accent, chevron = false, enabled = !state.demoMode) { vm.showDexcomSignIn(fromSettings = true) } }
+                    }
+                },
+            )
+        }
         item("display") {
             ListSection(header = "Display", rows = listOf(
-                { ControlRow("Units") { SegmentedPicker(unitOptions, state.showMmol, { vm.setShowMmol(it) }) } },
+                { ControlRow("Units") { SegmentedPicker(unitOptions, state.showMmol, { vm.setShowMmol(it) }, title = "Units") } },
                 { LinkRow("Home layout") { vm.show(Screen.HomeLayout) } },
                 { LinkRow("Dashboard cards") { vm.showCardEditor(fromHome = false) } },
             ))
@@ -145,8 +160,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 header = "Consumables",
                 footer = "What Home's Site and Sensor count down to. Tap Site or Sensor on Home to switch between the time since the last change and the time until the next. This does not change any reminder on your pump.",
                 rows = listOf(
-                    { ControlRow("Site change") { SegmentedPicker(Prefs.SITE_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.siteChangeDays, { vm.setSiteChangeDays(it) }) } },
-                    { ControlRow("Sensor life") { SegmentedPicker(Prefs.SENSOR_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.sensorDays, { vm.setSensorDays(it) }) } },
+                    { ControlRow("Site change") { SegmentedPicker(Prefs.SITE_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.siteChangeDays, { vm.setSiteChangeDays(it) }, title = "Site change") } },
+                    { ControlRow("Sensor life") { SegmentedPicker(Prefs.SENSOR_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.sensorDays, { vm.setSensorDays(it) }, title = "Sensor life") } },
                 ),
             )
         }
@@ -160,12 +175,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         item("updates") {
             ListSection(
                 header = "Updates",
-                footer = "On its own a Tandem pump uploads to Tandem Source about once an hour. With Sugarmate linked to your Tandem Source account it uploads about every 5 minutes. PumpDash learns which from the first few uploads; turn this on once Sugarmate is linked and PumpDash checks every 5 minutes straight away. PumpDash refreshes each time you open it and, while it is open, checks Tandem in time for each expected upload. Nothing runs while the app is closed.",
+                footer = "With Sugarmate linked to your Tandem Source account, the pump uploads around every 5 minutes; on its own, about once an hour. PumpDash expects Sugarmate to be linked: it checks Tandem each time you open it and around every 5 minutes while it is open. Pump uploads shows what the uploads themselves show, so you can see whether linking worked. Nothing runs while the app is closed.",
                 rows = listOf(
                     { LabeledRow("Pump uploads", uploadRhythm) },
-                    { SwitchRow("Tandem Source is linked with Sugarmate", state.fiveMinuteUploadsConfirmed, { vm.setFiveMinuteUploadsConfirmed(it) }, enabled = !state.demoMode) },
                     { LinkRow("Get Sugarmate", color = Palette.accent, chevron = false) { uri.openUri(Links.SUGARMATE_DOWNLOAD) } },
-                    { LinkRow("How to link Sugarmate to Tandem Source", color = Palette.accent, chevron = false) { uri.openUri(Links.SUGARMATE_HELP) } },
+                    { LinkRow("How to link Sugarmate to Tandem Source", color = Palette.accent, chevron = false) { Links.openPage(context, Links.SUGARMATE_HELP) } },
                     { LabeledRow("Next check", nextText) },
                 ),
             )
@@ -173,31 +187,46 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         item("privacy") {
             ListSection(
                 header = "Data & privacy",
-                footer = "Your Tandem sign-in and all glucose, insulin and pump data stay on this device and are sent only to Tandem. Deleting signs you out, erases everything stored here and returns PumpDash to its first-run screens.",
+                footer = "Your Tandem and Dexcom sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both, erases everything stored here and returns PumpDash to its first-run screens.",
                 rows = listOf(
-                    { LinkRow("Privacy Policy", color = Palette.accent, chevron = false) { uri.openUri(Links.PRIVACY) } },
+                    { LinkRow("Privacy Policy", color = Palette.accent, chevron = false) { Links.openPage(context, Links.PRIVACY) } },
                     { LinkRow("Delete all data", color = Palette.critical, chevron = false) { showDeleteConfirm = true } },
                 ),
             )
         }
-        item("tips") {
-            ListSection(header = "Support PumpDash", footer = TipJar.settingsFooter, rows = listOf({ LinkRow(TipJar.title) { vm.show(Screen.TipJar) } }))
-        }
         item("about") {
             ListSection(header = "About", rows = listOf(
                 { LinkRow("About the numbers") { vm.show(Screen.AboutNumbers) } },
-                { LinkRow("Terms of Use", color = Palette.accent, chevron = false) { uri.openUri(Links.TERMS) } },
-                { LinkRow("Support", color = Palette.accent, chevron = false) { uri.openUri(Links.SUPPORT) } },
+                { LinkRow("Terms of Use", color = Palette.accent, chevron = false) { Links.openPage(context, Links.TERMS) } },
+                { LinkRow("Support", color = Palette.accent, chevron = false) { Links.openPage(context, Links.SUPPORT) } },
                 { LabeledRow("Version", version) },
                 {
                     PlainRow {
                         RoleText(
-                            "PumpDash is an independent project, not affiliated with Tandem Diabetes Care. Not a medical device. Never use it to make treatment decisions.",
+                            "PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.",
                             TextRole.Caption,
                         )
                     }
                 },
             ))
+        }
+        // Debug (emulator) builds only; a store build has no debugEvents.
+        state.debugEvents?.let { events ->
+            item("debug") {
+                ListSection(
+                    header = "Pump uploads and events (debug build only)",
+                    footer = "Updated after every check. Upload times are the phone's clock; event times are the pump's. Not in store builds.",
+                    rows = listOf({
+                        PlainRow {
+                            Text(
+                                events,
+                                color = Palette.textSecondary,
+                                style = Type.of(Type.caption).copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                            )
+                        }
+                    }),
+                )
+            }
         }
         item("end") { Spacer(Modifier.padding(bottom = Spacing.xs)) }
     }

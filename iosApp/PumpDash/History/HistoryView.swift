@@ -95,7 +95,6 @@ struct HistoryView: View {
             }
         }
         .clinicalList()
-        .refreshable { await model.refresh(force: true) }
     }
 
     /// Event or change as an info row: what happened and its amounts, then when.

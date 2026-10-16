@@ -113,6 +113,9 @@ class TandemSourceProvider(
     /** Newest maxDateOfEvents whose events were fetched. Lags [lastSeenMax] only after a failed pull. */
     private var lastMaxEvent: String? = null
 
+    /** Every upload seen, for measuring the upload rhythm in a debug build. Saved with the state. */
+    private val uploadLog = UploadLog()
+
     override suspend fun connect(): JsonObject? {
         val identity = client.auth.identity() ?: throw AuthRequiredException("No Tandem identity; sign in first")
         pumperId = identity.pumperId
@@ -123,6 +126,119 @@ class TandemSourceProvider(
     }
 
     override suspend fun fetchMetadata(): JsonObject? = lock.withLock { fetchMetadataLocked()?.let { metaJson(it) } }
+
+    /**
+     * For checking the pump's upload and event rhythm in a debug build only.
+     * First the Tandem Source uploads logged ([UploadLog.report]). Then per event type
+     * held: the newest pump time, how many arrived in the hour up to the newest
+     * event, and the gaps between the last few. Then the last IOB reports
+     * (event 81) with their values, and the last completed boluses (event 20)
+     * with the IOB they carried. Built from the events already held, so it makes
+     * no request. The apps never show it in a store build.
+     */
+    suspend fun debugEventSummary(): String = lock.withLock {
+        val uploads = uploadLog.report(clock(), TimeZone.currentSystemDefault())
+        val events = rawCache.values.mapNotNull { PumpLogEvent.normalize(it) }
+            .filter { it.pumpTime != null }
+            .sortedBy { it.pumpTime }
+        if (events.isEmpty()) return@withLock "$uploads\n\nNo pump events held yet."
+        fun secs(t: LocalDateTime): Long = t.toInstant(TimeZone.UTC).epochSeconds
+        fun two(n: Long): String = n.toString().padStart(2, '0')
+        val newest = events.last().pumpTime!!
+        fun clock(t: LocalDateTime): String {
+            val time = "${two(t.hour.toLong())}:${two(t.minute.toLong())}:${two(t.second.toLong())}"
+            return if (t.date == newest.date) time else "${t.date.toString().substring(5)} $time"
+        }
+        fun gap(seconds: Long): String = "${seconds / 60}:${two(seconds % 60)}"
+        fun number(e: PumpLogEvent, key: String): String =
+            e.num(key)?.let { com.pumpdash.core.presentation.Words.trimmed(it) } ?: "none"
+        val phone = TimeZone.currentSystemDefault()
+        val upload = (state?.get("lastUploadTime") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+        val lines = mutableListOf(uploads, "", "PUMP EVENTS")
+        lines += "Events held: ${events.size}, ${clock(events.first().pumpTime!!)} to ${clock(newest)} (pump clock)"
+        lines += "Tandem's newest event: ${lastSeenMax ?: "unknown"}"
+        lines += "Pump uploaded to Tandem Source: ${upload?.toLocalDateTime(phone)?.let { clock(it) } ?: "unknown"} (phone clock)"
+        lines += "Last check of Tandem: ${policy.lastPolledAt?.toLocalDateTime(phone)?.let { clock(it) } ?: "not yet"} (phone clock)"
+        lines += ""
+        for ((code, list) in events.groupBy { it.code }.entries.sortedBy { it.key }) {
+            val times = list.mapNotNull { it.pumpTime }
+            val inHour = times.count { secs(newest) - secs(it) < 3600 }
+            val gaps = times.takeLast(6).zipWithNext { a, b -> gap(secs(b) - secs(a)) }
+            var line = "$code ${list.first().name.removePrefix("LID_")}: newest ${clock(times.last())}, $inHour in the last hour"
+            if (gaps.isNotEmpty()) line += ", gaps ${gaps.joinToString(" ")}"
+            lines += line
+        }
+        val iob = events.filter { it.code == 81 }.takeLast(8).reversed()
+        if (iob.isNotEmpty()) {
+            lines += ""
+            lines += "IOB reports (event 81), newest first:"
+            iob.forEach { e ->
+                lines += "  ${clock(e.pumpTime!!)}  iob ${number(e, "iob")}  basal ${number(e, "lastBasalRate")} u/h  day basal ${number(e, "dailyTotalBasal")} u"
+            }
+        }
+        val boluses = events.filter { it.code == 20 }.takeLast(3).reversed()
+        if (boluses.isNotEmpty()) {
+            lines += ""
+            lines += "Boluses completed (event 20), newest first:"
+            boluses.forEach { e ->
+                lines += "  ${clock(e.pumpTime!!)}  delivered ${number(e, "insulinDelivered")} u  iob ${number(e, "iob")}"
+            }
+        }
+        lines += iobAnalysis(events, ::clock, ::secs)
+        lines.joinToString("\n")
+    }
+
+    /**
+     * Over every event held (about a week): how often the pump reports its IOB
+     * (event 81), split by whether the report before was above 0 or at 0, and
+     * every time IOB went from 0 to above 0. A rise is explained when a bolus
+     * (completed, extended, or requested) falls between the report at 0 and the
+     * next one; an unexplained rise would mean IOB can climb from 0 with no
+     * bolus, from Control-IQ's basal alone. Debug builds only.
+     */
+    private fun iobAnalysis(
+        events: List<PumpLogEvent>,
+        clock: (LocalDateTime) -> String,
+        secs: (LocalDateTime) -> Long,
+    ): List<String> {
+        val reports = events.filter { it.code == 81 && it.num("iob") != null }
+        if (reports.size < 2) return emptyList()
+        fun iob(e: PumpLogEvent) = e.num("iob") ?: 0.0
+        fun minutes(gaps: List<Long>): String = if (gaps.isEmpty()) "none" else
+            gaps.groupingBy { (it + 30) / 60 }.eachCount().entries
+                .sortedByDescending { it.value }.take(6)
+                .joinToString(", ") { "${it.key} min x${it.value}" }
+        val afterAbove = mutableListOf<Long>()
+        val afterZero = mutableListOf<Long>()
+        reports.zipWithNext { a, b ->
+            val gap = secs(b.pumpTime!!) - secs(a.pumpTime!!)
+            if (iob(a) > 0.0) afterAbove += gap else afterZero += gap
+        }
+        val lines = mutableListOf("", "IOB ANALYSIS (every event held)")
+        lines += "IOB reports (event 81): ${reports.size}, ${clock(reports.first().pumpTime!!)} to ${clock(reports.last().pumpTime!!)}"
+        lines += "  gap to the next report when IOB was above 0: ${minutes(afterAbove)}"
+        lines += "  gap to the next report when IOB was 0: ${minutes(afterZero)}"
+        lines += "  reports on a minute ending in 0: ${reports.count { it.pumpTime!!.minute % 10 == 0 }} of ${reports.size}"
+
+        // Every IOB the pump states: event 81 and each completed bolus (event 20).
+        val carriers = events.filter { (it.code == 81 || it.code == 20) && it.num("iob") != null }
+        val bolusCodes = setOf(20, 21, 59, 64, 66)
+        val rises = carriers.zipWithNext().filter { (a, b) -> iob(a) <= 0.0 && iob(b) > 0.0 }
+        val unexplained = rises.filter { (a, b) ->
+            b.code != 20 && events.none { it.code in bolusCodes && it.pumpTime!! > a.pumpTime!! && it.pumpTime!! <= b.pumpTime!! }
+        }
+        lines += "IOB rising from 0: ${rises.size} times. With a bolus before the next report: ${rises.size - unexplained.size}. With no bolus: ${unexplained.size}"
+        unexplained.takeLast(12).reversed().forEach { (a, b) ->
+            val rates = events.filter { it.code == 279 && it.pumpTime!! > a.pumpTime!! && it.pumpTime!! <= b.pumpTime!! }
+                .mapNotNull { it.num("commandedRate") }
+            val basal = if (rates.isEmpty()) "" else
+                ", Control-IQ basal ${com.pumpdash.core.presentation.Words.trimmed(rates.min() / 1000)} to ${com.pumpdash.core.presentation.Words.trimmed(rates.max() / 1000)} u/h"
+            lines += "  ${clock(a.pumpTime!!)} iob 0 then ${clock(b.pumpTime!!)} iob ${com.pumpdash.core.presentation.Words.trimmed(iob(b))}$basal"
+        }
+        return lines
+    }
 
     override suspend fun latestState(): JsonObject? {
         if (polledOnce) state?.let { return it }
@@ -152,6 +268,7 @@ class TandemSourceProvider(
                 lastMaxEvent = maxEvent
             }
             if (isNew) lastSeenMax = maxEvent
+            uploadLog.onCheck(now, meta.lastUploadedAt, newEvents = isNew)
             // An upload with no new events leaves the schedule alone. Before the
             // state is built, so the saved cadence includes this upload's gap.
             policy.onSuccess(now, if (isNew) meta.lastUploadedAt else null, newestUpload = meta.lastUploadedAt)
@@ -185,6 +302,7 @@ class TandemSourceProvider(
         try {
             val meta = fetchMetadataLocked() ?: throw TandemApiException(200, "Tandem profile lists no pump with an upload")
             fetchEvents(now, forceFull = true)
+            uploadLog.onCheck(now, meta.lastUploadedAt, newEvents = meta.maxDateWithEvents != lastSeenMax)
             lastMaxEvent = meta.maxDateWithEvents
             lastSeenMax = meta.maxDateWithEvents
             policy.onSuccess(now, meta.lastUploadedAt)
@@ -230,6 +348,7 @@ class TandemSourceProvider(
         lastFullFetch = null
         lastSeenMax = null
         lastMaxEvent = null
+        uploadLog.clear()
         policy.reset()
         policy.forgetUploads()
         cache?.clear()
@@ -379,6 +498,7 @@ class TandemSourceProvider(
             lastMaxEvent?.let { put("lastMaxEvent", it) }
             put("cadenceGapsSeconds", JsonArray(policy.cadenceGaps.map { JsonPrimitive(it.inWholeSeconds) }))
             put("openUploadAgesSeconds", JsonArray(policy.openUploadAges.map { JsonPrimitive(it.inWholeSeconds) }))
+            put("uploadLog", uploadLog.toJson())
             put("events", JsonArray(sorted))
         }
         state = s
@@ -404,6 +524,7 @@ class TandemSourceProvider(
         (saved["openUploadAgesSeconds"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
             ?.let { policy.restoreOpenUploadAges(it) }
+        uploadLog.restore(saved["uploadLog"] as? JsonArray)
         rawCache = LinkedHashMap<String, JsonObject>().also { m ->
             (saved["events"] as? JsonArray)?.forEach { el -> (el as? JsonObject)?.let { m[keyOf(it)] = it } }
         }
@@ -466,7 +587,7 @@ class TandemSourceProvider(
          * once hourly is learned. Once the 5-minute rhythm is learned, polls
          * spread 45-90 s apart across its landing window, then every minute
          * for one period past it, then every 3 minutes, then every 15. With
-         * [PollingPolicy.fastOverride] on (the user says Sugarmate is linked),
+         * [PollingPolicy.fastOverride] on (Sugarmate taken as linked, as PumpDash does),
          * the base is 5 minutes and an hourly rhythm never makes it wait.
          */
         val PUMP_POLICY = PollingConfig(

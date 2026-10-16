@@ -1,11 +1,16 @@
 package com.pumpdash.app
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.pumpdash.core.dashboard.DisplayModel
 import com.pumpdash.core.dashboard.PumpDashStack
 import com.pumpdash.core.tandem.SignInFlow
+import com.pumpdash.app.ui.eraseSignInWebData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Full screens over the tabs. Dashboard is the tabs themselves. */
-enum class Screen { Dashboard, TandemSignIn, Settings, AboutNumbers, TipJar, HomeLayout, DashboardCards }
+enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings, AboutNumbers, HomeLayout, DashboardCards }
 
 /** The four primary destinations, as on the iPhone. */
 enum class AppTab { Home, Trends, Pump, History }
@@ -27,6 +32,14 @@ data class UiState(
     val tandemSignedIn: Boolean = false,
     val tandemNeedsSignIn: Boolean = false,
     val tandemEmail: String? = null,
+    /** Dexcom Share is set up on this phone, the username it signs in with, and whether Dexcom refused it. */
+    val dexcomConfigured: Boolean = false,
+    val dexcomUsername: String? = null,
+    val dexcomNeedsSignIn: Boolean = false,
+    /** The Connect Dexcom step after the Tandem sign-in was finished (signed in, or Not now). */
+    val dexcomStepDone: Boolean = false,
+    /** Where the Dexcom sign-in returns: Settings when it was opened there. */
+    val dexcomSignInFromSettings: Boolean = false,
     /** The first-run not-for-medical-use notice was agreed on this device. */
     val agreedToNotice: Boolean = false,
     /** The saved Tandem sign-in has been read once, so a signed-in user never sees the sign-in step flash. */
@@ -36,10 +49,6 @@ data class UiState(
     val showMmol: Boolean = false,
     /** Demo Mode: every screen shows the shared module's sample data and says DEMO. */
     val demoMode: Boolean = false,
-    /** The user says Sugarmate is linked, so uploads come about every 5 minutes. */
-    val fiveMinuteUploadsConfirmed: Boolean = false,
-    /** The pump uploads hourly: suggest linking Sugarmate (see considerSugarmatePrompt). */
-    val showSugarmatePrompt: Boolean = false,
     /** Days between site changes, and of sensor life, that the countdowns run to. */
     val siteChangeDays: Int = 3,
     val sensorDays: Int = 10,
@@ -53,46 +62,62 @@ data class UiState(
     val boardLayout: String = "",
     /** Dashboard cards was opened from Home's Edit, so Back returns to Home rather than Settings. */
     val cardEditorFromHome: Boolean = false,
+    /** Debug builds only: the rhythm of the pump events held, after each check. Null in a store build. */
+    val debugEvents: String? = null,
 )
 
-class AppViewModel(app: Application) : AndroidViewModel(app) {
+class AppViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     val stack: PumpDashStack = StackHolder.get(app)
     private val prefs = Prefs(app)
+
+    /** A debug (emulator) build: the pump event log is on. Never true in a store build. */
+    private val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     private val _state = MutableStateFlow(
         UiState(
             showMmol = prefs.showMmol,
             demoMode = prefs.demoMode,
             agreedToNotice = prefs.hasAgreedToNotice,
-            fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed,
+            dexcomStepDone = prefs.dexcomStepDone,
             siteChangeDays = prefs.siteChangeDays,
             sensorDays = prefs.sensorDays,
             siteShowsDue = prefs.siteShowsDue,
             sensorShowsDue = prefs.sensorShowsDue,
             cardsLayout = prefs.cardsLayout,
             boardLayout = prefs.boardLayout,
+            // The tab the user was on when the system closed the app, as the iPhone restores it.
+            tab = saved.get<String>(TAB_KEY)?.let { name -> AppTab.entries.firstOrNull { it.name == name } } ?: AppTab.Home,
         ),
     )
     val state: StateFlow<UiState> = _state
 
     private var minuteJob: Job? = null
     private var refreshJob: Job? = null
-    private var sugarmatePromptShownThisLaunch = false
 
     init {
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = prefs.demoMode
-        stack.fiveMinuteUploadsConfirmed = prefs.fiveMinuteUploadsConfirmed
         stack.siteChangeDays = prefs.siteChangeDays
         stack.sensorDays = prefs.sensorDays
         viewModelScope.launch {
-            val cached = stack.loadCached()
+            val cached = runCatching { stack.loadCached() }.getOrNull()
             _state.update { it.copy(display = cached) }
             refreshAccounts()
             stack.startBackground { model -> viewModelScope.launch { apply(model) } }
             refreshOnOpen()
         }
+        startMinuteTicks()
+    }
+
+    /**
+     * Redraws as each whole-minute age on screen changes, while the app is in
+     * front. Stopped in the background, as the iPhone's timer is.
+     */
+    private fun startMinuteTicks() {
+        if (minuteJob?.isActive == true) return
         minuteJob = viewModelScope.launch {
+            // Caught up at once on return, then on each minute boundary.
+            _state.update { it.copy(display = stack.display(it.chartHours)) }
             while (isActive) {
                 delay(msUntilCheckMinuteChanges(_state.value.display))
                 // Keep the window the user picked; stack.display() would snap back to 3 h.
@@ -101,14 +126,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** App came to the foreground: resume background polling (idempotent). */
+    /** App came to the foreground: resume background polling (idempotent) and the minute redraws. */
     fun resumeBackground() {
         stack.startBackground { model -> viewModelScope.launch { apply(model) } }
+        startMinuteTicks()
     }
 
     /** App went to the background: stop polling so nothing runs while it is away. */
     fun pauseBackground() {
         stack.stopBackground()
+        minuteJob?.cancel()
+        minuteJob = null
     }
 
     override fun onCleared() {
@@ -121,30 +149,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun deleteAllData() {
         viewModelScope.launch {
-            stack.clearAllData()
+            runCatching { stack.clearAllData() }
+            // Anything Tandem's sign-in page left in the WebView, too.
+            eraseSignInWebData()
             prefs.clearNoticeAgreement()
+            prefs.dexcomStepDone = false
             // Back to a new install's settings: no demo, uploads learned afresh.
             prefs.demoMode = false
             stack.demoMode = false
-            prefs.fiveMinuteUploadsConfirmed = false
-            prefs.sugarmatePromptDismissedAt = 0L
-            stack.fiveMinuteUploadsConfirmed = false
+            prefs.clearRetiredSettings()
             prefs.clearConsumables()
             // Home's own arrangement too: deleting erases everything stored on the phone.
             prefs.clearLayouts()
             stack.siteChangeDays = prefs.siteChangeDays
             stack.sensorDays = prefs.sensorDays
-            sugarmatePromptShownThisLaunch = false
             // Clearing stops polling; restart it so a new sign-in in this session is checked.
             resumeBackground()
             refreshAccounts()
+            // Settings stays open over the first-run screens; Done reveals Welcome, as on the iPhone.
             _state.update {
                 it.copy(
-                    display = stack.display(it.chartHours), problems = emptyList(), agreedToNotice = false, screen = Screen.Dashboard,
-                    demoMode = false, fiveMinuteUploadsConfirmed = false, showSugarmatePrompt = false,
+                    display = stack.display(it.chartHours), problems = emptyList(), agreedToNotice = false,
+                    demoMode = false, dexcomStepDone = false,
                     siteChangeDays = prefs.siteChangeDays, sensorDays = prefs.sensorDays,
                     siteShowsDue = false, sensorShowsDue = false,
-                    cardsLayout = "", boardLayout = "", tab = AppTab.Home,
+                    cardsLayout = "", boardLayout = "",
                 )
             }
         }
@@ -167,25 +196,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Opening the app polls everything unless it was polled seconds ago. */
     fun refreshOnOpen() {
         if (refreshJob?.isActive == true) return
-        refreshJob = viewModelScope.launch {
-            _state.update { it.copy(refreshing = true) }
-            try {
-                apply(stack.refreshOnOpen())
-            } finally {
-                _state.update { it.copy(refreshing = false) }
-            }
-        }
+        refreshJob = viewModelScope.launch { runRefresh { stack.refreshOnOpen() } }
     }
 
-    fun refresh(force: Boolean) {
-        if (refreshJob?.isActive == true) return
-        refreshJob = viewModelScope.launch {
-            _state.update { it.copy(refreshing = true) }
-            try {
-                apply(stack.refresh(force))
-            } finally {
-                _state.update { it.copy(refreshing = false) }
-            }
+    /** Starts a refresh, or returns null when one is already running. */
+    fun refresh(force: Boolean): Job? {
+        if (refreshJob?.isActive == true) return null
+        val job = viewModelScope.launch { runRefresh { stack.refresh(force) } }
+        refreshJob = job
+        return job
+    }
+
+    /** A failure is shown as a problem, never thrown, as on the iPhone. */
+    private suspend fun runRefresh(fetch: suspend () -> DisplayModel) {
+        _state.update { it.copy(refreshing = true) }
+        try {
+            apply(fetch())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(problems = listOf(e.message ?: "Refresh failed")) }
+        } finally {
+            _state.update { it.copy(refreshing = false) }
         }
     }
 
@@ -199,18 +231,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Milliseconds until the check line's whole minute next changes ("just now"
-     * to "1 minute ago", "1 minute ago" to "2 minutes ago"), plus a quarter
+     * Milliseconds until the next whole-minute age on screen changes ("just
+     * now" to "1 minute ago", "1 minute ago" to "2 minutes ago"): the pump
+     * data's, which the top line shows, or the last check's. Plus a quarter
      * second so the rebuild is past the boundary. A plain minute timer started
      * at some other moment would leave "just now" up for almost two minutes.
-     * After a new check the next wait is measured from it, so the redraws
-     * realign by themselves. A minute when nothing has been checked yet.
+     * New data realigns the redraws by itself. A minute when there is neither.
      */
     private fun msUntilCheckMinuteChanges(d: DisplayModel?): Long {
-        val checked = d?.checkedEpochMillis ?: 0L
-        val age = System.currentTimeMillis() - checked
-        if (checked <= 0L || age < 0L) return MINUTE_MS
-        return MINUTE_MS - age % MINUTE_MS + 250L
+        val now = System.currentTimeMillis()
+        // The pump data's age is the top line; the last check's is in the sync card.
+        return listOf(d?.pumpDataEpochMillis ?: 0L, d?.checkedEpochMillis ?: 0L)
+            .filter { it > 0L && now - it >= 0L }
+            .minOfOrNull { MINUTE_MS - (now - it) % MINUTE_MS + 250L } ?: MINUTE_MS
     }
 
     private fun apply(model: DisplayModel) {
@@ -222,44 +255,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 display = if (it.chartHours == 3) model else stack.display(it.chartHours),
                 problems = stack.problems,
                 tandemNeedsSignIn = stack.tandemNeedsSignIn,
+                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
             )
         }
-        considerSugarmatePrompt()
+        if (debuggable) logPumpEvents()
     }
-
-    // --- upload rhythm -------------------------------------------------------
 
     /**
-     * Suggests linking Sugarmate once the app has learned that the pump
-     * uploads hourly: at most once a launch, a week after "Not now", never in
-     * Demo Mode, never once the user says it is linked, and only on the dashboard.
+     * A debug (emulator) build only, never a store build: after each check,
+     * the rhythm of the pump events held, shown at the bottom of Settings and
+     * written to Logcat under "PumpDashEvents". Makes no request.
      */
-    private fun considerSugarmatePrompt() {
-        val s = _state.value
-        if (s.demoMode || s.fiveMinuteUploadsConfirmed || sugarmatePromptShownThisLaunch) return
-        if (!s.agreedToNotice || !s.tandemSignedIn || s.screen != Screen.Dashboard) return
-        if (s.display?.pumpUploadsHourly != true) return
-        val last = prefs.sugarmatePromptDismissedAt
-        if (last > 0 && System.currentTimeMillis() - last < WEEK_MS) return
-        sugarmatePromptShownThisLaunch = true
-        _state.update { it.copy(showSugarmatePrompt = true) }
-    }
-
-    /** The user put the suggestion away, or went to get Sugarmate: not again for a week. */
-    fun sugarmatePromptDismissed() {
-        prefs.sugarmatePromptDismissedAt = System.currentTimeMillis()
-        _state.update { it.copy(showSugarmatePrompt = false) }
-    }
-
-    /** The user says Sugarmate is linked to Tandem Source (Settings or the suggestion): poll every 5 minutes. */
-    fun setFiveMinuteUploadsConfirmed(on: Boolean) {
-        _state.update { it.copy(showSugarmatePrompt = false) }
-        if (on == _state.value.fiveMinuteUploadsConfirmed) return
-        prefs.fiveMinuteUploadsConfirmed = on
-        stack.fiveMinuteUploadsConfirmed = on
-        _state.update { it.copy(fiveMinuteUploadsConfirmed = on, display = stack.display(it.chartHours)) }
-        // Polls now unless polled seconds ago, so the new schedule starts at once.
-        if (on && !_state.value.demoMode) refreshOnOpen()
+    private fun logPumpEvents() {
+        viewModelScope.launch {
+            val text = runCatching { stack.debugEventSummary() }.getOrElse { "Event summary failed: ${it.message}" }
+            Log.d(EVENTS_TAG, text)
+            _state.update { it.copy(debugEvents = text) }
+        }
     }
 
     /** The demo account (App Review's sign-in): opens Demo Mode. False when it is not the demo account. */
@@ -271,16 +283,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshAccounts() {
-        val signedIn = stack.tandem.isSignedIn()
-        val email = if (signedIn) stack.tandem.identity()?.email else null
-        _state.update { it.copy(tandemSignedIn = signedIn, tandemEmail = email, accountStateKnown = true) }
+        // Unreadable counts as signed out, as on the iPhone.
+        val signedIn = runCatching { stack.tandem.isSignedIn() }.getOrDefault(false)
+        val email = if (signedIn) runCatching { stack.tandem.identity()?.email }.getOrNull() else null
+        val dexcom = runCatching { stack.hasDexcom() }.getOrDefault(false)
+        val dexcomUser = if (dexcom) runCatching { stack.dexcomUsername() }.getOrNull() else null
+        _state.update {
+            it.copy(
+                tandemSignedIn = signedIn, tandemEmail = email,
+                dexcomConfigured = dexcom, dexcomUsername = dexcomUser,
+                accountStateKnown = true,
+            )
+        }
     }
 
     // --- navigation ----------------------------------------------------------
 
     fun show(screen: Screen) = _state.update { it.copy(screen = screen) }
 
-    fun selectTab(tab: AppTab) = _state.update { it.copy(tab = tab) }
+    fun selectTab(tab: AppTab) {
+        saved[TAB_KEY] = tab.name
+        _state.update { it.copy(tab = tab) }
+    }
 
     /** Dashboard cards, from Home's Edit (Back returns Home) or from Settings. */
     fun showCardEditor(fromHome: Boolean) = _state.update { it.copy(screen = Screen.DashboardCards, cardEditorFromHome = fromHome) }
@@ -290,8 +314,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         show(
             when (s.screen) {
-                Screen.AboutNumbers, Screen.TipJar, Screen.HomeLayout -> Screen.Settings
+                Screen.AboutNumbers, Screen.HomeLayout -> Screen.Settings
                 Screen.DashboardCards -> if (s.cardEditorFromHome) Screen.Dashboard else Screen.Settings
+                Screen.DexcomSignIn -> if (s.dexcomSignInFromSettings) Screen.Settings else Screen.Dashboard
                 else -> Screen.Dashboard
             },
         )
@@ -317,7 +342,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun tandemSessionCookieUrls(): List<String> = stack.tandem.sessionCookieUrls()
 
     /** [sessionCookies]: Cookie header per [tandemSessionCookieUrls] entry, kept in the Keystore. */
-    fun completeTandemSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>, onError: (String) -> Unit) {
+    fun completeTandemSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>) {
         viewModelScope.launch {
             try {
                 stack.tandem.completeSignIn(flow, code, sessionCookies)
@@ -326,15 +351,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 refreshAccounts()
                 show(Screen.Dashboard)
                 refresh(force = true)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onError("Tandem did not accept the sign-in: ${e.message}")
+                tandemSignInFailed("Tandem did not accept the sign-in: ${e.message}")
             }
         }
     }
 
+    /** Sign-in failed: close it and show why where it started (the Connect step or Home), as on the iPhone. */
+    fun tandemSignInFailed(message: String) {
+        _state.update { it.copy(screen = Screen.Dashboard, problems = listOf(message)) }
+    }
+
+    /** The Dexcom sign-in, from the Connect Dexcom step or Home ([fromSettings] false) or from Settings. */
+    fun showDexcomSignIn(fromSettings: Boolean) =
+        _state.update { it.copy(screen = Screen.DexcomSignIn, dexcomSignInFromSettings = fromSettings) }
+
+    /**
+     * Verify the Dexcom sign-in, keep it on this phone (Keystore) and check Dexcom at once.
+     * [onResult] gets null on success, else the message for the form.
+     */
+    fun saveDexcom(username: String, password: String, region: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                stack.setDexcomCredentials(username, password, region)
+                finishDexcomStep()
+                refreshAccounts()
+                onResult(null)
+                back()
+                refresh(force = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(e.message ?: "Dexcom did not accept the sign-in.")
+            }
+        }
+    }
+
+    /** Sign out of Dexcom: glucose comes from the pump's uploads again. */
+    fun removeDexcom() {
+        viewModelScope.launch {
+            runCatching { stack.clearDexcom() }
+            refreshAccounts()
+            refresh(force = true)
+        }
+    }
+
+    /** The Connect Dexcom step is done: signed in, or "Not now". Settings can connect it later. */
+    fun finishDexcomStep() {
+        prefs.dexcomStepDone = true
+        _state.update { it.copy(dexcomStepDone = true) }
+    }
+
     fun signOutTandem() {
         viewModelScope.launch {
-            stack.tandem.signOut()
+            runCatching { stack.tandem.signOut() }
             refreshAccounts()
             refresh(force = true)
         }
@@ -359,6 +431,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 display = stack.display(it.chartHours),
                 problems = stack.problems,
                 tandemNeedsSignIn = stack.tandemNeedsSignIn,
+                dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
             )
         }
         // The usual open-the-app rule: polls now, unless polled seconds ago.
@@ -403,10 +476,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tandemRegion(): String = prefs.tandemRegion
 
+    /** The region the running app was started with; a change in Settings applies after a restart. */
+    fun tandemRegionInUse(): String = StackHolder.regionInUse ?: prefs.tandemRegion
+
     fun nextPollEpochSeconds(): Long = stack.nextPollEpochSeconds()
 
     private companion object {
-        const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+        const val TAB_KEY = "selectedTab"
+        const val EVENTS_TAG = "PumpDashEvents"
         const val MINUTE_MS = 60_000L
     }
 }

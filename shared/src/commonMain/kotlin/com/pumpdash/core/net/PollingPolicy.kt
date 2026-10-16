@@ -21,8 +21,8 @@ data class PollingConfig(
     /** Interval when nothing better is known. */
     val baseInterval: Duration = 15.minutes,
     /**
-     * Base interval while [PollingPolicy.fastOverride] is on (the user says
-     * uploads come about every 5 minutes). Null keeps [baseInterval].
+     * Base interval while [PollingPolicy.fastOverride] is on (uploads are
+     * taken to come about every 5 minutes). Null keeps [baseInterval].
      */
     val fastBaseInterval: Duration? = null,
     /** Hard floor between two polls, whatever the cadence model says. */
@@ -194,9 +194,9 @@ class PollingPolicy(
         private set
 
     /**
-     * The user says uploads come about every 5 minutes (Sugarmate linked to
-     * Tandem Source): poll on [PollingConfig.fastBaseInterval] and never wait
-     * for a slow upload, whatever rhythm has been learned so far.
+     * Uploads are taken to come about every 5 minutes (Sugarmate linked to
+     * Tandem Source; PumpDash assumes it): poll on [PollingConfig.fastBaseInterval]
+     * and never wait for a slow upload, whatever rhythm has been learned so far.
      */
     @Volatile
     var fastOverride: Boolean = false
@@ -277,7 +277,7 @@ class PollingPolicy(
 
     /**
      * Forget every upload seen (sign-out), so the next account's pump is
-     * learned afresh. [fastOverride] is the user's setting and is kept.
+     * learned afresh. [fastOverride] is kept.
      */
     fun forgetUploads() {
         uploadGaps.clear()
@@ -392,9 +392,9 @@ class PollingPolicy(
     }
 
     /**
-     * Whether a user-initiated poll (pull to refresh, app opened) may skip the
-     * schedule. Never while credentials stand rejected: resending a rejected
-     * password on every app open is how accounts get locked.
+     * Whether a poll on opening the app may skip the schedule. Never while
+     * credentials stand rejected: resending a rejected password on every app
+     * open is how accounts get locked.
      */
     fun mayForcePoll(now: Instant): Boolean = when {
         state == PollingState.NeedsSignIn -> false

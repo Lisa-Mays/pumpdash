@@ -120,11 +120,8 @@ struct GlucoseHeroView: View {
             Label(c.lastReadingLine, systemImage: "clock")
                 .textRole(.caption)
                 .fixedSize(horizontal: false, vertical: true)
-        } else if !c.ageLine.isEmpty {
-            Label(c.ageLine, systemImage: c.ageIsWarning ? "exclamationmark.triangle.fill" : "sensor.tag.radiowaves.forward")
-                .textRole(.caption, color: c.ageIsWarning ? Palette.caution : Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
+        // No age or source line under a current reading.
     }
 }
 

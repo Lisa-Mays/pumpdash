@@ -121,7 +121,7 @@ data class DisplayModel(
     /** "26m ago" or "---": when the pump last uploaded to Tandem. */
     val lastUploadText: String,
     val lastUploadLevel: String,
-    /** "26m ago" or "---": age of the pump's newest report, which every pump number comes from. */
+    /** "26m ago" or "---": age of the Pump Data Timestamp, the pump's own time for its newest data. */
     val pumpDataText: String,
     val pumpDataLevel: String,
     /**
@@ -196,19 +196,20 @@ data class DisplayModel(
      * Tandem, on its own schedule.
      */
     val checkFreshness: String = Freshness.UNAVAILABLE,
-    /** When the pump values are from: "9:30 PM", "10/4 9:30 PM" on another day, or "". */
+    /** The Pump Data Timestamp, the pump's own time for its newest data: "9:30 PM", "10/4 9:30 PM" on another day, or "". */
     val pumpDataClockText: String = "",
-    /** No status record in the pump log: [pumpDataText] is the upload time, and the values' own time is unknown. */
+    /** No event in the pump log: the values' own time is unknown, only the upload's. */
     val pumpDataTimeIsUpload: Boolean = false,
     /** When the pump last uploaded to Tandem: "9:32 PM", "10/4 9:32 PM", or "". */
     val lastUploadClockText: String = "",
     /**
      * "just now", "1 minute ago", "5 minutes ago", "2 hours ago" since the
      * app's last successful check of Tandem, in whole units, or "" before one.
-     * The check line reads "Checked " plus this.
+     * Screen-reader text and the "Not checked yet" state use it; the line at
+     * the top of Home shows [pumpDataWords].
      */
     val checkedText: String = "",
-    /** Name of the [AgeTier] for [checkedText], by the same whole minutes: the check line's colour. */
+    /** Name of the [AgeTier] for [checkedText], by the same whole minutes. */
     val checkAgeTier: String = AgeTier.Old.name,
     /**
      * When that check was, in epoch milliseconds, or 0 before one. Lets an
@@ -216,8 +217,25 @@ data class DisplayModel(
      * a minute timer that started at some other time.
      */
     val checkedEpochMillis: Long = 0L,
-    /** "9:41 PM" for [checkedText], or "". */
+    /** The Pump Data Received time: "9:41 PM", "10/4 9:41 PM" on another day, or "". */
     val checkedClockText: String = "",
+    /**
+     * "just now", "1 minute ago", "5 minutes ago", "2 hours ago" since the pump
+     * data on screen (the same time as [pumpDataText]), in whole units, or ""
+     * without pump data. The line at the top of Home reads "Pump data " plus this.
+     */
+    val pumpDataWords: String = "",
+    /** Name of the [AgeTier] for [pumpDataWords], by the same whole minutes (the IOB rule): the top line's colour. */
+    val pumpDataAgeTier: String = AgeTier.Old.name,
+    /**
+     * When the pump data on screen is from, in epoch milliseconds, or 0 without
+     * it. Lets an app redraw exactly when [pumpDataWords]' minute changes.
+     */
+    val pumpDataEpochMillis: Long = 0L,
+    /** "just now" / "2m ago" since Dexcom Share last answered, or "" (no Dexcom, or not checked yet). */
+    val cgmCheckedText: String = "",
+    /** Dexcom Share is set up: glucose comes from it while its readings are current. */
+    val cgmConfigured: Boolean = false,
     /** "just now" / "2m ago" since Tandem last answered, or "". */
     val pumpCheckedText: String = "",
     /**
@@ -243,8 +261,8 @@ data class DisplayModel(
     val pumpDataAgeMinutes: Int = -1,
     /** The upload interval the limits use, in whole minutes (about 5, or about 60), or 0 while still learning. */
     val pumpUploadCadenceMinutes: Int = 0,
-    /** "about every 5 minutes", "about once an hour" or "on a schedule PumpDash is still learning", for "The pump uploads ..." lines. */
-    val pumpUploadCadenceText: String = "about every 5 minutes",
+    /** "around every 5 minutes", "about once an hour" or "on a schedule PumpDash is still learning", for "The pump uploads ..." lines. */
+    val pumpUploadCadenceText: String = "around every 5 minutes",
     /** Name of the [UploadMode]: "Learning", "FiveMinute" or "Hourly". */
     val pumpUploadMode: String = UploadMode.FiveMinute.name,
     /**
@@ -256,8 +274,8 @@ data class DisplayModel(
     /**
      * Tandem has missed more than two uploads in a row (no new upload for 17
      * minutes at 5-minute uploads), whether its checks fail or find nothing
-     * new: the check line reads "Disconnected - Stale Data" in red instead of
-     * "Checked ...". Every value on screen is last known.
+     * new. Every value on screen is last known. The apps do not show it as a
+     * message; the pump data's age turns red instead.
      */
     val tandemUpdatesMissed: Boolean = false,
     /** "1h ago" since [lastBolusText]'s time, or "". */
@@ -375,6 +393,10 @@ object DisplayModelBuilder {
         alert: String = "",
         /** When Tandem last answered a check, or null. */
         pumpCheckedAt: Instant? = null,
+        /** When Dexcom Share last answered a check, or null. */
+        cgmCheckedAt: Instant? = null,
+        /** Dexcom Share is set up. */
+        cgmConfigured: Boolean = false,
         /** The upload interval the limits use ([UploadMode.displayInterval]); null is 5 minutes. */
         pumpCadence: Duration? = null,
         /** What the app has learned about the pump's uploads; FiveMinute unless told otherwise. */
@@ -408,9 +430,21 @@ object DisplayModelBuilder {
             current.value - previous.value else null
         val pump = s.pump
         val tir = GlucoseMath.timeInRange(day, ranges)
+        // The Pump Data Timestamp, the pump's own time for its newest data: every pump
+        // data age, the staleness and the end of the chart's basal line count from it.
         val dataTime = GlucoseMath.pumpDataTime(pump)
         val pumpStale = GlucoseMath.isPumpDataStale(pump, connected, now, pumpCadence)
-        // Each source judged on its own cadence; the pump never by the CGM link.
+        // How old the IOB on screen is. The pump logs its IOB every 10 minutes while it
+        // is above 0, only hourly once it is 0, and logs a fresh report the moment it
+        // rises from 0 (a bolus, or Control-IQ's basal; every rise in a week of logs came
+        // as its own report). So a report of 0 with no bolus since is still true while
+        // the pump data is current: its age is the Pump Data Timestamp's. Otherwise it is
+        // the report's own time. The number is always the pump's own, never estimated.
+        val iobHeldAtZero = s.iob == 0.0 && pump.dataTime != null &&
+            (s.lastBolus?.timestamp?.let { it <= pump.dataTime } ?: true)
+        val iobTime = if (iobHeldAtZero) dataTime ?: pump.dataTime else pump.dataTime
+        // Each source judged on its own cadence; the pump never by the CGM link. With no
+        // event in the log at all the values' own time is unknown, so never fresh.
         val pumpFresh = Freshness.pump(pump.latestEventTime ?: pump.dataTime, pump.lastUploadTime, now, pumpCadence)
         // The check line is Tandem's last successful check, on its own schedule.
         val checkedAt = pumpCheckedAt
@@ -513,9 +547,9 @@ object DisplayModelBuilder {
             snapshotIsStale = s.updatedAt?.let { now - it > DashboardEngine.SNAPSHOT_STALE } ?: true,
             updatedEpochSeconds = s.updatedAt?.epochSeconds ?: 0L,
             disclaimer = DISCLAIMER,
-            iobAgeTier = Freshness.ageTier(pump.dataTime, now).name,
-            iobAgeText = pump.dataTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
-            iobClockText = pump.dataTime?.let { clockOrDate(it, now, zone) } ?: "",
+            iobAgeTier = Freshness.ageTier(iobTime, now).name,
+            iobAgeText = iobTime?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            iobClockText = iobTime?.let { clockOrDate(it, now, zone) } ?: "",
             insulinIsEstimated = pump.insulinEstimated,
             trendLevel = if (trend != null && !readingStale) trend.level.name else DisplayModel.TREND_UNKNOWN,
             eventLog = pump.chartEvents.sortedByDescending { it.t }.map { e ->
@@ -537,8 +571,13 @@ object DisplayModelBuilder {
             checkedText = checkedAt?.let { TimeFormat.timeSinceWords(it, now) } ?: "",
             checkAgeTier = Freshness.ageTier(checkedAt, now).name,
             checkedEpochMillis = checkedAt?.toEpochMilliseconds() ?: 0L,
-            checkedClockText = checkedAt?.let { TimeFormat.clock(it, zone) } ?: "",
+            checkedClockText = checkedAt?.let { clockOrDate(it, now, zone) } ?: "",
+            pumpDataWords = dataTime?.let { TimeFormat.timeSinceWords(it, now) } ?: "",
+            pumpDataAgeTier = Freshness.ageTier(dataTime, now).name,
+            pumpDataEpochMillis = dataTime?.toEpochMilliseconds() ?: 0L,
             pumpCheckedText = pumpCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            cgmCheckedText = cgmCheckedAt?.let { TimeFormat.timeSinceShort(it, now) } ?: "",
+            cgmConfigured = cgmConfigured,
             insulinAtFloor = pump.insulinRemaining == 0.0,
             insulinRoundsToZero = pump.insulinRemaining?.let { it > 0.0 && it.roundToInt() == 0 } ?: false,
             carbsCoverToday = s.dailyCarbs != null && pump.dataTime?.let { sameDay(it, now, zone) } == true,

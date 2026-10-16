@@ -68,12 +68,9 @@ struct GlucoseHeroContent: Equatable {
     let chip: Chip
     /// "Rising slightly · +5 mg/dL", "Trend unavailable", "No reading", or "".
     let trendLine: String
-    /// "CGM · 3 minutes ago", "Delayed · CGM via pump · 14 minutes ago", or "".
-    let ageLine: String
-    let ageIsWarning: Bool
     /// "Reading taken at 11:42 PM", shown on request, or "".
     let clockLine: String
-    /// "Tandem checked 1m ago", shown on request, or "". The app's check, not the reading's age.
+    /// "Pump data checked 1m ago", shown on request, or "". The app's check, not the reading's age.
     let checkLine: String
     /// The shared module's longer sentence, shown on request, or "".
     let summary: String
@@ -93,7 +90,6 @@ struct GlucoseHeroContent: Equatable {
         value = hasReading ? shown : Self.noValue
         unit = i.showMmol ? "mmol/L" : "mg/dL"
         zoneName = i.zoneName
-        let source = i.glucoseSource == "Pump" ? "CGM via pump" : "CGM"
         lastReadingLine = (anyReading && !hasReading && !i.readingAgeText.isEmpty)
             ? "Last reading \(shown) \(unit) · \(Self.ageOnly(i.readingAgeText))"
             : ""
@@ -119,23 +115,12 @@ struct GlucoseHeroContent: Equatable {
             trendLine = anyReading ? "No recent reading" : "No reading"
         } else if hasTrend {
             trendLine = deltaShown.isEmpty ? i.trendText : "\(i.trendText) · \(deltaShown)"
-        } else if delayed {
-            // The age line already says why there is no trend.
-            trendLine = ""
         } else {
             trendLine = "Trend unavailable"
         }
 
-        if hasReading && !i.readingAgeText.isEmpty {
-            ageLine = delayed
-                ? "Delayed · \(source) · \(Self.ageOnly(i.readingAgeText))"
-                : "\(source) · \(i.readingAgeText)"
-        } else {
-            ageLine = ""
-        }
-        ageIsWarning = delayed
         clockLine = i.readingClockText.isEmpty ? "" : "Reading taken at \(i.readingClockText)"
-        checkLine = i.pumpCheckedText.isEmpty ? "" : "Tandem checked \(i.pumpCheckedText)"
+        checkLine = i.pumpCheckedText.isEmpty ? "" : "Pump data checked \(i.pumpCheckedText)"
         let summaryShown = i.showMmol ? i.summaryMmolText : i.summaryText
         summary = hasReading ? summaryShown : ""
         spokenSummary = Self.speakable(summary
@@ -153,13 +138,14 @@ struct GlucoseHeroContent: Equatable {
             case .none: break
             }
             if !trendLine.isEmpty { spoken.append(Self.speakable(trendLine)) }
-            if !ageLine.isEmpty {
-                spoken.append("\(delayed ? "delayed, " : "")\(source) reading \(Self.speakable(Self.ageOnly(i.readingAgeText)))")
+            // VoiceOver still hears the reading's age when it is current.
+            if !i.readingAgeText.isEmpty {
+                spoken.append("\(delayed ? "delayed, " : "")reading \(Self.speakable(Self.ageOnly(i.readingAgeText)))")
             }
             if !i.readingClockText.isEmpty { spoken.append("taken at \(i.readingClockText)") }
         } else if !lastReadingLine.isEmpty {
             spoken.append("Glucose, no recent reading")
-            spoken.append("last reading \(shown) \(i.showMmol ? "millimoles per liter" : "milligrams per deciliter") from \(source), \(Self.speakable(Self.ageOnly(i.readingAgeText)))")
+            spoken.append("last reading \(shown) \(i.showMmol ? "millimoles per liter" : "milligrams per deciliter"), \(Self.speakable(Self.ageOnly(i.readingAgeText)))")
             if !i.readingClockText.isEmpty { spoken.append("taken at \(i.readingClockText)") }
         } else {
             spoken.append("Glucose, no reading")

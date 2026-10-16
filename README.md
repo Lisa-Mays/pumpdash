@@ -50,7 +50,7 @@ shared/                       Kotlin Multiplatform. No SwiftUI, no Compose, no A
                               PumpLog events, TandemExtractor + PumpEstimator, TandemSourceProvider,
                               TandemStack
     dashboard/                DashboardEngine, DisplayModel, SnapshotStore, PumpDashStack facade
-  src/commonTest/             289 tests; run on the JVM, so on Windows
+  src/commonTest/             294 tests; run on the JVM, so on Windows
   src/jvmMain/                SecureRandom + file stores (tests, desktop tooling)
   src/androidMain/            Keystore-encrypted secrets, app-private snapshot file
   src/iosMain/                Keychain, snapshot file (compiles on macOS only)
@@ -121,7 +121,7 @@ Details, and testing in the Android Emulator without a phone, are in
 
 `PumpDashStack` is the one object each app holds. It owns a `TandemStack` (auth + Source
 provider), the `DashboardEngine` that turns the pump state and the CGM readings the pump
-relays into a `DashboardSnapshot`, and the snapshot file widgets read. Tandem Source is the
+relays into a `DashboardSnapshot`, and the snapshot file the app opens with. Tandem Source is the
 only data source. `refresh()` polls whenever the polling rules allow, never throws, and
 returns a `DisplayModel`: every
 number already formatted, every colour tier already decided, so iOS and Android cannot
@@ -186,10 +186,10 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
 | IOB: the pump's own number at any age, never estimated or hidden, coloured by its report's age (green to 10 minutes, yellow to 15, red after); insulin remaining run forward at the basal rate once pump data is over 10 minutes old | done, tested |
 | Dashboard engine, snapshot file, DisplayModel, `PumpDashStack` facade | done, tested |
 | Demo Mode: sample data, no network, DEMO on every screen | done, tested |
-| Android app: dashboard, chart, sign-ins, settings | builds; needs a phone run |
+| Android app: Home, Trends, Pump, History, Tandem sign-in, settings | builds; same features as the iPhone app |
 | iPhone builds from Windows (EAS cloud build, TestFlight) | configured; needs first run |
 | Google Play bundle from Windows (signed `.aab`, Internal testing) | configured; needs first run |
-| iOS app: dashboard, chart, sign-ins, settings | written; first compile is the first EAS cloud build |
+| iOS app: Home, Trends, Pump, History, Tandem sign-in, settings | builds in the EAS cloud |
 
 Deliberately not built: widgets, Live Activities, background refresh jobs and any push
 server. Without a server holding credentials they cannot stay current, and credentials
@@ -206,40 +206,19 @@ during renewal keeps the user signed in and polling backs off.
 
 ### First run
 
-Both apps open on three steps before the dashboard: Welcome, a not-for-medical-use
+Both apps open on four steps before the dashboard: Welcome, a not-for-medical-use
 notice the user must check and agree to (kept on the device with its version and date;
 raise `noticeVersion` / `NOTICE_VERSION` to ask again after a substantive wording change),
-and Tandem Source sign-in. Signing out later returns to the sign-in step; Delete all data
+how often PumpDash updates (hourly on its own, around every 5 minutes once Sugarmate is
+linked to Tandem Source), and Tandem Source sign-in. Signing out later returns to the sign-in step; Delete all data
 returns to Welcome. Settings, reachable from the sign-in step, holds the Tandem region and
 Demo Mode.
 
-## Tip Jar
+## Tip Jar (not in 1.0)
 
-Settings > Tip Jar offers four optional tips. Each is an in-app purchase that unlocks
-nothing (App Store Review Guideline 3.1.1 allows tipping the developer; Google Play bills it
-as a one-time product). It is always called a tip, never a donation: both stores treat
-"donation" as charity fundraising, which needs nonprofit status.
-
-| Product ID | Name | US price |
-|---|---|---|
-| `tip_small` | Small coffee | $0.99 |
-| `tip_coffee` | Coffee | $2.99 |
-| `tip_lunch` | Lunch | $4.99 |
-| `tip_big` | Big thanks | $9.99 (the cap: no larger product exists) |
-
-The IDs, names and wording live in `shared/.../tips/TipJar.kt` (tested in `TipJarTest`); the
-screens show each store's own localized price. iOS uses StoreKit 2 (`iosApp/PumpDash/TipJar/`):
-every transaction is finished on arrival, and a listener started at launch finishes Ask to
-Buy approvals and interrupted purchases. Android uses Play Billing
-(`androidApp/.../TipJarViewModel.kt`): every purchase is consumed as soon as Play reports it,
-which also acknowledges it (Play refunds anything unacknowledged after three days); a pending
-tip is settled on the next resume. The icons are drawn in code from the same numbers on both
-platforms (`TipIcons.swift`, `TipIcons.kt`) and are the only motion in the app, on that screen
-only, and still with Reduce Motion / animations off.
-
-Store setup: App Store Connect > the app > Monetization > In-App Purchases, one
-**Consumable** per ID; Play Console > the app > Monetize with Play > Products > One-time
-products, one per ID. The product IDs must match exactly.
+Tipping is parked for a later update. The screens, store code, icons and wording are kept,
+not built, in `future/tip-jar/`; its README says how to bring them back. When it returns
+the largest tip is $4.99.
 
 ## Safety & Disclaimer
 

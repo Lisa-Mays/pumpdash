@@ -17,6 +17,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var tandemEmail: String?
     @Published var showTandemSignIn = false
     @Published var showSettings = false
+    /// Dexcom Share is set up on this phone, and the username it signs in with.
+    @Published private(set) var dexcomConfigured = false
+    @Published private(set) var dexcomUsername: String?
+    /// Dexcom refused the saved password.
+    @Published private(set) var dexcomNeedsSignIn = false
+    @Published var showDexcomSignIn = false
+    /// The Connect Dexcom step after the Tandem sign-in was finished (signed in, or Not now).
+    @Published private(set) var dexcomStepDone = PumpDashConfig.dexcomStepDone
     /// The first-run not-for-medical-use notice was agreed on this device.
     @Published private(set) var agreedToNotice = PumpDashConfig.hasAgreedToNotice
     /// The saved Tandem sign-in has been read once, so [entry] can tell a
@@ -25,28 +33,24 @@ final class AppModel: ObservableObject {
     @Published var chartHours = 3
     /// Demo Mode: every screen shows the shared module's sample data and says DEMO.
     @Published private(set) var demoMode = PumpDashConfig.demoMode
-    /// The user says Sugarmate is linked, so uploads come about every 5 minutes.
-    @Published private(set) var fiveMinuteUploadsConfirmed = PumpDashConfig.fiveMinuteUploadsConfirmed
-    /// The pump uploads hourly: suggest linking Sugarmate (see considerSugarmatePrompt).
-    @Published var showSugarmatePrompt = false
     /// Days between site changes, and of sensor life, that Home's countdowns run to.
     @Published private(set) var siteChangeDays = PumpDashConfig.siteChangeDays
     @Published private(set) var sensorDays = PumpDashConfig.sensorDays
 
-    /// Settings asked for the Tandem sign-in; it opens once Settings has closed,
-    /// so two sheets never swap in one step.
+    /// Settings asked for the Tandem or Dexcom sign-in; it opens once Settings
+    /// has closed, so two sheets never swap in one step.
     private var signInAfterSettings = false
-    private var sugarmatePromptShownThisLaunch = false
-    /** HomeView has one of its own sheets open (a card, the card editor). */
-    var dashboardSheetOpen = false
+    private var dexcomSignInAfterSettings = false
 
     /// What the app opens to: the first-run steps until the notice is agreed and
-    /// Tandem is connected (or Demo Mode is on), then the dashboard.
+    /// Tandem is connected (or Demo Mode is on), then once the Connect Dexcom
+    /// step (until it is finished), then the dashboard.
     var entry: AppEntry {
         if !agreedToNotice { return .onboarding }
         if demoMode { return .dashboard }
         if !accountStateKnown { return .launching }
-        return tandemSignedIn ? .dashboard : .onboarding
+        if !tandemSignedIn { return .onboarding }
+        return dexcomConfigured || dexcomStepDone ? .dashboard : .connectDexcom
     }
 
     let stack: PumpDashStack
@@ -67,7 +71,6 @@ final class AppModel: ObservableObject {
         )
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = demoMode
-        stack.fiveMinuteUploadsConfirmed = fiveMinuteUploadsConfirmed
         stack.siteChangeDays = Int32(siteChangeDays)
         stack.sensorDays = Int32(sensorDays)
         Task { await bootstrap() }
@@ -145,13 +148,15 @@ final class AppModel: ObservableObject {
         minuteTimer = timer
     }
 
-    /// Seconds until the check's whole-minute age next goes up, plus a quarter
-    /// second so the rebuild is past the boundary. A minute with no check yet.
+    /// Seconds until the next whole-minute age on screen goes up (the pump
+    /// data's, which the top line shows, or the last check's), plus a quarter
+    /// second so the rebuild is past the boundary. A minute with neither yet.
     static func secondsUntilCheckMinuteChanges(_ d: DisplayModel?) -> TimeInterval {
-        guard let checked = d?.checkedEpochMillis, checked > 0 else { return 60 }
-        let ageMs = Date().timeIntervalSince1970 * 1000 - Double(checked)
-        if ageMs < 0 { return 60 }
-        return (60_000 - ageMs.truncatingRemainder(dividingBy: 60_000)) / 1000 + 0.25
+        let now = Date().timeIntervalSince1970 * 1000
+        let waits = [d?.pumpDataEpochMillis ?? 0, d?.checkedEpochMillis ?? 0]
+            .filter { $0 > 0 && now - Double($0) >= 0 }
+            .map { (60_000 - (now - Double($0)).truncatingRemainder(dividingBy: 60_000)) / 1000 + 0.25 }
+        return waits.min() ?? 60
     }
 
     // MARK: refresh
@@ -192,7 +197,7 @@ final class AppModel: ObservableObject {
         display = chartHours == 3 ? model : stack.display(windowHours: Int32(chartHours))
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
-        considerSugarmatePrompt()
+        dexcomNeedsSignIn = stack.dexcomNeedsSignIn
         // A new check restarts the minute count; time the next redraw from it.
         startMinuteTimer()
     }
@@ -200,6 +205,8 @@ final class AppModel: ObservableObject {
     private func refreshAccountState() async {
         tandemSignedIn = (try? await stack.tandem.isSignedIn().boolValue) ?? false
         tandemEmail = try? await stack.tandem.identity()?.email
+        dexcomConfigured = (try? await stack.hasDexcom().boolValue) ?? false
+        dexcomUsername = try? await stack.dexcomUsername()
         accountStateKnown = true
     }
 
@@ -207,37 +214,6 @@ final class AppModel: ObservableObject {
         let next = stack.nextPollEpochSeconds()
         if next == 0 { return Date().addingTimeInterval(5 * 60) }
         return Date(timeIntervalSince1970: TimeInterval(next))
-    }
-
-    // MARK: upload rhythm
-
-    /// Suggests linking Sugarmate once the app has learned that the pump
-    /// uploads hourly: at most once a launch, a week after "Not Now", never in
-    /// Demo Mode, never once the user says it is linked, and never over a sheet.
-    private func considerSugarmatePrompt() {
-        guard !demoMode, !fiveMinuteUploadsConfirmed, !sugarmatePromptShownThisLaunch,
-              entry == .dashboard, !showSettings, !showTandemSignIn, !dashboardSheetOpen,
-              display?.pumpUploadsHourly == true else { return }
-        if let last = PumpDashConfig.sugarmatePromptDismissedAt, Date().timeIntervalSince(last) < 7 * 24 * 60 * 60 { return }
-        sugarmatePromptShownThisLaunch = true
-        showSugarmatePrompt = true
-    }
-
-    /// The user put the suggestion away, or went to get Sugarmate: not again for a week.
-    func sugarmatePromptDismissed() {
-        PumpDashConfig.recordSugarmatePromptDismissed()
-    }
-
-    /// The user says Sugarmate is linked to Tandem Source (Settings or the
-    /// suggestion): poll every 5 minutes and expect 5-minute uploads.
-    func setFiveMinuteUploadsConfirmed(_ on: Bool) {
-        guard on != fiveMinuteUploadsConfirmed else { return }
-        PumpDashConfig.setFiveMinuteUploadsConfirmed(on)
-        fiveMinuteUploadsConfirmed = on
-        stack.fiveMinuteUploadsConfirmed = on
-        display = stack.display(windowHours: Int32(chartHours))
-        // Polls now unless polled seconds ago, so the new schedule starts at once.
-        if on && !demoMode { Task { await refreshOnOpen() } }
     }
 
     // MARK: consumables
@@ -285,12 +261,51 @@ final class AppModel: ObservableObject {
         showSettings = false
     }
 
+    /// Settings' "Connect Dexcom": close Settings, then open the Dexcom sign-in.
+    func dexcomSignInFromSettings() {
+        dexcomSignInAfterSettings = true
+        showSettings = false
+    }
+
     /// Settings closed (RootView's onDismiss): open a sign-in it asked for.
     func settingsDismissed() {
         if signInAfterSettings {
             signInAfterSettings = false
             showTandemSignIn = true
+        } else if dexcomSignInAfterSettings {
+            dexcomSignInAfterSettings = false
+            showDexcomSignIn = true
         }
+    }
+
+    /// Verify the Dexcom sign-in, keep it on this phone and check Dexcom at once.
+    /// Nil on success, else the message for the form.
+    func saveDexcom(username: String, password: String, region: String) async -> String? {
+        do {
+            try await stack.setDexcomCredentials(username: username, password: password, regionId: region)
+            finishDexcomStep()
+            await refreshAccountState()
+            showDexcomSignIn = false
+            await refresh(force: true)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Sign out of Dexcom: glucose comes from the pump's uploads again.
+    func removeDexcom() {
+        Task {
+            try? await stack.clearDexcom()
+            await refreshAccountState()
+            await refresh(force: true)
+        }
+    }
+
+    /// The Connect Dexcom step is done: signed in, or "Not now". Settings can connect it later.
+    func finishDexcomStep() {
+        PumpDashConfig.setDexcomStepDone(true)
+        dexcomStepDone = true
     }
 
     func tandemSignInCompleted() {
@@ -322,14 +337,15 @@ final class AppModel: ObservableObject {
             try? await stack.clearAllData()
             PumpDashConfig.clearNoticeAgreement()
             agreedToNotice = false
+            PumpDashConfig.setDexcomStepDone(false)
+            dexcomStepDone = false
             // Back to a new install's settings: no demo, uploads learned afresh.
             PumpDashConfig.setDemoMode(false)
             demoMode = false
             stack.demoMode = false
-            PumpDashConfig.setFiveMinuteUploadsConfirmed(false)
-            PumpDashConfig.clearSugarmatePromptDismissed()
-            fiveMinuteUploadsConfirmed = false
-            stack.fiveMinuteUploadsConfirmed = false
+            // Settings from earlier builds, no longer used.
+            UserDefaults.standard.removeObject(forKey: "uploads.fiveMinuteConfirmed")
+            UserDefaults.standard.removeObject(forKey: "sugarmatePrompt.dismissedAt")
             PumpDashConfig.clearConsumables()
             // Home's own arrangement too: deleting erases everything stored on the phone.
             UserDefaults.standard.removeObject(forKey: BoardLayout.storageKey)
@@ -338,7 +354,6 @@ final class AppModel: ObservableObject {
             sensorDays = PumpDashConfig.defaultSensorDays
             stack.siteChangeDays = Int32(siteChangeDays)
             stack.sensorDays = Int32(sensorDays)
-            sugarmatePromptShownThisLaunch = false
             await refreshAccountState()
             display = stack.display(windowHours: Int32(chartHours))
             problems = []
@@ -359,6 +374,7 @@ final class AppModel: ObservableObject {
         display = stack.display(windowHours: Int32(chartHours))
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
+        dexcomNeedsSignIn = stack.dexcomNeedsSignIn
         if !on {
             // The usual open-the-app rule: polls now, unless polled seconds ago.
             Task { await refreshOnOpen() }

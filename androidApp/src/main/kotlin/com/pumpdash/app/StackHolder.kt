@@ -2,6 +2,7 @@ package com.pumpdash.app
 
 import android.content.Context
 import android.os.Build
+import androidx.core.content.edit
 import com.pumpdash.core.dashboard.DisplayModelBuilder
 import com.pumpdash.core.presentation.BoardLayout
 import com.pumpdash.core.presentation.CardLayout
@@ -11,6 +12,11 @@ import com.pumpdash.core.dashboard.PumpDashStack
 object StackHolder {
     @Volatile
     private var instance: PumpDashStack? = null
+
+    /** The Tandem region the stack was built with; a change in Settings applies after a restart. */
+    @Volatile
+    var regionInUse: String? = null
+        private set
 
     fun get(context: Context): PumpDashStack {
         instance?.let { return it }
@@ -27,6 +33,7 @@ object StackHolder {
                 userAgent = "PumpDash/$version (Android ${Build.VERSION.RELEASE})",
                 pumpZoneId = null,
             )
+            regionInUse = prefs.tandemRegion
             instance = stack
             return stack
         }
@@ -59,15 +66,15 @@ class Prefs(context: Context) {
         sp.edit().remove("notice.agreedVersion").remove("notice.agreedAt").apply()
     }
 
+    /** The Connect Dexcom step after the Tandem sign-in is finished: signed in, or "Not now". */
+    var dexcomStepDone: Boolean
+        get() = sp.getBoolean("dexcom.stepDone", false)
+        set(v) = sp.edit { putBoolean("dexcom.stepDone", v) }
+
     /** Demo Mode: sample data instead of the user's, kept across launches until turned off. */
     var demoMode: Boolean
         get() = sp.getBoolean("demo.mode", false)
         set(v) = sp.edit().putBoolean("demo.mode", v).apply()
-
-    /** The user says Sugarmate is linked to Tandem Source, so the pump uploads about every 5 minutes. */
-    var fiveMinuteUploadsConfirmed: Boolean
-        get() = sp.getBoolean("uploads.fiveMinuteConfirmed", false)
-        set(v) = sp.edit().putBoolean("uploads.fiveMinuteConfirmed", v).apply()
 
     /** Days between infusion site changes (1, 2 or 3) that the Site countdown runs to. */
     var siteChangeDays: Int
@@ -111,10 +118,10 @@ class Prefs(context: Context) {
         sp.edit().remove(CardLayout.STORAGE_KEY).remove(BoardLayout.STORAGE_KEY).apply()
     }
 
-    /** When the hourly-uploads suggestion was last put away (epoch ms, 0 = never); it comes back after a week. */
-    var sugarmatePromptDismissedAt: Long
-        get() = sp.getLong("sugarmatePrompt.dismissedAt", 0L)
-        set(v) = sp.edit().putLong("sugarmatePrompt.dismissedAt", v).apply()
+    /** Settings from earlier builds, no longer used: removed by Delete all data. */
+    fun clearRetiredSettings() {
+        sp.edit().remove("uploads.fiveMinuteConfirmed").remove("sugarmatePrompt.dismissedAt").apply()
+    }
 
     companion object {
         /**

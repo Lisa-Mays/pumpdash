@@ -8,8 +8,8 @@
   FileTimestamp  C617.1  timestamps of files inside the app's own container (cache)
   SystemBootTime 35F9.1  elapsed-time measurement (Kotlin's monotonic clock)
 
-  Nothing is collected or sent for tracking: Tandem data goes from Tandem's
-  servers to this phone and stays here.
+  Nothing is collected or sent for tracking: Tandem and Dexcom data goes from
+  their servers to this phone and stays here.
 -->
 <plist version="1.0">
 <dict>

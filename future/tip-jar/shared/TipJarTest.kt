@@ -13,7 +13,7 @@ class TipJarTest {
     fun productIdsMatchTheStoreConsoles() {
         // These strings are created by hand in App Store Connect and Play Console.
         // A rename here without a rename there makes that tip disappear from the app.
-        assertEquals(listOf("tip_small", "tip_coffee", "tip_lunch", "tip_big"), TipJar.productIds)
+        assertEquals(listOf("tip_small", "tip_coffee", "tip_lunch"), TipJar.productIds)
     }
 
     @Test
@@ -25,12 +25,12 @@ class TipJarTest {
     fun tipsAreSmallestFirst() {
         val prices = TipJar.options.map { it.usPriceCents }
         assertEquals(prices.sorted(), prices)
-        assertEquals(listOf(99, 299, 499, 999), prices)
+        assertEquals(listOf(99, 299, 499), prices)
     }
 
     @Test
     fun capIsTheLargestTip() {
-        assertEquals(999, TipJar.capUsCents)
+        assertEquals(499, TipJar.capUsCents)
         assertTrue(TipJar.options.all { it.usPriceCents <= TipJar.capUsCents })
     }
 

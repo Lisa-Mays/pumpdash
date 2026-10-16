@@ -23,7 +23,6 @@ struct TrendsView: View {
             .padding(.bottom, Spacing.xl)
         }
         .background(Palette.page)
-        .refreshable { await model.refresh(force: true) }
         .navigationTitle("Trends")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -169,7 +169,9 @@ extension PumpStatusContent.Input {
             sensorDueClockText: d.sensorDueClockText,
             siteChangeDays: Int(d.siteChangeDays),
             sensorDays: Int(d.sensorDays),
-            iobClockText: d.iobClockText
+            iobClockText: d.iobClockText,
+            checkedClockText: d.checkedClockText,
+            pumpDataAgeTier: d.pumpDataAgeTier
         )
     }
 }

@@ -51,11 +51,11 @@ class GlucoseMathTest {
 
     @Test
     fun uploadCadenceInWords() {
-        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(5.minutes))
-        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(4.minutes + 50.seconds))
-        assertEquals("about every 5 minutes", GlucoseMath.uploadCadenceText(null))
+        assertEquals("around every 5 minutes", GlucoseMath.uploadCadenceText(5.minutes))
+        assertEquals("around every 5 minutes", GlucoseMath.uploadCadenceText(4.minutes + 50.seconds))
+        assertEquals("around every 5 minutes", GlucoseMath.uploadCadenceText(null))
         assertEquals("about once an hour", GlucoseMath.uploadCadenceText(61.minutes))
-        assertEquals("about every 7 minutes", GlucoseMath.uploadCadenceText(7.minutes))
+        assertEquals("around every 7 minutes", GlucoseMath.uploadCadenceText(7.minutes))
     }
 
     @Test
@@ -221,6 +221,7 @@ class GlucoseMathTest {
         val p = PumpStatus(dataTime = T0, lastUploadTime = T0 + 10.minutes)
         assertEquals(T0, GlucoseMath.pumpDataTime(p))
         assertEquals(T0 + 10.minutes, GlucoseMath.pumpDataTime(PumpStatus(lastUploadTime = T0 + 10.minutes)))
+        // Age counts from the pump's own time for its data, never from the later upload.
         assertEquals(false, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 20.minutes))
         assertEquals(true, GlucoseMath.isPumpDataStale(p, connected = true, now = T0 + 21.minutes))
         assertEquals(true, GlucoseMath.isPumpDataStale(p, connected = false, now = T0))

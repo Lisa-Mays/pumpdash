@@ -1,0 +1,35 @@
+// Paste this block back inside `enum Palette` in iosApp/Shared/DesignSystem/Palette.swift,
+// just above "// MARK: glucose zones". TipIcons.swift draws with these colours.
+
+    // MARK: Tip Jar art
+
+    /// The Tip Jar's four characters (TipIcons.swift). Decorative only: they
+    /// appear on the Tip Jar screen and nowhere near health data, so they
+    /// borrow none of the accents' meanings and stay the same in light and
+    /// dark mode. Same values as the Android app's TipArtColors.
+    enum TipArt {
+        static let ink = Palette.fixed(0x3A2418)
+        static let cheek = Palette.fixed(0xFF8FA3)
+        static let shine = Palette.fixed(0xFFFFFF)
+        static let steam = Palette.fixed(0xD7DEE8)
+        static let cupBody = Palette.fixed(0xF3E6D3)
+        static let cupSleeve = Palette.fixed(0xC98A55)
+        static let cupLid = Palette.fixed(0xFFFDF8)
+        static let mugBody = Palette.fixed(0x9DB8FF)
+        static let mugRim = Palette.fixed(0xC9D7FF)
+        static let coffee = Palette.fixed(0x6B4226)
+        static let bunTop = Palette.fixed(0xF2B45A)
+        static let bunBottom = Palette.fixed(0xE9A445)
+        static let seed = Palette.fixed(0xFFF4D6)
+        static let lettuce = Palette.fixed(0x7ED957)
+        static let tomato = Palette.fixed(0xFF6F61)
+        static let cheese = Palette.fixed(0xFFD24D)
+        static let patty = Palette.fixed(0x7A4A2E)
+        static let heart = Palette.fixed(0xFF7A9A)
+        static let heartShine = Palette.fixed(0xFFC2D1)
+        static let heartCheek = Palette.fixed(0xFF4F7B)
+        static let sparkle = Palette.fixed(0xFFE27A)
+        /// A faint patch of floor under the burger as it hops.
+        static let ground = Color.white.opacity(0.07)
+    }
+
