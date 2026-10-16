@@ -88,22 +88,24 @@ struct HomeView: View {
             NavigationStack { CardEditorView(showsDone: true) }
                 .environmentObject(model)
         }
-        // The bar's title while the pump data line is not shown; it also names the screen for VoiceOver.
+        // Names the screen for VoiceOver; the bar itself shows the wordmark or the pump data line.
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // Recent pump data needs no line: the bar then shows the title, Home, as the other tabs do.
-            if model.demoMode || freshnessLine.shows {
-                ToolbarItem(placement: .principal) {
-                    if model.demoMode {
-                        // No check runs in Demo Mode, so there is no check time to show.
-                        Label("Sample data", systemImage: "theatermasks.fill")
-                            .textRole(.callout, color: Palette.demo)
-                            .lineLimit(1)
-                            .accessibilityLabel("Demo Mode, sample data")
-                    } else {
-                        freshnessLine
-                    }
+            ToolbarItem(placement: .principal) {
+                if model.demoMode {
+                    // No check runs in Demo Mode, so there is no check time to show.
+                    Label("Sample data", systemImage: "theatermasks.fill")
+                        .textRole(.callout, color: Palette.demo)
+                        .lineLimit(1)
+                        .accessibilityLabel("Demo Mode, sample data")
+                } else if freshnessLine.shows {
+                    freshnessLine
+                } else {
+                    // Recent pump data needs no line: the bar shows the PumpDash wordmark,
+                    // as small as the bar's title text (17 pt, which does not change size).
+                    Wordmark(capHeight: Wordmark.capHeight(forFontSize: 17))
+                        .accessibilityAddTraits(.isHeader)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
