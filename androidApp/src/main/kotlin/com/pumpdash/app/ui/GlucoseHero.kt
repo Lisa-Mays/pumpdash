@@ -81,8 +81,16 @@ fun GlucoseHero(display: DisplayModel, showMmol: Boolean, onOpen: () -> Unit, mo
                 RoleText(c.trendLine, TextRole.Callout, color = if (c.dimmed) Palette.textSecondary else Palette.textPrimary, align = TextAlign.Center)
             }
         }
-        // No age or source line under a current reading; only a reading too old to show explains itself.
-        if (c.lastReadingLine.isNotEmpty()) IconLabel(c.lastReadingLine, "clock", TextRole.Caption)
+        // A reading too old to show explains itself; a current one says where it came from and how old it is.
+        when {
+            c.lastReadingLine.isNotEmpty() -> IconLabel(c.lastReadingLine, "clock", TextRole.Caption)
+            c.ageLine.isNotEmpty() -> IconLabel(
+                c.ageLine,
+                if (c.ageIsWarning) "exclamationmark.triangle.fill" else "sensor.tag.radiowaves.forward",
+                TextRole.Caption,
+                color = if (c.ageIsWarning) Palette.caution else Palette.textSecondary,
+            )
+        }
         if (c.summary.isNotEmpty()) RoleText(c.summary, TextRole.Callout, align = TextAlign.Center)
     }
 }

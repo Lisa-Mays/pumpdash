@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import com.pumpdash.app.ui.AboutNumbersScreen
+import com.pumpdash.app.ui.AcknowledgmentsScreen
 import com.pumpdash.app.ui.BoardEditorScreen
 import com.pumpdash.app.ui.CardEditorScreen
 import com.pumpdash.app.ui.DateFormatHolder
@@ -143,6 +144,7 @@ private fun Root(vm: AppViewModel) {
                     Screen.DexcomSignIn -> DexcomSignInScreen(state, vm)
                     Screen.Settings -> SettingsScreen(state, vm)
                     Screen.AboutNumbers -> AboutNumbersScreen(state, vm)
+                    Screen.Acknowledgments -> AcknowledgmentsScreen(state, vm)
                     Screen.HomeLayout -> BoardEditorScreen(state, vm)
                     Screen.DashboardCards -> CardEditorScreen(state, vm)
                     Screen.Dashboard -> Unit

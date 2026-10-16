@@ -195,8 +195,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             )
         }
         item("about") {
-            ListSection(header = "About", rows = listOf(
+            ListSection(header = "About PumpDash", rows = listOf(
                 { LinkRow("About the numbers") { vm.show(Screen.AboutNumbers) } },
+                { LinkRow("Acknowledgments") { vm.show(Screen.Acknowledgments) } },
                 { LinkRow("Terms of Use", color = Palette.accent, chevron = false) { Links.openPage(context, Links.TERMS) } },
                 { LinkRow("Support", color = Palette.accent, chevron = false) { Links.openPage(context, Links.SUPPORT) } },
                 { LabeledRow("Version", version) },

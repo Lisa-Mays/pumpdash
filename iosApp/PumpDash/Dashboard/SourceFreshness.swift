@@ -57,7 +57,7 @@ struct CheckStatusContent: Equatable {
     let ageTier: AgeTier?
 
     /// Whether Home shows the line: only once the pump data on screen is red,
-    /// over 15 minutes old. Otherwise Home's bar shows its title.
+    /// over 15 minutes old. Otherwise Home's bar shows the PumpDash wordmark.
     var showsOnHome: Bool { ageTier == .old }
 
     init(_ i: Input) {

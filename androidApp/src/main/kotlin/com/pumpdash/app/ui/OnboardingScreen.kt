@@ -26,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,13 +48,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -76,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -84,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -149,8 +150,7 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                         button = "Get started",
                         onButton = { go(1) },
                     ) {
-                        Emblem(Icons.Default.Favorite, MaterialTheme.colorScheme.primary)
-                        PageTitle("Welcome to PumpDash")
+                        WelcomeTitle()
                         Lead("Caring for someone with diabetes means keeping track of a lot. PumpDash brings the pump and glucose information you check most into one place, so you can see how things are going at a glance.")
                         Feature(Icons.Default.Home, "Everything at a glance", "Glucose and its trend, insulin on board, reservoir, battery, and site and sensor age on one screen.")
                         Feature(Icons.Default.DateRange, "The day so far", "Boluses, carbs, basal and site changes on the chart, so it is easy to see what happened when.")
@@ -164,8 +164,7 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                             go(2)
                         },
                     ) {
-                        Emblem(Icons.Default.Warning, Palette.caution)
-                        PageTitle("Not for medical use")
+                        NoticeTitle()
                         Lead("PumpDash shows a copy of information from Tandem Source to help you keep an eye on things. It is not a medical device and has not been reviewed or approved by the FDA or by Tandem Diabetes Care.")
                         NoticePoint("Values can be delayed, missing or estimated, and may not match the pump.")
                         NoticePoint("Never use PumpDash to decide on insulin doses, treatment or any other medical decision.")
@@ -197,13 +196,12 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                         buttonNote = "Press Continue after you've linked Tandem Source in the Sugarmate app to finish setting up PumpDash.",
                         onButton = { go(3) },
                     ) {
-                        Emblem(Icons.Default.Update, MaterialTheme.colorScheme.primary)
-                        PageTitle("How often PumpDash updates")
+                        UpdatesTitle()
                         Lead("PumpDash shows the data your pump uploads to Tandem Source. On its own, a Tandem pump uploads about once an hour, so PumpDash updates roughly hourly.")
-                        RoleText("For updates around every 5 minutes", TextRole.Label, Modifier.padding(top = 8.dp).semantics { heading() })
+                        RoleText("To get faster updates", TextRole.Label, Modifier.padding(top = 8.dp).semantics { heading() })
                         NumberedStep(1, "Install Sugarmate", "Download Sugarmate by Tandem from Google Play and sign in.")
                         NumberedStep(2, "Link Tandem Source", "In Sugarmate, link your Tandem Source account.")
-                        NumberedStep(3, "Updates around every 5 minutes", "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. After that, Sugarmate does not need to be running or even installed.")
+                        NumberedStep(3, "Updates around every 5 minutes", "Once linked, your pump uploads around every 5 minutes, and PumpDash shows new data just as often. This app doesn't depend on Sugarmate to function. This step is optional if you want faster updates.")
                         // Get Sugarmate opens Sugarmate by Tandem's Google Play listing in the Play Store
                         // app; How to link it opens Sugarmate's help over PumpDash.
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,19 +209,18 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                             TextButton(onClick = { Links.openPage(context, Links.SUGARMATE_HELP) }) { Text("How to link it", fontWeight = FontWeight.SemiBold) }
                         }
                         RoleText(
-                            "PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red. Settings > Updates has these links too.",
+                            "PumpDash checks for new data around every 5 minutes. Without Sugarmate linked, the pump uploads only about once an hour, so Home will often show the pump data's age in red to reflect the stale data. Settings > Updates has these links too.",
                             TextRole.Caption,
                         )
                     }
                     else -> OnboardingPage(
-                        button = "Sign in with Tandem Source",
+                        button = "Sign in with Tandem Source™",
                         onButton = { vm.show(Screen.TandemSignIn) },
                     ) {
-                        Emblem(Icons.Default.AccountCircle, MaterialTheme.colorScheme.primary)
-                        PageTitle("Connect Tandem Source")
-                        Lead("PumpDash reads the data your Tandem pump uploads to your Tandem Source account.")
+                        PageTitle("Connect Tandem Source™")
+                        Lead("PumpDash reads the data your Tandem pump uploads to your Tandem Source™ account.")
                         Feature(Icons.Default.Lock, "Sign in on Tandem's own page", "Your password goes only to Tandem. PumpDash never sees or stores it.")
-                        Feature(Icons.Default.Phone, "Kept on this phone", "PumpDash keeps Tandem's sign-in session on this phone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
+                        Feature(Icons.Default.Phone, "Kept on this phone", "PumpDash keeps Tandem's sign-in information on this phone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
                         Feature(Icons.Default.Refresh, "Updates by itself", "While PumpDash is open it checks Tandem every few minutes for new uploads.")
                         state.problems.firstOrNull()?.let { problem ->
                             Row(
@@ -429,12 +426,11 @@ fun ConnectDexcomScreen(vm: AppViewModel) {
                 secondary = "Not now",
                 onSecondary = { vm.finishDexcomStep() },
             ) {
-                Emblem(Icons.Default.Favorite, MaterialTheme.colorScheme.primary)
-                PageTitle("Connect Dexcom")
-                Lead("Optional. Tandem Source brings glucose only with each pump upload, so when PumpDash relies on Tandem Source alone, the reading on screen can be about 10 minutes old. With Dexcom Share, each reading reaches PumpDash within about a minute.")
+                PageTitle("Connect Dexcom®")
+                Lead("With Dexcom Share™ enabled, glucose readings update every 5 minutes. If left disabled, readings from the pump can sometimes be up to 10 minutes old.")
                 Feature(Icons.Default.AccountCircle, "The sensor wearer's account", "Sign in with the Dexcom account the sensor is linked to, not a follower account. In the Dexcom app, Share must be on with at least one follower.")
                 Feature(Icons.Default.Phone, "Kept on this phone", "Your Dexcom username and password are stored only on this phone and sent only to Dexcom, never to us.")
-                Feature(Icons.Default.Refresh, "The pump stays the backup", "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source.")
+                Feature(Icons.Default.Refresh, "The pump stays the backup", "If Dexcom is unavailable, PumpDash shows the readings your pump uploads to Tandem Source™.")
                 Text(
                     "PumpDash is an independent app. It is not affiliated with, endorsed by or sponsored by Dexcom, Inc.",
                     style = MaterialTheme.typography.bodySmall,
@@ -454,6 +450,69 @@ private fun PageTitle(text: String) {
         fontWeight = FontWeight.Bold,
         modifier = Modifier.semantics { heading() },
     )
+}
+
+/** Welcome's title: "Welcome to" over the PumpDash wordmark, which stands in for the word. One heading for TalkBack. */
+@Composable
+private fun WelcomeTitle() {
+    val style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+    Column(
+        Modifier.clearAndSetSemantics { heading(); contentDescription = "Welcome to PumpDash" },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text("Welcome to", style = style)
+        Wordmark(capHeightOf(style.fontSize), contentDescription = null)
+    }
+}
+
+/**
+ * The updates step's title: "How often", then the PumpDash wordmark and
+ * "updates" on one line, or on two when they do not fit side by side.
+ */
+@Composable
+private fun UpdatesTitle() {
+    val style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+    val cap = capHeightOf(style.fontSize)
+    val gap = cap * 0.4f
+    Column(
+        Modifier.clearAndSetSemantics { heading(); contentDescription = "How often PumpDash updates" },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text("How often", style = style, maxLines = 1)
+        BoxWithConstraints {
+            val measurer = rememberTextMeasurer()
+            val wordWidth = measurer.measure("updates", style).size.width
+            val markWidth = with(LocalDensity.current) { cap.toPx() / WordmarkMetrics.CAP_FRACTION * WordmarkMetrics.ASPECT_RATIO + gap.toPx() }
+            if (markWidth + wordWidth <= constraints.maxWidth) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Wordmark(cap, Modifier.alignByBaseline(), contentDescription = null)
+                    Text("updates", style = style, maxLines = 1, modifier = Modifier.alignByBaseline())
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Wordmark(cap, contentDescription = null)
+                    Text("updates", style = style)
+                }
+            }
+        }
+    }
+}
+
+/** The notice's title beside its warning icon: the largest of three title sizes that fits on one line there, else the smallest, wrapping. */
+@Composable
+private fun NoticeTitle() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Emblem(Icons.Default.Warning, Palette.caution)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val text = "Not for medical use"
+            val measurer = rememberTextMeasurer()
+            val style = listOf(Type.title, Type.title2, Type.title3)
+                .map { Type.of(it, FontWeight.Bold) }
+                .firstOrNull { measurer.measure(text, it, maxLines = 1).size.width <= constraints.maxWidth }
+                ?: Type.of(Type.title3, FontWeight.Bold)
+            Text(text, style = style, modifier = Modifier.semantics { heading() })
+        }
+    }
 }
 
 @Composable
