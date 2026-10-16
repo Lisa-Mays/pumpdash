@@ -4,14 +4,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 
 /**
  * Material's colours, set from the Palette so any standard control (a dialog,
  * a text field, a progress bar) matches the rest of the app. Always dark, as
- * on the iPhone: true black behind near-black surfaces.
+ * on the iPhone: true black behind near-black surfaces. Rebuilt when
+ * Increase Contrast changes.
  */
-private val scheme = darkColorScheme(
+private fun scheme() = darkColorScheme(
     primary = Palette.accent,
     onPrimary = Palette.page,
     primaryContainer = Palette.accentSurface,
@@ -55,5 +57,6 @@ private val typography = Typography().run {
 
 @Composable
 fun PumpDashTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = typography, content = content)
+    val colors = remember(Palette.highContrast) { scheme() }
+    MaterialTheme(colorScheme = colors, typography = typography, content = content)
 }

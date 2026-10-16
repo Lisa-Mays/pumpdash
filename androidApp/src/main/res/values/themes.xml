@@ -1,6 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PumpDash" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowLightStatusBar">true</item>
+    <!--
+        Always dark, as the iPhone app: black from the first frame, with light
+        status and navigation bar icons, so there is no white flash at launch.
+    -->
+    <style name="Theme.PumpDash" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorBackground">@android:color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!--
+        The window shown while PumpDash starts: the PumpDash wordmark centred on
+        black. MainActivity switches to Theme.PumpDash before it draws anything.
+    -->
+    <style name="Theme.PumpDash.Launch">
+        <item name="android:windowBackground">@drawable/splash_launch</item>
     </style>
 </resources>

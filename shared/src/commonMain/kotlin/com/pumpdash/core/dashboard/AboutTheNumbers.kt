@@ -13,24 +13,26 @@ object AboutTheNumbers {
     val sections: List<InfoSection> = listOf(
         InfoSection(
             "Where the data comes from",
-            "Everything PumpDash shows comes from your Tandem Source account: the pump's own log of " +
-                "insulin delivery, its settings and status, and the CGM readings the pump receives. " +
-                "PumpDash reads it with your own Tandem sign-in and never sends anything to your pump.",
+            "The pump data comes from your Tandem Source account: the pump's own log of insulin " +
+                "delivery, its settings and status, and the CGM readings the pump receives. PumpDash " +
+                "reads it with your own Tandem sign-in and never sends anything to your pump. If you " +
+                "connect Dexcom Share (optional), glucose comes from Dexcom instead, with the pump's " +
+                "readings as the backup.",
         ),
         InfoSection(
             "How current it is",
-            "The pump sends its log to Tandem Source about once an hour, or about every 5 minutes once " +
-                "Sugarmate is linked to your Tandem Source account. PumpDash learns which from the " +
-                "uploads it sees (within about an hour with the app open, or after a couple of visits) " +
-                "and checks Tandem to match. Every value is as old as the pump's last upload, " +
-                "and each screen says when that was. The line at the top of Home says when PumpDash last " +
-                "heard back from Tandem, in whole minutes: green up to 10 minutes, yellow after 10, " +
-                "red after 15. After more than two missed uploads in a row it shows " +
-                "\"Disconnected - Stale Data\" in red.",
+            "The pump sends its log to Tandem Source about once an hour, or around every 5 minutes once " +
+                "Sugarmate is linked to your Tandem Source account. PumpDash expects Sugarmate to be " +
+                "linked and checks Tandem around every 5 minutes while it is open. Every value is as old " +
+                "as the pump's last upload, and each screen says when that was. Once the pump data on " +
+                "screen is more than 15 minutes old, the top of Home says how old it is, in red " +
+                "(\"Pump data 20 minutes ago\").",
         ),
         InfoSection(
             "Glucose and trend arrow",
-            "Glucose readings are the CGM values recorded by the pump. The trend arrow is worked out by " +
+            "With Dexcom Share connected, glucose readings reach PumpDash within about a minute of the " +
+                "sensor. Without it, they are the CGM values recorded by the pump, which arrive with each " +
+                "pump upload and can be about 10 minutes old. The trend arrow is worked out by " +
                 "PumpDash from the last 15 minutes of readings, using the standard CGM rates of 1, 2 " +
                 "and 3 mg/dL per minute, so it can differ from the arrow in the CGM app.",
         ),
@@ -39,7 +41,9 @@ object AboutTheNumbers {
             "IOB is always the pump's own number, exactly as it last reported it. PumpDash never " +
                 "estimates or adjusts it. Its colour says how old that report is: green up to 10 " +
                 "minutes, yellow after 10, red after 15. An old IOB does not include insulin " +
-                "delivered since, and some of it has already been used.",
+                "delivered since, and some of it has already been used. The pump reports IOB every 10 " +
+                "minutes while it is above 0, but only hourly at 0, and reports again as soon as it " +
+                "rises; so an IOB of 0 with no bolus since counts as current while the pump data is.",
         ),
         InfoSection(
             "Insulin remaining",

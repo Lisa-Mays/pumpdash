@@ -20,15 +20,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,7 +90,8 @@ fun PageTopBar(
                 backLabel?.let { Text(it, color = Palette.accent, style = Type.of(Type.body)) }
             }
         }
-        Box(Modifier.align(Alignment.Center).padding(horizontal = 96.dp)) { title() }
+        // Clear of the back control when there is one, else only of the trailing button.
+        Box(Modifier.align(Alignment.Center).padding(horizontal = if (onBack != null) 96.dp else 52.dp)) { title() }
         Box(Modifier.align(Alignment.CenterEnd).padding(end = Spacing.xxs)) { trailing() }
     }
 }
@@ -129,7 +131,7 @@ private val tabs = listOf(
 
 @Composable
 private fun TabBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color(0xFF0B0C0F))) {
+    Column(Modifier.fillMaxWidth().background(Palette.card)) {
         HorizontalDivider(thickness = 0.5.dp, color = Palette.edgeHighlight)
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(56.dp)) {
             tabs.forEach { t ->
@@ -154,13 +156,27 @@ private fun TabBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
 }
 
 /**
- * Root: four tabs, as on the iPhone. Each keeps its own scroll position.
+ * Root: four tabs, as on the iPhone. Each keeps its own scroll position and
+ * open cards while the app runs, across tab switches and full screens such as
+ * Settings; tapping the current tab again scrolls it back to the top.
  * Settings is reached from the gear on every tab. In Demo Mode every tab
  * carries the DEMO bar under its top bar.
  */
 @Composable
 fun TabsRoot(state: UiState, vm: AppViewModel) {
     val homeList = rememberLazyListState()
+    val trendsList = rememberLazyListState()
+    val pumpList = rememberLazyListState()
+    val historyList = rememberLazyListState()
+    fun listFor(tab: AppTab) = when (tab) {
+        AppTab.Home -> homeList
+        AppTab.Trends -> trendsList
+        AppTab.Pump -> pumpList
+        AppTab.History -> historyList
+    }
+    // Each tab's own remembered state (Home's open cards) survives switching away and back.
+    val tabStates = rememberSaveableStateHolder()
+    val scope = rememberCoroutineScope()
     Scaffold(
         containerColor = Palette.page,
         topBar = {
@@ -179,45 +195,43 @@ fun TabsRoot(state: UiState, vm: AppViewModel) {
                 if (state.demoMode) DemoBanner()
             }
         },
-        bottomBar = { TabBar(state.tab) { vm.selectTab(it) } },
+        bottomBar = {
+            TabBar(state.tab) { tab ->
+                if (tab == state.tab) scope.launch { listFor(tab).animateScrollToItem(0) } else vm.selectTab(tab)
+            }
+        },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize().background(Palette.page)) {
-            when (state.tab) {
-                AppTab.Home -> HomeScreen(state, vm, homeList)
-                AppTab.Trends -> TrendsScreen(state, vm)
-                AppTab.Pump -> PumpScreen(state, vm)
-                AppTab.History -> HistoryScreen(state, vm)
+            tabStates.SaveableStateProvider(state.tab) {
+                when (state.tab) {
+                    AppTab.Home -> HomeScreen(state, vm, homeList)
+                    AppTab.Trends -> TrendsScreen(state, vm, trendsList)
+                    AppTab.Pump -> PumpScreen(state, vm, pumpList)
+                    AppTab.History -> HistoryScreen(state, vm, historyList)
+                }
             }
         }
     }
 }
 
-/** A refreshable list on the page colour, with the page inset. */
+/**
+ * A tab's list on the page colour, with the page inset. PumpDash updates on
+ * its own (on open and in time for each expected upload), so there is no
+ * pull to refresh.
+ */
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-fun RefreshableList(state: UiState, vm: AppViewModel, spacing: androidx.compose.ui.unit.Dp = Metrics.cardSpacing, content: LazyListScope.() -> Unit) {
-    var pulled by remember { mutableStateOf(false) }
-    LaunchedEffect(state.refreshing) { if (!state.refreshing) pulled = false }
-    val pullState = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = pulled,
-        onRefresh = { pulled = true; vm.refresh(force = true) },
-        state = pullState,
-        modifier = Modifier.fillMaxSize().background(Palette.page),
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = pullState, isRefreshing = pulled, modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = Palette.elevated, color = Palette.accent,
-            )
-        },
-    ) {
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing),
-            content = content,
-        )
-    }
+fun PageList(
+    listState: LazyListState = rememberLazyListState(),
+    spacing: androidx.compose.ui.unit.Dp = Metrics.cardSpacing,
+    content: LazyListScope.() -> Unit,
+) {
+    LazyColumn(
+        Modifier.fillMaxSize().background(Palette.page),
+        state = listState,
+        contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        content = content,
+    )
 }
 
 // ---------- Trends ----------
@@ -228,16 +242,18 @@ fun RefreshableList(state: UiState, vm: AppViewModel, spacing: androidx.compose.
  * colours and figures use.
  */
 @Composable
-fun TrendsScreen(state: UiState, vm: AppViewModel) {
+fun TrendsScreen(state: UiState, vm: AppViewModel, listState: LazyListState = rememberLazyListState()) {
     val d = state.display
     if (d == null) {
-        LoadingState("Loading readings"); return
+        // Loading inside the list, as on the iPhone.
+        PageList(listState) { item("loading") { LoadingState("Loading readings") } }
+        return
     }
     val metrics = remember(d, state.showMmol) {
         DayStatsContent(DayStatsContent.Input.from(d, state.showMmol)).metrics
             .filter { it.kind == DayStatsContent.Kind.Average || it.kind == DayStatsContent.Kind.TimeInRange }
     }
-    RefreshableList(state, vm) {
+    PageList(listState) {
         item("chart") {
             GlucoseChartPanel(d, state.chartHours, state.showMmol, { vm.changeWindow(it) }, chartHeight = 300.dp)
         }
@@ -249,8 +265,15 @@ fun TrendsScreen(state: UiState, vm: AppViewModel) {
             }
         }
         item("metrics") {
-            Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(Metrics.cardSpacing)) {
-                metrics.forEach { MetricCard(it, Modifier.weight(1f).fillMaxSize()) }
+            // Side by side where both fit, else one above the other.
+            if (metrics.size == 2) {
+                TwoUpOrStacked(
+                    Modifier.fillMaxWidth(),
+                    first = { MetricCard(metrics[0], Modifier.fillMaxSize()) },
+                    second = { MetricCard(metrics[1], Modifier.fillMaxSize()) },
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing)) { metrics.forEach { MetricCard(it) } }
             }
         }
         item("zones") { ZonesCard(d) }
@@ -296,14 +319,14 @@ private fun ZonesCard(d: DisplayModel) {
 
 /** Pump: every pump value in groups, how old the report is, and what is estimated. */
 @Composable
-fun PumpScreen(state: UiState, vm: AppViewModel) {
+fun PumpScreen(state: UiState, vm: AppViewModel, listState: LazyListState = rememberLazyListState()) {
     val d = state.display
     when {
-        d == null -> LoadingState("Loading pump data")
+        d == null -> LoadingScreen("Loading pump data")
         !pumpConnected(state) -> SetupOnly(vm)
         else -> {
             val c = remember(d) { PumpStatusContent(PumpStatusContent.Input.from(d)) }
-            RefreshableList(state, vm, spacing = Metrics.sectionSpacing) {
+            PageList(listState, spacing = Metrics.sectionSpacing) {
                 item("freshness") {
                     ListSection(rows = buildList {
                         add {
@@ -311,8 +334,8 @@ fun PumpScreen(state: UiState, vm: AppViewModel) {
                                 Modifier.listRow().semantics(mergeDescendants = true) { contentDescription = c.spokenFreshness },
                                 verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                             ) {
-                                FreshnessLabel(c.freshness, freshnessKind(c))
-                                c.timeLines.forEach { RoleText(it, TextRole.Caption) }
+                                if (c.showsFreshness) FreshnessLabel(c.freshness, freshnessKind(c))
+                                c.timeLines.forEach { RoleText(it, TextRole.Callout) }
                             }
                         }
                         c.staleNotice?.let { notice ->
@@ -377,14 +400,14 @@ private fun SetupOnly(vm: AppViewModel) {
 
 /** History: the pump's log of the last 24 hours by day, newest first, and the latest changes. */
 @Composable
-fun HistoryScreen(state: UiState, vm: AppViewModel) {
+fun HistoryScreen(state: UiState, vm: AppViewModel, listState: LazyListState = rememberLazyListState()) {
     val d = state.display
     when {
-        d == null -> LoadingState("Loading pump events")
+        d == null -> LoadingScreen("Loading pump events")
         !pumpConnected(state) -> SetupOnly(vm)
         else -> {
             val c = remember(d) { HistoryContent(HistoryContent.Input.from(d)) }
-            RefreshableList(state, vm, spacing = Metrics.sectionSpacing) {
+            PageList(listState, spacing = Metrics.sectionSpacing) {
                 c.staleNotice?.let { notice ->
                     item("stale") {
                         Box(Modifier.fillMaxWidth().background(Palette.cautionSurface, androidx.compose.foundation.shape.RoundedCornerShape(Metrics.listRadius))) {

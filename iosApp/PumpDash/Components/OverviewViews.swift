@@ -62,7 +62,7 @@ struct BarStack: View {
 }
 
 /// A desktop-board pill: "IOB 0.36 u EST", "BOLUS 3.89 u · 1h ago",
-/// "PUMP DATA 34m ago ⚠ Late". Near-black with a thin edge; IOB is tinted
+/// "PUMP DATA 34m ago, Late". Near-black with a thin edge; IOB is tinted
 /// blue. A tier is said in words with an icon, never by colour alone.
 struct BarItem: View {
     let item: DashboardContent.OverviewItem
@@ -210,7 +210,8 @@ struct GlanceTile: View {
                     .tracking(0.5)
                     .foregroundStyle(Palette.textSecondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    // Shrinks to fit a narrow tile (three to a row on a small phone).
+                    .minimumScaleFactor(0.7)
                 HStack(alignment: .firstTextBaseline, spacing: item.unit == "%" ? 1 : Spacing.tight) {
                     Text(item.value)
                         .font(Typography.numeral(.largeTitle, weight: .bold))

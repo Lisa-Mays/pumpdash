@@ -84,12 +84,9 @@ class GlucoseHeroContent(i: Input) {
     val chip: Chip
     /** "Rising slightly · +5 mg/dL", "Trend unavailable", "No reading", or "". */
     val trendLine: String
-    /** "CGM · 3 minutes ago", "Delayed · CGM via pump · 14 minutes ago", or "". */
-    val ageLine: String
-    val ageIsWarning: Boolean
     /** "Reading taken at 11:42 PM", or "". */
     val clockLine: String
-    /** "Tandem checked 1m ago", or "". The app's check, not the reading's age. */
+    /** "Pump data checked 1m ago", or "". The app's check, not the reading's age. */
     val checkLine: String
     /** The shared module's longer sentence, or "". */
     val summary: String
@@ -109,7 +106,6 @@ class GlucoseHeroContent(i: Input) {
         value = if (hasReading) shown else NO_VALUE
         unit = if (i.showMmol) "mmol/L" else "mg/dL"
         zoneName = i.zoneName
-        val source = if (i.glucoseSource == "Pump") "CGM via pump" else "CGM"
         lastReadingLine = if (anyReading && !hasReading && i.readingAgeText.isNotEmpty())
             "Last reading $shown $unit · ${ageOnly(i.readingAgeText)}" else ""
 
@@ -127,17 +123,11 @@ class GlucoseHeroContent(i: Input) {
         trendLine = when {
             !hasReading -> if (anyReading) "No recent reading" else "No reading"
             hasTrend -> if (deltaShown.isEmpty()) i.trendText else "${i.trendText} · $deltaShown"
-            // The age line already says why there is no trend.
-            delayed -> ""
             else -> "Trend unavailable"
         }
 
-        ageLine = if (hasReading && i.readingAgeText.isNotEmpty()) {
-            if (delayed) "Delayed · $source · ${ageOnly(i.readingAgeText)}" else "$source · ${i.readingAgeText}"
-        } else ""
-        ageIsWarning = delayed
         clockLine = if (i.readingClockText.isEmpty()) "" else "Reading taken at ${i.readingClockText}"
-        checkLine = if (i.pumpCheckedText.isEmpty()) "" else "Tandem checked ${i.pumpCheckedText}"
+        checkLine = if (i.pumpCheckedText.isEmpty()) "" else "Pump data checked ${i.pumpCheckedText}"
         val summaryShown = if (i.showMmol) i.summaryMmolText else i.summaryText
         summary = if (hasReading) summaryShown else ""
         spokenSummary = speakable(
@@ -158,13 +148,14 @@ class GlucoseHeroContent(i: Input) {
                 Chip.None -> Unit
             }
             if (trendLine.isNotEmpty()) spoken += speakable(trendLine)
-            if (ageLine.isNotEmpty()) {
-                spoken += "${if (delayed) "delayed, " else ""}$source reading ${speakable(ageOnly(i.readingAgeText))}"
+            // Screen readers still hear the reading's age when it is current.
+            if (i.readingAgeText.isNotEmpty()) {
+                spoken += "${if (delayed) "delayed, " else ""}reading ${speakable(ageOnly(i.readingAgeText))}"
             }
             if (i.readingClockText.isNotEmpty()) spoken += "taken at ${i.readingClockText}"
         } else if (lastReadingLine.isNotEmpty()) {
             spoken += "Glucose, no recent reading"
-            spoken += "last reading $shown $unitWords from $source, ${speakable(ageOnly(i.readingAgeText))}"
+            spoken += "last reading $shown $unitWords, ${speakable(ageOnly(i.readingAgeText))}"
             if (i.readingClockText.isNotEmpty()) spoken += "taken at ${i.readingClockText}"
         } else {
             spoken += "Glucose, no reading"

@@ -7,7 +7,7 @@ import com.pumpdash.core.dashboard.DisplayModel
  * What the pump summary and the Pump screen say, decided from DisplayModel
  * values. Every value is the shared module's text as it comes; every
  * Ok/Warn/Danger tier is the shared module's, and so is the freshness, judged
- * by the pump's own report time. Missing arrives as "---" and stays "---"; a
+ * from the Pump Data Timestamp (the pump's own time for its newest data). Missing arrives as "---" and stays "---"; a
  * real zero ("0 u/h") is shown as a value. Insulin remaining is a
  * calculation, never a cartridge reading: a zero is the calculation's floor
  * and is said so, not shown as empty.
@@ -40,7 +40,7 @@ class PumpStatusContent(i: Input) {
         val pumpDataLevel: String,
         /** The shared module's pump freshness: "Fresh", "Delayed" or "Unavailable". */
         val pumpFreshness: String,
-        /** "9:30 PM", "10/4 9:30 PM", or "". */
+        /** The Pump Data Timestamp, the pump's own time for its newest data: "9:30 PM", "10/4 9:30 PM", or "". */
         val pumpDataClockText: String,
         /** The log has no report time; the age shown is the upload's. */
         val pumpDataTimeIsUpload: Boolean,
@@ -52,8 +52,8 @@ class PumpStatusContent(i: Input) {
         val insulinRoundsToZero: Boolean,
         /** "Today", "Yesterday", "8/16", or "": the day of the last bolus's clock time. */
         val lastBolusDayText: String,
-        /** "about every 5 minutes", the upload interval the shared module expects. */
-        val uploadCadenceText: String = "about every 5 minutes",
+        /** "around every 5 minutes", the upload interval the shared module expects. */
+        val uploadCadenceText: String = "around every 5 minutes",
         /** The expected upload interval in minutes; 0 while the rhythm is still being learned. */
         val uploadIntervalMinutes: Int = 5,
         val siteDueText: String = NO_VALUE,
@@ -66,6 +66,10 @@ class PumpStatusContent(i: Input) {
         val sensorDays: Int = 10,
         /** When the pump reported its IOB: "9:30 PM", "10/4 9:30 PM", or "". */
         val iobClockText: String = "",
+        /** The Pump Data Received time, when PumpDash last got the data from Tandem: "9:31 PM", or "". */
+        val checkedClockText: String = "",
+        /** The shared module's AgeTier for the pump data age: the Pump screen shows its freshness only when Old (red). */
+        val pumpDataAgeTier: String = AgeTier.Old.name,
     ) {
         companion object {
             /** The pump fields of a DisplayModel, as they come. */
@@ -110,6 +114,8 @@ class PumpStatusContent(i: Input) {
                 siteChangeDays = d.siteChangeDays,
                 sensorDays = d.sensorDays,
                 iobClockText = d.iobClockText,
+                checkedClockText = d.checkedClockText,
+                pumpDataAgeTier = d.pumpDataAgeTier,
             )
         }
     }
@@ -160,8 +166,14 @@ class PumpStatusContent(i: Input) {
     /** The pump values are last known, not current. */
     val isStale: Boolean
     val staleNotice: String?
-    /** When the values are from, when the pump last uploaded, when the app last checked Tandem, and what is estimated. */
+    /** "Pump Data Timestamp: 9:30 PM" (the pump's own time for its newest data) and "Pump Data Received: 9:31 PM" (the app's check). */
     val timeLines: List<String>
+    /**
+     * The Pump screen shows [freshness] above [timeLines] only when there is no
+     * pump data or it is red (the same rule as the line at the top of Home), or
+     * when there is no time to show.
+     */
+    val showsFreshness: Boolean
     val spokenFreshness: String
     /** Home pump card: reservoir, battery, site changed. */
     val summary: List<Item>
@@ -171,10 +183,15 @@ class PumpStatusContent(i: Input) {
     val summaryNote: String?
     /** Pump screen: Device, Insulin delivery, Consumables. */
     val groups: List<ItemGroup>
+    /**
+     * Items the Pump screen does not list but cards and the board still use:
+     * the pump's upload and the app's check, which its top lines already say.
+     */
+    val otherItems: List<Item>
     val spokenSummary: String
 
-    /** Every item, by id: the Pump screen's groups flattened. */
-    fun item(id: String): Item = groups.flatMap { it.items }.firstOrNull { it.id == id }
+    /** Every item, by id: the Pump screen's groups flattened, then [otherItems]. */
+    fun item(id: String): Item = (groups.flatMap { it.items } + otherItems).firstOrNull { it.id == id }
         ?: Item(id, "", "", NO_VALUE, false, true, null, Level.Ok, null, false, "Not available")
 
     init {
@@ -246,18 +263,19 @@ class PumpStatusContent(i: Input) {
             detail = if (i.userModeText == NO_VALUE) null else i.userModeText,
         )
         val upload = item(
-            "upload", "icloud.and.arrow.up", "Last upload", i.lastUploadText,
+            "upload", "icloud.and.arrow.up", "Pump Data Timestamp", i.lastUploadText,
             detail = if (i.lastUploadClockText.isEmpty()) null else "At ${i.lastUploadClockText}",
             level = i.lastUploadLevel, words = "Delayed" to "Very delayed",
         )
         val checked = item(
-            "checked", "arrow.clockwise", "Tandem checked",
+            "checked", "arrow.clockwise", "Pump Data Received",
             if (i.pumpCheckedText.isEmpty()) NO_VALUE else i.pumpCheckedText,
             unavailableReason = "Not checked yet",
         )
         // The pump's own IOB at any age, never estimated or hidden. Its colour
         // and its word say how old the report is: green to 10 minutes, yellow
-        // to 15, red after (or with no report time).
+        // to 15, red after (or with no report time). No clock time of its own:
+        // the Pump screen names only the Pump Data Timestamp and Received times.
         val iobTier = ageTierOf(i.iobAgeTier)
         val iobTimeKnown = i.iobAgeText.isNotEmpty()
         val iobLevel = when (iobTier) {
@@ -267,7 +285,6 @@ class PumpStatusContent(i: Input) {
         }
         val iob = item(
             "iob", "drop.circle", "Insulin on board", i.iobText,
-            detail = if (iobTimeKnown) "Pump report ${i.iobAgeText}" else "Report time unknown",
             level = iobLevel,
             words = "Over 10 min old" to (if (iobTimeKnown) "Over 15 min old" else "Time unknown"),
             ageTier = iobTier,
@@ -308,20 +325,18 @@ class PumpStatusContent(i: Input) {
             else -> i.extendedBolusText
         }
 
+        // Two moments, each named once: the pump's own time for its newest data, and
+        // when PumpDash got it from Tandem. A log with no event has no pump time.
         val lines = mutableListOf<String>()
         if (hasData) {
-            if (i.pumpDataTimeIsUpload) {
-                lines += "Report time unknown"
-            } else if (i.pumpDataClockText.isNotEmpty()) {
-                lines += "Pump report at ${i.pumpDataClockText}"
-            }
-            if (i.lastUploadClockText.isNotEmpty()) lines += "Uploaded to Tandem at ${i.lastUploadClockText}"
+            if (i.pumpDataTimeIsUpload) lines += "Pump Data Timestamp: unknown"
+            else if (i.pumpDataClockText.isNotEmpty()) lines += "Pump Data Timestamp: ${i.pumpDataClockText}"
         }
-        if (i.pumpCheckedText.isNotEmpty()) lines += "Tandem checked ${i.pumpCheckedText}"
-        // IOB is never estimated; only the reservoir is run forward from the report.
-        if (reservoir.estimated) lines += "Reservoir estimated from that report"
+        if (i.checkedClockText.isNotEmpty()) lines += "Pump Data Received: ${i.checkedClockText}"
         timeLines = lines
-        spokenFreshness = (listOf(freshness) + lines).joinToString(", ") { Words.speakable(it) }
+        showsFreshness = !hasData || lines.isEmpty() || ageTierOf(i.pumpDataAgeTier) == AgeTier.Old
+        spokenFreshness = ((if (showsFreshness) listOf(freshness) else emptyList()) + lines)
+            .joinToString(", ") { Words.speakable(it) }
 
         val asOf = when {
             !hasData -> "No pump data yet."
@@ -331,7 +346,7 @@ class PumpStatusContent(i: Input) {
         }
         groups = listOf(
             ItemGroup(
-                "device", "Device", listOf(battery, reservoir, upload, checked),
+                "device", "Device", listOf(battery, reservoir),
                 "$asOf The pump uploads ${i.uploadCadenceText}. The reservoir is calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge.",
             ),
             ItemGroup("delivery", "Insulin delivery", listOf(iob, basal, controlIq, lastBolus, extended), asOf),
@@ -341,6 +356,8 @@ class PumpStatusContent(i: Input) {
                     " Due times count ${Words.days(i.siteChangeDays)} from a site change and ${Words.days(i.sensorDays)} from a sensor start, as set in Settings.",
             ),
         )
+
+        otherItems = listOf(upload, checked)
 
         val note = summaryNote?.let { "extended bolus running, ${Words.speakable(it)}" }
         spokenSummary = (listOf("Pump", Words.speakable(freshness)) + summary.map { it.spoken } +

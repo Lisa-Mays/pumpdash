@@ -23,7 +23,7 @@ src/main/kotlin/com/pumpdash/app/
   ui/Tabs.kt               tab bar and top bar; Trends, Pump and History
   ui/Editors.kt            Settings > Home layout and Dashboard cards
   ui/TandemSignInScreen.kt WebView driven by the shared SignInFlow
-  ui/OnboardingScreen.kt   first run: Welcome, the medical-use notice, Tandem sign-in
+  ui/OnboardingScreen.kt   first run: Welcome, the medical-use notice, how often it updates, Tandem sign-in
   ui/SettingsScreen.kt     accounts, display, consumables, demo, updates, privacy
 ```
 
@@ -47,7 +47,11 @@ The Android Emulator in Android Studio runs the app on Windows. In Device Manage
 a virtual device whose system image is marked **Google Play** (a "Google APIs" image has
 no Play Store). Then either:
 
-- **Quick:** build option 4 and drag `androidApp-debug.apk` onto the emulator window.
+- **Quick:** build option 4 and drag `androidApp-debug.apk` onto the emulator window,
+  or press Run in Android Studio with the emulator selected.
+- **Through Google Play:** sign the emulator in to a Google account on the Internal
+  testing tester list, open the track's opt-in link in the emulator's Chrome, and
+  install from the Play Store. This installs exactly the build testers get.
 
 ## Release to Google Play
 
@@ -77,7 +81,9 @@ Everyday builds (option 4, `gradlew build`) do not need the key and keep `versio
 `-Ppumpdash.signing=<path to upload.properties>` points Gradle at a key somewhere else.
 
 Secrets are AES-GCM encrypted under a non-exportable Android Keystore key
-(`shared/src/androidMain/.../AndroidActuals.kt`); backups get ciphertext only. That
+(`shared/src/androidMain/.../AndroidActuals.kt`), and nothing is backed up or moved to
+a new phone (`allowBackup="false"`, and the backup and data-extraction rules exclude
+everything). That
 includes Tandem's session cookie: the sign-in WebView hands it over when the code
 arrives and is then cleared, and the shared module renews the 30-minute token from it.
 

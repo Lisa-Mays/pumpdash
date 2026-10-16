@@ -34,6 +34,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
@@ -209,6 +210,82 @@ class TandemSourceProviderTest {
         val relaunched = build(f, policy = pumpPolicy(), cache = cache)
         relaunched.connect()
         assertEquals(5.minutes, relaunched.policy.learnedCadence)
+    }
+
+    @Test
+    fun debugSummaryListsTheRhythmOfEachEventType() = runTest {
+        val p = build(stocked(), policy = pumpPolicy())
+        p.connect()
+        val text = p.debugEventSummary()
+        // The stream logs 81, 279 and 399 every 5 minutes: 12 in the last hour, 5-minute gaps.
+        assertTrue(text.contains("81 DAILY_BASAL: newest"), text)
+        assertTrue(text.contains("12 in the last hour, gaps 5:00 5:00 5:00 5:00 5:00"), text)
+        assertTrue(text.contains("IOB reports (event 81), newest first:"), text)
+        assertTrue(text.contains("iob 1  basal 0.7 u/h  day basal 4 u"), text)
+        assertTrue(text.contains("399 CGM_READING: newest"), text)
+        // The scanner noise (219) is not kept, so it is not listed.
+        assertFalse(text.contains("219 "), text)
+    }
+
+    @Test
+    fun uploadsAreLoggedAsReceivedKeptAcrossARelaunchAndClearedOnSignOut() = runTest {
+        val f = stocked()
+        val cache = MemoryCache()
+        val p = build(f, policy = pumpPolicy(), cache = cache)
+        f.lastUpload = (now - 1.minutes).toString()
+        f.maxDate = "a"
+        p.connect()
+        // Two more uploads 5 minutes apart, each found by a check 40 s after it, checks a minute apart between.
+        for (n in 1..2) {
+            repeat(4) { now += 1.minutes; p.poll() }
+            f.lastUpload = (now + 20.seconds).toString()
+            f.maxDate = "b$n"
+            now += 1.minutes
+            p.poll()
+        }
+        val text = p.debugEventSummary()
+        assertTrue(text.startsWith("TANDEM SOURCE UPLOADS"), text)
+        assertTrue(text.contains("Logged: 3 uploads"), text)
+        assertTrue(text.contains("Gaps measured: 2"), text)
+        assertTrue(text.contains("median 5:10, average 5:10"), text)
+        assertTrue(text.contains("+0:40  gap 5:20"), text)
+        assertTrue(text.contains("+0:40  gap 5:00"), text)
+        assertTrue(text.contains("PUMP EVENTS"), text)
+
+        // Saved with the state: a relaunch reads the same log.
+        val again = build(f, policy = pumpPolicy(), cache = cache)
+        again.connect()
+        assertTrue(again.debugEventSummary().contains("Logged: 3 uploads"))
+
+        again.reset()
+        assertTrue(again.debugEventSummary().contains("No uploads logged yet"))
+    }
+
+    @Test
+    fun iobAnalysisSplitsTheReportRhythmAndFindsRisesFromZero() = runTest {
+        val f = FakeSource()
+        val start = pumpNow().plus(-(6.hours))
+        fun report(at: Duration, iob: Double) = f.add(81, start.plus(at), buildJsonObject { put("iob", iob); put("lastBasalRate", 0.4) })
+        // Above 0 every 10 minutes, then 0 on the hour only.
+        report(0.minutes, 0.4); report(10.minutes, 0.3); report(20.minutes, 0.1); report(30.minutes, 0.0)
+        report(60.minutes, 0.0); report(120.minutes, 0.0)
+        // A rise with no bolus between: Control-IQ basal only.
+        f.add(279, start.plus(150.minutes), buildJsonObject { put("commandedRate", 1200) })
+        report(180.minutes, 0.2)
+        report(190.minutes, 0.0); report(240.minutes, 0.0)
+        // A rise that a bolus explains.
+        f.add(20, start.plus(250.minutes), buildJsonObject { put("iob", 1.5); put("insulinDelivered", 1.5) })
+        report(260.minutes, 1.4)
+        f.renumber()
+        val p = build(f, policy = pumpPolicy())
+        p.connect()
+        val text = p.debugEventSummary()
+        assertTrue(text.contains("IOB ANALYSIS (every event held)"), text)
+        assertTrue(text.contains("IOB reports (event 81): 10"), text)
+        assertTrue(text.contains("gap to the next report when IOB was above 0: 10 min x4"), text)
+        assertTrue(text.contains("gap to the next report when IOB was 0: 60 min x2, 30 min x1, 50 min x1, 20 min x1"), text)
+        assertTrue(text.contains("IOB rising from 0: 2 times. With a bolus before the next report: 1. With no bolus: 1"), text)
+        assertTrue(text.contains("iob 0 then") && text.contains("iob 0.2, Control-IQ basal 1.2 to 1.2 u/h"), text)
     }
 
     /** A stocked account: 13 days of stream, a sensor session 9 days back, a fill 2 days back. */

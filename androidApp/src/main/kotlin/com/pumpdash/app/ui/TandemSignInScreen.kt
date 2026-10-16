@@ -3,6 +3,16 @@ package com.pumpdash.app.ui
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.semantics
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
@@ -32,10 +42,28 @@ import com.pumpdash.core.tandem.NavigationDecision
 import com.pumpdash.core.tandem.SignInFlow
 
 /**
+ * Erases everything Tandem's sign-in page left in the WebView: cookies, page
+ * storage and, given the view, its cache. Run whenever the sign-in screen
+ * closes (cancelled, failed or done) and by Delete all data, so nothing from
+ * the page outlives it, as the iPhone's non-persistent web view.
+ */
+fun eraseSignInWebData(view: WebView? = null) {
+    runCatching {
+        val cookies = CookieManager.getInstance()
+        cookies.removeAllCookies(null)
+        cookies.flush()
+        WebStorage.getInstance().deleteAllData()
+        view?.clearCache(true)
+    }
+}
+
+/**
  * Tandem's own sign-in page in a WebView. The password goes to Tandem and
  * nowhere else; the app only sees the authorization code on the redirect,
  * which the shared SignInFlow recognises and the view model exchanges, and
  * Tandem's session cookie, which renews the token later without the user.
+ * A failure closes the screen and shows its message where the sign-in
+ * started, as on the iPhone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -45,7 +73,6 @@ fun TandemSignInScreen(vm: AppViewModel) {
     // "Link not working" page. Renewal uses the sign-in session instead.
     var flow by remember { mutableStateOf(vm.startTandemSignIn(offlineAccess = false)) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -55,7 +82,8 @@ fun TandemSignInScreen(vm: AppViewModel) {
             )
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // Clear of the keyboard, so Tandem's fields and Log in button stay in view.
+        Box(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -76,7 +104,7 @@ fun TandemSignInScreen(vm: AppViewModel) {
                                         val session = vm.tandemSessionCookieUrls().associateWith { cookies.getCookie(it).orEmpty() }
                                         cookies.removeAllCookies(null)
                                         cookies.flush()
-                                        vm.completeTandemSignIn(flow, decision.code, session) { msg -> busy = false; error = msg }
+                                        vm.completeTandemSignIn(flow, decision.code, session)
                                         true
                                     }
                                     is NavigationDecision.Failed -> {
@@ -84,7 +112,7 @@ fun TandemSignInScreen(vm: AppViewModel) {
                                             flow = vm.startTandemSignIn(offlineAccess = false)
                                             view.loadUrl(flow.authorizeUrl)
                                         } else {
-                                            error = decision.description ?: decision.error
+                                            vm.tandemSignInFailed(decision.description ?: decision.error)
                                         }
                                         true
                                     }
@@ -105,11 +133,37 @@ fun TandemSignInScreen(vm: AppViewModel) {
                         }
                     }
                 },
-                // Tear the WebView down with the screen so it never leaks the Activity.
-                onRelease = { it.destroy() },
+                // Tear the WebView down with the screen, leaving none of the page behind.
+                onRelease = { view ->
+                    eraseSignInWebData(view)
+                    view.destroy()
+                },
             )
-            if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
-            error?.let { Text(it, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Palette.critical) }
+            if (busy) FinishingSignIn()
+        }
+    }
+}
+
+/** While the code is exchanged: the page dimmed and out of reach, and "Finishing sign-in" on a tile, as on the iPhone. */
+@Composable
+private fun FinishingSignIn() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Palette.page.copy(alpha = 0.6f))
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .background(Palette.elevated, RoundedCornerShape(Metrics.tileRadius))
+                .padding(Spacing.m)
+                .semantics(mergeDescendants = true) {},
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            CircularProgressIndicator(Modifier.size(24.dp), color = Palette.accent, strokeWidth = 2.dp)
+            RoleText("Finishing sign-in", TextRole.Callout, color = Palette.textPrimary)
         }
     }
 }

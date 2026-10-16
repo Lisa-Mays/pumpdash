@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
  * The single-screen dashboard, laid out like the desktop board in phone form:
  * large tiles (by default IOB, pump charge, cartridge insulin), the top bar
  * (last bolus, pump data), the glucose reading and chart, then the bottom bar
- * (site, sensor, carbs, average). The user's Home layout can move, add or
+ * (site, sensor, pump mode). The user's Home layout can move, add or
  * remove board items. Every item opens its detail card in the twelve cards
  * below, except Site and Sensor, which a tap switches between since and until.
  *
@@ -85,6 +85,8 @@ class DashboardContent(i: Input) {
         /** "1h ago" since the last bolus, or "". */
         val lastBolusAgeText: String = "",
         val glucoseSource: String,
+        /** Dexcom Share is set up: a CGM-sourced reading came from it. */
+        val cgmConfigured: Boolean = false,
         /** The app's check line, as the top bar shows it ("Checked 5 minutes ago"). */
         val checkLine: String,
         val problems: List<String>,
@@ -137,6 +139,7 @@ class DashboardContent(i: Input) {
                     pumpDataAgeMinutes = d.pumpDataAgeMinutes,
                     lastBolusAgeText = d.lastBolusAgeText,
                     glucoseSource = d.glucoseSource,
+                    cgmConfigured = d.cgmConfigured,
                     checkLine = checkLine,
                     problems = problems,
                     showsPump = showsPump,
@@ -204,7 +207,7 @@ class DashboardContent(i: Input) {
         val zoneName: String? = null,
         /** Collapsed and expanded: where the value comes from, or why there is none. */
         val summary: String,
-        /** The source time of the value ("Pump report at 9:30 PM"), or null. */
+        /** The source time of the value ("Pump Data Timestamp: 9:30 PM"), or null. */
         val timestamp: String?,
         /** Expanded only. */
         val rows: List<Row>,
@@ -221,7 +224,7 @@ class DashboardContent(i: Input) {
     val largeTiles: List<OverviewItem>
     /** The bar above the glucose reading. */
     val topBar: List<OverviewItem>
-    /** The bar below the chart; without a pump, average and time in range. */
+    /** The bar below the chart; without a pump, time in range. The 24-hour average is a detail card only. */
     val bottomBar: List<OverviewItem>
     val cards: List<Card>
     /** Cards the glucose reading or a board item opens. */
@@ -247,10 +250,13 @@ class DashboardContent(i: Input) {
         fun metricTone(m: DayStatsContent.Metric): Tone = if (m.valueIsMuted) Tone.Muted else Tone.Normal
         fun clockOrDash(s: String): String = s.ifEmpty { NO_VALUE }
         fun joinDot(parts: List<String?>): String = parts.filterNotNull().joinToString(" · ")
+        // Where the glucose on screen came from: Dexcom Share, or the readings the pump uploads.
+        val sourceLabel = if (i.cgmConfigured && i.glucoseSource == "Cgm") "Dexcom Share" else "CGM via pump upload"
+        // Every pump card is stamped with the same time: the pump's own time for its newest data.
         val pumpAsOf: String? = when {
-            pin.pumpDataTimeIsUpload -> "Report time unknown"
+            pin.pumpDataTimeIsUpload -> "Pump Data Timestamp: unknown"
             pin.pumpDataClockText.isEmpty() -> null
-            else -> "Pump report at ${pin.pumpDataClockText}"
+            else -> "Pump Data Timestamp: ${pin.pumpDataClockText}"
         }
 
         // The board. As on the desktop board: compact items, label and value on
@@ -292,9 +298,6 @@ class DashboardContent(i: Input) {
         }
         // A partial day is said ("20 h"); a full one needs no word.
         val partialDay: String? = if (i.statsCoverageHours < DayStatsContent.FULL_COVERAGE_HOURS) "${i.statsCoverageHours} h" else null
-        val average = metricItem(
-            CardID.Average, "Avg", avgM, if (avgM.available) partialDay else "Not enough data", "24-hour average glucose",
-        )
         val timeInRange = metricItem(
             CardID.TimeInRange, "TIR", tirM, if (tirM.available) partialDay else "Not enough data", "Time in range",
         )
@@ -375,24 +378,37 @@ class DashboardContent(i: Input) {
                 "insulin", CardID.Reservoir, "Cartridge", reservoir,
                 detail = if (reservoir.available && reservoir.detail != null) reservoir.detail else null,
             )
-            board[BoardLayout.Item.Average] = average
             board[BoardLayout.Item.TimeInRange] = timeInRange
             // Basal and Control-IQ are on the insulin-on-board card; the upload time is on the sync card.
             val basalItem = pumpItem("basal")
             val controlIqItem = pumpItem("controliq")
             val uploadItem = pumpItem("upload")
             board[BoardLayout.Item.Basal] = tile("basal", CardID.Iob, "Basal", basalItem)
-            board[BoardLayout.Item.ControlIq] = tile(
-                "controliq", CardID.Iob, "Control-IQ", controlIqItem,
-                detail = if (controlIqItem.available) controlIqItem.detail else null,
+            // The pump's mode: Sleep or Exercise while one is on, otherwise whether Control-IQ
+            // is on. Suspended comes first (no insulin is going in), and Control-IQ off comes
+            // before a leftover activity, which only runs with Control-IQ on.
+            val modeValue = when {
+                pin.controlIqText == "Suspended" -> "Suspended"
+                pin.controlIqText == "Off" -> "Control-IQ off"
+                pin.userModeText == "Sleep" -> "Sleep"
+                pin.userModeText == "Exercise" -> "Exercise"
+                pin.controlIqText == "On" -> "Control-IQ on"
+                else -> NO_VALUE
+            }
+            val modeItem = controlIqItem.copy(
+                label = "Mode", value = modeValue, available = modeValue != NO_VALUE,
+                valueIsMuted = modeValue == NO_VALUE, detail = null,
+                level = if (modeValue == "Suspended") PumpStatusContent.Level.Warn else PumpStatusContent.Level.Ok,
+                levelWord = null, estimated = false,
             )
+            board[BoardLayout.Item.ControlIq] = tile("controliq", CardID.Iob, "Mode", modeItem)
             board[BoardLayout.Item.LastUpload] = tile("upload", CardID.Sync, "Upload", uploadItem)
 
             large = i.board.items(BoardLayout.Place.Large).mapNotNull { board[it] }
             top = i.board.items(BoardLayout.Place.Top).mapNotNull { board[it] }
             bottom = i.board.items(BoardLayout.Place.Bottom).mapNotNull { board[it] }
         } else {
-            bottom = listOf(average, timeInRange)
+            bottom = listOf(timeInRange)
         }
         largeTiles = large
         topBar = top
@@ -409,11 +425,9 @@ class DashboardContent(i: Input) {
         val h = i.hero
 
         // 1. Glucose. The value keeps its zone colour while a reading is shown;
-        // a late reading's summary turns amber, and says "Delayed".
+        // a late reading's summary turns amber.
         val glucoseTone = if (!h.hasReading) Tone.Muted else if (h.delayed) Tone.Caution else Tone.Normal
-        val glucoseSummary = h.lastReadingLine.ifEmpty {
-            listOf(h.trendLine, h.ageLine).filter { it.isNotEmpty() }.joinToString(" · ")
-        }
+        val glucoseSummary = h.lastReadingLine.ifEmpty { h.trendLine }
         val recent = i.readings.takeLast(6).reversed().mapIndexed { n, r ->
             val word = ChartWords.zoneWord(r.zoneName)
             ListItem(
@@ -427,7 +441,7 @@ class DashboardContent(i: Input) {
         if (h.trendLine.isNotEmpty() && h.hasReading) glucoseRows += Row("trend", "Trend", h.trendLine)
         if (i.readingAgeText.isNotEmpty()) {
             glucoseRows += Row("age", "Reading age", i.readingAgeText, if (h.delayed || !h.hasReading) Tone.Caution else Tone.Normal)
-            glucoseRows += Row("source", "Source", "CGM via pump upload")
+            glucoseRows += Row("source", "Source", sourceLabel)
         }
         if (h.summary.isNotEmpty()) glucoseRows += Row("pattern", "Recent pattern", h.summary)
         out += Card(
@@ -501,7 +515,7 @@ class DashboardContent(i: Input) {
                 id = CardID.Iob, title = CardID.Iob.title, symbol = CardID.Iob.symbol,
                 value = iobM.value, unit = iobM.unit, badge = iobM.badge, tone = iobTone, levelWord = null,
                 summary = iobM.subtitle,
-                timestamp = if (iobM.available && pin.iobClockText.isNotEmpty()) "Pump report at ${pin.iobClockText}" else null,
+                timestamp = if (iobM.available) pumpAsOf else null,
                 rows = iobRows, lists = emptyList(), note = p.staleNotice,
                 spoken = "Insulin on board, ${iobM.spokenValue}",
             )
@@ -526,7 +540,6 @@ class DashboardContent(i: Input) {
             )
 
             // 6. Reservoir
-            val upload = pumpItem("upload")
             val reservoirSplit = Words.split(reservoir.value)
             out += Card(
                 id = CardID.Reservoir, title = CardID.Reservoir.title, symbol = CardID.Reservoir.symbol,
@@ -534,8 +547,7 @@ class DashboardContent(i: Input) {
                 badge = if (reservoir.estimated) "Est." else null, tone = tone(reservoir), levelWord = reservoir.levelWord,
                 summary = reservoir.detail ?: p.freshness, timestamp = if (reservoir.available) pumpAsOf else null,
                 rows = listOf(
-                    Row("upload", "Last upload", joinDot(listOf(upload.value, upload.detail)), tone(upload)),
-                    Row("freshness", "Pump data", p.freshness, if (p.isStale) Tone.Caution else Tone.Normal),
+                    Row("received", "Pump Data Received", clockOrDash(pin.checkedClockText)),
                 ),
                 lists = emptyList(),
                 note = "Calculated from the cartridge fill and the delivery in the pump log; PumpDash cannot read the cartridge." +
@@ -601,7 +613,7 @@ class DashboardContent(i: Input) {
                 timestamp = if (battery.available) pumpAsOf else null,
                 rows = listOf(
                     Row("charge", "Last charged", pin.lastChargeText, if (pin.lastChargeText == NO_VALUE) Tone.Muted else Tone.Normal),
-                    Row("upload", "Last upload", joinDot(listOf(upload.value, upload.detail)), tone(upload)),
+                    Row("received", "Pump Data Received", clockOrDash(pin.checkedClockText)),
                 ),
                 lists = emptyList(), note = null, spoken = battery.spoken,
             )
@@ -611,7 +623,7 @@ class DashboardContent(i: Input) {
             val sensorRows = mutableListOf(
                 Row("reading", "Last CGM reading", lastReading.ifEmpty { NO_VALUE }, if (h.delayed || !h.hasReading) Tone.Caution else Tone.Normal),
             )
-            if (i.readingAgeText.isNotEmpty()) sensorRows += Row("source", "Source", "CGM via pump upload")
+            if (i.readingAgeText.isNotEmpty()) sensorRows += Row("source", "Source", sourceLabel)
             sensorRows += Row("due", "Sensor due", dueValue(sensorDue, pin.sensorDueClockText), tone(sensorDue))
             sensorRows += Row("life", "Sensor life", Words.days(pin.sensorDays))
             out += Card(
@@ -649,20 +661,18 @@ class DashboardContent(i: Input) {
         // 12. Data synchronization
         val syncRows = mutableListOf<Row>()
         if (i.showsPump) {
-            val upload = pumpItem("upload")
             syncRows += Row(
-                "report", "Pump report", clockOrDash(if (pin.pumpDataTimeIsUpload) "Time unknown" else pin.pumpDataClockText),
+                "upload", "Pump Data Timestamp", clockOrDash(if (pin.pumpDataTimeIsUpload) "Unknown" else pin.pumpDataClockText),
                 if (p.isStale) Tone.Caution else Tone.Normal,
             )
-            syncRows += Row("upload", "Last pump upload", joinDot(listOf(upload.value, upload.detail)), tone(upload))
-            syncRows += Row("tandem", "Tandem checked", clockOrDash(pin.pumpCheckedText))
+            syncRows += Row("received", "Pump Data Received", clockOrDash(pin.checkedClockText))
         }
         syncRows += Row(
             "cgm", "Last CGM reading",
             clockOrDash(listOf(i.readingAgeText, i.readingClockText).filter { it.isNotEmpty() }.joinToString(" · ")),
             if (h.delayed || !h.hasReading) Tone.Caution else Tone.Normal,
         )
-        syncRows += Row("app", "Dashboard", i.checkLine)
+        if (!i.showsPump) syncRows += Row("app", "Dashboard", i.checkLine)
         val problems = ListSection(
             "Problems",
             i.problems.mapIndexed { n, text -> ListItem("problem-$n", "exclamationmark.triangle", text, "", "", Tone.Critical, text) },
@@ -679,7 +689,7 @@ class DashboardContent(i: Input) {
             summary = if (i.showsPump) p.freshness else i.checkLine, timestamp = if (i.showsPump) pumpAsOf else null,
             rows = syncRows, lists = listOf(problems),
             note = if (i.showsPump) {
-                "Pump data turns yellow at ${ageLimits.late} minutes and red at ${ageLimits.stale}, until the next report. " +
+                "Pump data turns yellow at ${ageLimits.late} minutes and red at ${ageLimits.stale}, counted from the Pump Data Timestamp. " +
                     "The pump uploads to Tandem ${pin.uploadCadenceText}, bringing its CGM readings with it."
             } else null,
             spoken = if (i.showsPump) {
@@ -695,13 +705,13 @@ class DashboardContent(i: Input) {
         const val NO_VALUE = Words.NO_VALUE
 
         /**
-         * The same set as [reachable], known before any data. Time in range
-         * (with a pump) and Events are opened from their cards, and Events
-         * also from the chart.
+         * The same set as [reachable], known before any data. Average glucose,
+         * time in range (with a pump) and Events are opened from their cards,
+         * and Events also from the chart.
          */
         fun reachable(showsPump: Boolean): Set<CardID> =
-            if (showsPump) CardID.entries.toSet() - setOf(CardID.TimeInRange, CardID.Events)
-            else setOf(CardID.Glucose, CardID.Average, CardID.TimeInRange)
+            if (showsPump) CardID.entries.toSet() - setOf(CardID.Average, CardID.TimeInRange, CardID.Events)
+            else setOf(CardID.Glucose, CardID.TimeInRange)
 
         /**
          * The pump report's age in colour: green while recent, yellow ("Late")

@@ -12,9 +12,11 @@ import Foundation
 /// without a device.
 struct BoardLayout: Equatable {
 
-    /// Everything the board can show.
+    /// Everything the board can show. The 24-hour average is not one: it is a
+    /// detail card only, and an "average" in a saved layout is dropped like any
+    /// unknown name.
     enum Item: String, CaseIterable, Hashable {
-        case iob, bolus, battery, pumpData, insulin, site, sensor, carbs, average, timeInRange, basal, controlIq, lastUpload
+        case iob, bolus, battery, pumpData, insulin, site, sensor, carbs, timeInRange, basal, controlIq, lastUpload
 
         /// The name in Home layout.
         var title: String {
@@ -27,10 +29,9 @@ struct BoardLayout: Equatable {
             case .site: return "Site"
             case .sensor: return "Sensor"
             case .carbs: return "Carbs today"
-            case .average: return "24-hour average"
             case .timeInRange: return "Time in range"
             case .basal: return "Basal rate"
-            case .controlIq: return "Control-IQ"
+            case .controlIq: return "Pump mode"
             case .lastUpload: return "Last upload"
             }
         }
@@ -45,7 +46,6 @@ struct BoardLayout: Equatable {
             case .site: return "bandage"
             case .sensor: return "sensor.tag.radiowaves.forward"
             case .carbs: return "fork.knife"
-            case .average: return "chart.bar.xaxis"
             case .timeInRange: return "target"
             case .basal: return "chart.line.flattrend.xyaxis"
             case .controlIq: return "point.3.filled.connected.trianglepath.dotted"
@@ -82,12 +82,12 @@ struct BoardLayout: Equatable {
     /// The UserDefaults key the layout is saved under.
     static let storageKey = "boardLayout"
 
-    /// Insulin on board, pump charge and cartridge insulin large; the rest as the board has always shown it.
+    /// Insulin on board, pump charge and cartridge insulin large; the pump's mode in the bottom bar where carbs were.
     static let standard = BoardLayout(lists: [
         .large: [.iob, .battery, .insulin],
         .top: [.bolus, .pumpData],
-        .bottom: [.site, .sensor, .carbs, .average],
-        .hidden: [.timeInRange, .basal, .controlIq, .lastUpload],
+        .bottom: [.site, .sensor, .controlIq],
+        .hidden: [.carbs, .timeInRange, .basal, .lastUpload],
     ])
 
     /// Every item exactly once, across the four places.
@@ -183,8 +183,8 @@ struct BoardLayout: Equatable {
         switch item {
         case .iob, .battery, .insulin: return .large
         case .bolus, .pumpData: return .top
-        case .site, .sensor, .carbs, .average: return .bottom
-        case .timeInRange, .basal, .controlIq, .lastUpload: return .hidden
+        case .site, .sensor, .controlIq: return .bottom
+        case .carbs, .timeInRange, .basal, .lastUpload: return .hidden
         }
     }
 }

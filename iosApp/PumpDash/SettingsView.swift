@@ -49,7 +49,7 @@ struct SettingsView: View {
     /// How often the pump uploads, as PumpDash has learned it.
     private var uploadRhythm: String {
         if model.demoMode { return "Every 5 minutes (demo)" }
-        // What the uploads show, not the switch, so the user can see whether linking worked.
+        // What the uploads themselves show, so the user can see whether linking worked.
         let text = model.stack.learnedUploadText()
         return text.prefix(1).uppercased() + text.dropFirst()
     }
@@ -97,6 +97,31 @@ struct SettingsView: View {
                 .clinicalRow()
 
                 Section {
+                    if model.dexcomConfigured {
+                        LabeledContent("Signed in as") {
+                            Text(model.demoMode ? "Hidden in Demo Mode" : model.dexcomUsername ?? "Dexcom account").textRole(.callout)
+                        }
+                        if model.dexcomNeedsSignIn && !model.demoMode {
+                            Label("Dexcom refused the saved password.", systemImage: "exclamationmark.triangle")
+                                .textRole(.callout, color: Palette.critical)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Sign in again") { model.dexcomSignInFromSettings() }
+                        }
+                        Button("Sign out of Dexcom", role: .destructive) { model.removeDexcom() }
+                            .foregroundStyle(Palette.critical)
+                            .disabled(model.demoMode)
+                    } else {
+                        Button("Connect Dexcom") { model.dexcomSignInFromSettings() }
+                            .disabled(model.demoMode)
+                    }
+                } header: {
+                    ListHeader(text: "Dexcom")
+                } footer: {
+                    ListFooter(text: "Optional. Through Tandem Source alone, glucose can be about 10 minutes behind; Dexcom Share brings each reading within about a minute, and the pump's readings stay the backup. Your Dexcom sign-in stays on this iPhone and is sent only to Dexcom. PumpDash is not affiliated with, endorsed by or sponsored by Dexcom, Inc.")
+                }
+                .clinicalRow()
+
+                Section {
                     // Beside its label where it fits, under it at large text sizes.
                     ViewThatFits(in: .horizontal) {
                         LabeledContent("Units") { unitsPicker }
@@ -140,14 +165,8 @@ struct SettingsView: View {
                     LabeledContent("Pump uploads") {
                         Text(uploadRhythm).textRole(.metricInline, color: Palette.textSecondary)
                     }
-                    Toggle("Tandem Source is linked with Sugarmate", isOn: Binding(
-                        get: { model.fiveMinuteUploadsConfirmed },
-                        set: { model.setFiveMinuteUploadsConfirmed($0) }
-                    ))
-                    .tint(Palette.accent)
-                    .disabled(model.demoMode)
                     if let url = PumpDashConfig.sugarmateDownloadURL { Link("Get Sugarmate", destination: url) }
-                    if let url = PumpDashConfig.sugarmateHelpURL { Link("How to link Sugarmate to Tandem Source", destination: url) }
+                    if let url = PumpDashConfig.sugarmateHelpURL { WebPageLink("How to link Sugarmate to Tandem Source", destination: url) }
                     LabeledContent("Next check") {
                         Text(model.demoMode ? "Paused in Demo Mode" : model.nextPollDate().formatted(date: .omitted, time: .shortened))
                             .textRole(.metricInline, color: Palette.textSecondary)
@@ -155,37 +174,40 @@ struct SettingsView: View {
                 } header: {
                     ListHeader(text: "Updates")
                 } footer: {
-                    ListFooter(text: "On its own a Tandem pump uploads to Tandem Source about once an hour. With Sugarmate linked to your Tandem Source account it uploads about every 5 minutes. PumpDash learns which from the first few uploads; turn this on once Sugarmate is linked and PumpDash checks every 5 minutes straight away. PumpDash refreshes each time you open it and, while it is open, checks Tandem in time for each expected upload. Nothing runs while the app is closed.")
+                    ListFooter(text: "With Sugarmate linked to your Tandem Source account, the pump uploads around every 5 minutes; on its own, about once an hour. PumpDash expects Sugarmate to be linked: it checks Tandem each time you open it and around every 5 minutes while it is open. Pump uploads shows what the uploads themselves show, so you can see whether linking worked. Nothing runs while the app is closed.")
                 }
                 .clinicalRow()
 
                 Section {
                     if let url = PumpDashConfig.privacyPolicyURL {
-                        Link("Privacy Policy", destination: url)
+                        WebPageLink("Privacy Policy", destination: url)
                     }
                     Button("Delete all data", role: .destructive) { showDeleteConfirm = true }
                         .foregroundStyle(Palette.critical)
                 } header: {
                     ListHeader(text: "Data & privacy")
                 } footer: {
-                    ListFooter(text: "Your Tandem sign-in and all glucose, insulin and pump data stay on this device and are sent only to Tandem. Deleting signs you out, erases everything stored here and returns PumpDash to its first-run screens.")
+                    ListFooter(text: "Your Tandem and Dexcom sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both, erases everything stored here and returns PumpDash to its first-run screens.")
                 }
                 .clinicalRow()
 
-
                 Section {
                     NavigationLink("About the numbers") { AboutNumbersView() }
-                    if let url = PumpDashConfig.termsURL { Link("Terms of Use", destination: url) }
-                    if let url = PumpDashConfig.supportURL { Link("Support", destination: url) }
+                    if let url = PumpDashConfig.termsURL { WebPageLink("Terms of Use", destination: url) }
+                    if let url = PumpDashConfig.supportURL { WebPageLink("Support", destination: url) }
                     LabeledContent("Version") {
                         Text(Self.appVersion).textRole(.metricInline, color: Palette.textSecondary)
                     }
-                    Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care. Not a medical device. Never use it to make treatment decisions.")
+                    Text("PumpDash is an independent project, not affiliated with Tandem Diabetes Care or Dexcom. Not a medical device. Never use it to make treatment decisions.")
                         .textRole(.caption)
                 } header: {
                     ListHeader(text: "About")
                 }
                 .clinicalRow()
+
+                #if DEBUG
+                DebugEventsSection()
+                #endif
             }
             .confirmationDialog(
                 "Delete all data?",
@@ -195,7 +217,7 @@ struct SettingsView: View {
                 Button("Delete everything", role: .destructive) { model.deleteAllData() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Signs out of Tandem and erases all stored readings and pump data on this device. This cannot be undone.")
+                Text("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.")
             }
             .clinicalList()
             .demoBanner()
@@ -208,3 +230,31 @@ struct SettingsView: View {
         .tint(Palette.accent)
     }
 }
+
+#if DEBUG
+/// Debug builds only: the Tandem Source upload log (how often the pump's uploads
+/// arrive, and the spread) and the rhythm of the pump events held, the same text
+/// the Android debug build shows. Reloaded after every check; makes no request.
+private struct DebugEventsSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var text = "Loading"
+
+    var body: some View {
+        Section {
+            Text(text)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(Palette.textSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            ListHeader(text: "Pump uploads and events (debug build only)")
+        } footer: {
+            ListFooter(text: "Updated after every check. Upload times are the phone's clock; event times are the pump's. Not in store builds.")
+        }
+        .clinicalRow()
+        .task(id: model.display?.checkedEpochMillis ?? 0) {
+            text = (try? await model.stack.debugEventSummary()) ?? "Not available"
+        }
+    }
+}
+#endif
