@@ -129,6 +129,7 @@ archive|testflight)
   run_logged "$LOG" xcodebuild archive "${COMMON[@]}" -configuration Release -archivePath "$ARCHIVE" \
       -allowProvisioningUpdates ${AUTH[@]+"${AUTH[@]}"} \
       MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+      DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
     || {
       if grep -q "errSecInternalComponent\|User interaction is not allowed" "$LOG"; then
         echo "Signing needs the Mac's keychain and the Mac is asking for permission on its own screen."
