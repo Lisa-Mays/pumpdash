@@ -166,16 +166,23 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
   (`api/reports/bff/pump-logs/{assignmentId}`) is only fetched when `maxDateOfEvents`
   has moved, i.e. an upload brought events. Uploads without new events (the pump also
   uploads at each profile segment boundary) do not count toward the learned cadence;
-- the first pull covers the 7-day state window; days 8 to 12 are pulled only when that
-  window holds no CGM session start or stop (sessions outlast it). Later pulls are
+- every pump-logs request sends an `eventCodes` filter listing only the types the app reads
+  (`PumpLogEvent.EVENT_MAP`), as Tandem Source's own site does, which halves the download.
+  If Tandem ever refuses the filter (a 400, as the older `eventIds` name got in October
+  2026), the pull is retried once without it, later pulls skip it, and the client narrows
+  the result itself;
+- the first pull is split: the last 26 hours of every type the app reads, then days 2 to 7
+  without the basal-rate and pump-CGM streams (only shown for a day), then days 8 to 12 for
+  sensor start and stop events alone, only when the window holds none. Later pulls are
   incremental, from 30 minutes before the newest cached event, merged by sequence number,
   and old events are trimmed on the phone. There is no scheduled full pull: one runs only
   after sign-in, on a pump change, or when the cache is more than 7 days behind. A pump
-  clock change pulls one 26-hour window. Missing sequence numbers, or new events the small
-  pull cannot find, trigger one small repair pull at most hourly, switched off for good if
-  two in a row find nothing;
-- pump-logs no longer accepts an `eventIds` filter (400 since October 2026), so it returns
-  every event type and the client keeps only the codes in `PumpLogEvent.EVENT_MAP`;
+  clock change pulls one 26-hour window; if the profile reports new events the small pull
+  cannot reach (a clock set back), one wide check runs, at most hourly, switched off for
+  good if two in a row find nothing;
+- only the pump in use is read (the newest upload in the profile). Another pump takes
+  over only after two checks in a row as the newest, at least 10 minutes ahead, and at most
+  once an hour, so two pumps uploading side by side cannot cause repeated full pulls;
 - every request has a timeout (30 s; 90 s for the event pull);
 - exponential backoff with jitter on errors, `Retry-After` honoured, a circuit breaker
   after repeated failures, and a permanent slowdown after any 429 until sign-in;

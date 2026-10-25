@@ -44,11 +44,13 @@ class TandemSourceClient(
      * endpoint filters on pumpDateTime (naive pump-local), so pump-local
      * bounds go in as-is, with the Z its validator wants.
      *
-     * No eventIds: since October 2026 the endpoint answers 400 to it (strict
-     * validation), so it returns every event type, roughly 1,200 a day, and
-     * filtering is client-side ([PumpLogEvent.EVENT_MAP]). A 7-day pull is
-     * a few MB, hence the longer timeout. [kind] labels the pull in the
-     * traffic counter.
+     * [codes] goes out as the eventCodes filter (what Tandem Source's own
+     * site sends), so only those types come back; unfiltered, the endpoint
+     * returns every type, roughly 1,200 a day. If Tandem ever refuses the
+     * filter (a 400, as the older eventIds name got in October 2026), the
+     * pull is retried once without it and later pulls skip it; the result is
+     * then narrowed to [codes] here. [kind] labels the pull in the traffic
+     * counter.
      */
     suspend fun pumpLogs(
         assignmentId: String,
@@ -56,11 +58,29 @@ class TandemSourceClient(
         startDate: String,
         endDate: String,
         kind: String = TandemTraffic.EVENTS,
+        codes: Set<Int>? = null,
     ): List<JsonObject> {
-        val url = region.sourceUrl(
-            "api/reports/bff/pump-logs/$assignmentId",
-            mapOf("pumperId" to pumperId, "startDate" to startDate, "endDate" to endDate),
-        )
+        val filter = codes?.takeIf { !filterRefused }?.sorted()?.joinToString(",")
+        val events = try {
+            pumpLogsPage(assignmentId, pumperId, startDate, endDate, kind, filter)
+        } catch (e: TandemApiException) {
+            if (filter == null || e.status != 400) throw e
+            // Refused only if the same pull works without it; any other 400 stands.
+            pumpLogsPage(assignmentId, pumperId, startDate, endDate, kind, null).also { filterRefused = true }
+        }
+        return if (codes == null) events else events.filter { PumpLogEvent.codeOf(it) in codes }
+    }
+
+    /** Tandem refused the eventCodes filter this run; pulls go out unfiltered. */
+    var filterRefused: Boolean = false
+        private set
+
+    private suspend fun pumpLogsPage(
+        assignmentId: String, pumperId: String, startDate: String, endDate: String, kind: String, filter: String?,
+    ): List<JsonObject> {
+        val params = linkedMapOf("pumperId" to pumperId, "startDate" to startDate, "endDate" to endDate)
+        if (filter != null) params["eventCodes"] = filter
+        val url = region.sourceUrl("api/reports/bff/pump-logs/$assignmentId", params)
         val body = getJson(url, EVENTS_TIMEOUT_MS, kind)
         val events = (body as? JsonObject)?.get("events") as? JsonArray ?: return emptyList()
         return events.mapNotNull { it as? JsonObject }
