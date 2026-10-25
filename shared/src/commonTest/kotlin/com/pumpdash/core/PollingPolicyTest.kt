@@ -107,8 +107,8 @@ class PollingPolicyTest {
         }
         // the newest gaps decide: four 5-minute gaps outvote three hourly ones
         assertEquals(4, polls)
-        // spread not learned yet: the window opens at 5:00 - 1:30 + 0:15
-        assertEquals(upload + 3.minutes + 45.seconds, p.nextPollAt())
+        // spread not learned yet: the first look is mid-window, 5:00 + 0:15
+        assertEquals(upload + 5.minutes + 15.seconds, p.nextPollAt())
     }
 
     @Test
@@ -133,10 +133,11 @@ class PollingPolicyTest {
         val r = p.rhythm!!
         near(183.seconds - r.period, r.early)
         near(417.seconds - r.period, r.late)
-        val start = last + r.period + r.early + 15.seconds
+        // the first look is mid-window, the second at its end
+        val middle = last + r.period + (r.early + r.late) / 2 + 15.seconds
         val end = last + r.period + r.late + 15.seconds
         var t = p.nextPollAt()!!
-        assertEquals(start, t)
+        assertEquals(middle, t)
         val inWindow = mutableListOf<Instant>()
         while (t <= end) {
             inWindow += t
@@ -144,10 +145,8 @@ class PollingPolicyTest {
             p.onSuccess(t)
             t = p.nextPollAt()!!
         }
-        assertEquals(4, inWindow.size, "$inWindow")
-        inWindow.zipWithNext().forEach { (a, b) -> assertTrue(b - a in 45.seconds..90.seconds, "${b - a}") }
-        assertEquals(end, inWindow.last())
-        assertEquals(end + 1.minutes, t)  // past it: every minute
+        assertEquals(listOf(middle, end), inWindow)
+        assertEquals(end + 5.minutes, t)  // past it: every 5 minutes
     }
 
     @Test
@@ -181,25 +180,33 @@ class PollingPolicyTest {
     }
 
     @Test
-    fun lateFiveMinuteUploadGetsMinutePollsForOnePeriodThenBacksOff() {
+    fun lateFiveMinuteUploadIsCheckedEveryFiveMinutesNotEveryMinute() {
         val p = policy(pump)
         val last = p.feed(T0, List(6) { 5.minutes })
         val end = last + 5.minutes + 15.seconds
         assertEquals(end, p.nextPollAt())
         var t = end
-        while (t < end + 5.minutes) {
+        repeat(2) {
             p.markPolled(t)
             p.onSuccess(t)
-            assertEquals(t + 1.minutes, p.nextPollAt(), "at ${t - last}")
-            t += 1.minutes
+            assertEquals(t + 5.minutes, p.nextPollAt(), "at ${t - last}")
+            t += 5.minutes
         }
+        // 15 minutes on with nothing: the base interval (15 minutes without the Sugarmate override)
         p.markPolled(t)
         p.onSuccess(t)
-        assertEquals(t + 3.minutes, p.nextPollAt())
+        assertEquals(t + 15.minutes, p.nextPollAt())
+    }
+
+    @Test
+    fun withTheOverrideALongLateUploadIsStillCheckedEveryFiveMinutes() {
+        val p = policy(pump)
+        p.fastOverride = true
+        val last = p.feed(T0, List(6) { 5.minutes })
         val long = last + 31.minutes
         p.markPolled(long)
         p.onSuccess(long)
-        assertEquals(long + 15.minutes, p.nextPollAt())
+        assertEquals(long + 5.minutes, p.nextPollAt())
     }
 
     @Test
@@ -319,22 +326,63 @@ class PollingPolicyTest {
     }
 
     @Test
-    fun pumpPolicyAllowsPollsFortyFiveSecondsApart() {
+    fun pumpPolicyNeverPollsWithinNinetySeconds() {
         val p = policy(pump)
         p.markPolled(T0)
-        assertFalse(p.mayPoll(T0 + 44.seconds))
-        assertTrue(p.mayPoll(T0 + 45.seconds))
+        assertFalse(p.mayPoll(T0 + 89.seconds))
+        assertTrue(p.mayPoll(T0 + 90.seconds))
+    }
+
+    @Test
+    fun aForcedPollWaitsAMinuteAfterTheLastOne() {
+        val p = policy(pump)
+        assertTrue(p.mayForcePoll(T0))
+        p.markPolled(T0)
+        assertFalse(p.mayForcePoll(T0 + 59.seconds))
+        assertTrue(p.mayForcePoll(T0 + 60.seconds))
+    }
+
+    @Test
+    fun noMoreThanTwentyPollsInAnyHour() {
+        val p = policy(pump)
+        p.fastOverride = true
+        var t = T0
+        repeat(20) {
+            p.markPolled(t)
+            p.onSuccess(t)
+            t += 90.seconds
+        }
+        assertEquals(20, p.pollsInLastHour(t))
+        // the 21st waits until the first of the twenty is an hour old, forced or not
+        assertFalse(p.mayPoll(t))
+        assertFalse(p.mayForcePoll(t))
+        assertEquals(T0 + 1.hours, p.nextPollAt())
+        assertTrue(p.mayPoll(T0 + 1.hours))
+        assertTrue(p.mayForcePoll(T0 + 1.hours))
+    }
+
+    @Test
+    fun theDefaultConfigHasNoHourlyCapOrForceFloor() {
+        val p = policy(PollingConfig(minInterval = 1.minutes, baseInterval = 1.minutes, jitterFraction = 0.0))
+        var t = T0
+        repeat(40) {
+            assertTrue(p.mayPoll(t))
+            p.markPolled(t)
+            p.onSuccess(t)
+            t += 1.minutes
+        }
+        assertTrue(p.mayForcePoll(t - 1.minutes))
     }
 
     @Test
     fun restoredCadenceIsUsedUntilThisRunLearnsItsOwn() {
         val p = policy(pump)
         p.restoreCadence(listOf(30.seconds, 5.minutes, 5.minutes, 5.minutes))
-        // under the 45-second floor says nothing about cadence
+        // under the 90-second floor says nothing about cadence
         assertEquals(listOf(5.minutes, 5.minutes, 5.minutes), p.cadenceGaps)
         assertEquals(5.minutes, p.learnedCadence)
         p.onSuccess(T0, uploadAt = T0)
-        assertEquals(T0 + 3.minutes + 45.seconds, p.nextPollAt())
+        assertEquals(T0 + 5.minutes + 15.seconds, p.nextPollAt())
         p.restoreCadence(listOf(1.hours, 1.hours))
         assertEquals(5.minutes, p.learnedCadence)
     }
