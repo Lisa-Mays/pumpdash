@@ -26,6 +26,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.TimeZone
 import kotlin.io.encoding.Base64
@@ -615,6 +616,25 @@ class DashboardTest {
         // 2 minutes later: the schedule says wait, but the user is looking, so Tandem is polled.
         now += 2.minutes
         stack.refreshOnOpen()
+        assertEquals(2, fake.paths.count { it.contains("/bff/pumper/") })
+    }
+
+    @Test
+    fun theBackgroundLoopAndAnAppOpenAtOnceReachTandemOnce() = runTest {
+        var now = T0
+        val fake = Fake()
+        val (stack, _) = stack(fake, { now })
+        stack.refresh(force = true)
+        // Opening within 2 minutes shows what is held.
+        now += 100.seconds
+        stack.refreshOnOpen()
+        assertEquals(1, fake.paths.count { it.contains("/bff/pumper/") })
+        // Back after a while: the loop restarts and the open fires together.
+        now += 10.minutes
+        kotlinx.coroutines.coroutineScope {
+            launch { stack.refresh(force = false) }
+            launch { stack.refreshOnOpen() }
+        }
         assertEquals(2, fake.paths.count { it.contains("/bff/pumper/") })
     }
 

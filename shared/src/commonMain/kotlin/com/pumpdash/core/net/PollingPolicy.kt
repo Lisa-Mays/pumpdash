@@ -27,6 +27,16 @@ data class PollingConfig(
     val fastBaseInterval: Duration? = null,
     /** Hard floor between two polls, whatever the cadence model says. */
     val minInterval: Duration = 5.minutes,
+    /**
+     * Floor for a forced poll (app opened, just signed in), which skips the
+     * schedule but never comes sooner than this after the last poll.
+     */
+    val forceMinInterval: Duration = Duration.ZERO,
+    /**
+     * Most polls in any rolling hour, forced ones included. Past it nothing
+     * runs until the oldest of them is an hour old. Null means no cap.
+     */
+    val maxPollsPerHour: Int? = null,
     /** Hard ceiling; guards against a cadence model gone wrong. */
     val maxInterval: Duration = 2.hours,
     /** How long after an expected upload to look for it. */
@@ -89,6 +99,12 @@ data class RhythmConfig(
     val defaultLate: Duration = 90.seconds,
     /** Poll this long after an upload could have landed. */
     val lag: Duration = 15.seconds,
+    /**
+     * Where in the landing window the first poll goes: 0 at its start (the
+     * 10th percentile), 0.5 at its middle. Later starts take fewer polls to
+     * find an upload, at the cost of seeing an early one a little later.
+     */
+    val windowStartFraction: Double = 0.0,
     /** Spacing of the polls across the landing window: a third of its width, within these. */
     val stepMin: Duration = 45.seconds,
     val stepMax: Duration = 90.seconds,
@@ -148,7 +164,8 @@ enum class PollingState {
  * place and every one of them testable on the JVM.
  *
  * Rules enforced:
- *  - never poll faster than [PollingConfig.minInterval];
+ *  - never poll faster than [PollingConfig.minInterval], nor more than
+ *    [PollingConfig.maxPollsPerHour] times in any hour;
  *  - once upload cadence is known, poll just after the next expected upload
  *    rather than on a fixed timer; with [PollingConfig.rhythm], learn how
  *    early or late uploads land and spread polls across that window;
@@ -177,6 +194,13 @@ class PollingPolicy(
     private var overdueRetriesUsed: Int = 0
     private var authRetriesUsed: Int = 0
     private val uploadGaps = ArrayDeque<Duration>()
+
+    /**
+     * Start times of the polls in the last hour, for [PollingConfig.maxPollsPerHour].
+     * Replaced, never changed, since the UI reads it through [nextPollAt].
+     */
+    @Volatile
+    private var recentPolls: List<Instant> = emptyList()
 
     /** Copy of [uploadGaps] for readers on other threads (the UI); replaced, never changed. */
     @Volatile
@@ -302,7 +326,21 @@ class PollingPolicy(
     /** Call before each poll so the floor between polls is enforced. */
     fun markPolled(now: Instant) {
         lastPollAt = now
+        recentPolls = recentPolls.filter { now - it < 1.hours } + now
     }
+
+    /** Polls started within the hour before [now]. */
+    fun pollsInLastHour(now: Instant): Int = recentPolls.count { now - it < 1.hours }
+
+    /** When the hourly cap next allows a poll, or null when it is not in the way. */
+    private fun capFreesAt(): Instant? {
+        val max = config.maxPollsPerHour ?: return null
+        val polls = recentPolls
+        if (max <= 0 || polls.size < max) return null
+        return polls[polls.size - max] + 1.hours
+    }
+
+    private fun capAllows(now: Instant): Boolean = capFreesAt()?.let { now >= it } ?: true
 
     /**
      * Feed upload timestamps the poll revealed, oldest first, so cadence is
@@ -373,12 +411,14 @@ class PollingPolicy(
         else -> {
             val floor = lastPollAt?.plus(config.minInterval)
             val next = nextAllowedAt
-            when {
+            val scheduled = when {
                 next == null && floor == null -> null
                 next == null -> floor
                 floor == null -> next
                 else -> maxOf(next, floor)
             }
+            val cap = capFreesAt()
+            if (scheduled != null && cap != null) maxOf(scheduled, cap) else scheduled
         }
     }
 
@@ -387,6 +427,7 @@ class PollingPolicy(
         if (state == PollingState.Open || state == PollingState.NeedsSignIn) return false
         val floor = lastPollAt?.plus(config.minInterval)
         if (floor != null && now < floor) return false
+        if (!capAllows(now)) return false
         val next = nextAllowedAt
         return next == null || now >= next
     }
@@ -399,7 +440,8 @@ class PollingPolicy(
     fun mayForcePoll(now: Instant): Boolean = when {
         state == PollingState.NeedsSignIn -> false
         authRejected -> mayPoll(now)
-        else -> true
+        !capAllows(now) -> false
+        else -> lastPollAt?.let { now - it >= config.forceMinInterval } ?: true
     }
 
     /**
@@ -521,16 +563,21 @@ class PollingPolicy(
 
     /**
      * The window the next upload is learned to land in runs from period +
-     * early to period + late (plus the lag), [since] the last one. Polls
-     * spread across it; past it every [RhythmConfig.lateInterval] for one
+     * early to period + late (plus the lag), [since] the last one. The first
+     * poll goes [RhythmConfig.windowStartFraction] of the way in, the rest
+     * spread across what is left; past it every [RhythmConfig.lateInterval] for one
      * more period, then [RhythmConfig.overdueInterval], then the base.
      */
     private fun windowInterval(since: Duration, r: UploadRhythm, rc: RhythmConfig, base: Duration): Duration {
-        val start = r.period + r.early + rc.lag
+        val start = r.period + r.early + (r.late - r.early) * rc.windowStartFraction.coerceIn(0.0, 1.0) + rc.lag
         val end = r.period + r.late + rc.lag
         return when {
             since < start -> start - since
-            since < end -> minOf(((end - start) / 3).coerceIn(rc.stepMin, rc.stepMax), end - since)
+            since < end -> {
+                // What is left fits in one step: look once more, at the end.
+                val left = end - since
+                if (left <= rc.stepMax) left else minOf(((end - start) / 3).coerceIn(rc.stepMin, rc.stepMax), left)
+            }
             since < end + r.period -> rc.lateInterval
             since < rc.overdueAfter -> rc.overdueInterval
             else -> base

@@ -25,6 +25,8 @@ class TandemSourceClient(
     val auth: TandemAuth,
     private val http: HttpClient,
     private val userAgent: String = TandemAuth.DEFAULT_USER_AGENT,
+    /** Counts every request and its size for the debug report. */
+    val traffic: TandemTraffic = TandemTraffic(),
 ) {
     val region: TandemRegion get() = auth.region
 
@@ -34,7 +36,7 @@ class TandemSourceClient(
      * maxDateOfEvents, model and serial, and settings.details.reminders.
      */
     suspend fun pumperProfile(pumperId: String): JsonObject =
-        getJson(region.sourceUrl("api/reports/bff/pumper/$pumperId")) as? JsonObject
+        getJson(region.sourceUrl("api/reports/bff/pumper/$pumperId"), REQUEST_TIMEOUT_MS, TandemTraffic.PROFILE) as? JsonObject
             ?: throw TandemApiException(200, "Pumper profile was not a JSON object")
 
     /**
@@ -44,29 +46,36 @@ class TandemSourceClient(
      *
      * No eventIds: since October 2026 the endpoint answers 400 to it (strict
      * validation), so it returns every event type, roughly 1,200 a day, and
-     * filtering is client-side ([PumpLogEvent.EVENT_MAP]). A 12-day pull is
-     * several MB, hence the longer timeout.
+     * filtering is client-side ([PumpLogEvent.EVENT_MAP]). A 7-day pull is
+     * a few MB, hence the longer timeout. [kind] labels the pull in the
+     * traffic counter.
      */
-    suspend fun pumpLogs(assignmentId: String, pumperId: String, startDate: String, endDate: String): List<JsonObject> {
+    suspend fun pumpLogs(
+        assignmentId: String,
+        pumperId: String,
+        startDate: String,
+        endDate: String,
+        kind: String = TandemTraffic.EVENTS,
+    ): List<JsonObject> {
         val url = region.sourceUrl(
             "api/reports/bff/pump-logs/$assignmentId",
             mapOf("pumperId" to pumperId, "startDate" to startDate, "endDate" to endDate),
         )
-        val body = getJson(url, EVENTS_TIMEOUT_MS)
+        val body = getJson(url, EVENTS_TIMEOUT_MS, kind)
         val events = (body as? JsonObject)?.get("events") as? JsonArray ?: return emptyList()
         return events.mapNotNull { it as? JsonObject }
     }
 
     // --- plumbing ------------------------------------------------------------
 
-    private suspend fun getJson(url: String, timeoutMs: Long = REQUEST_TIMEOUT_MS): JsonElement {
-        val text = getText(url, timeoutMs)
+    private suspend fun getJson(url: String, timeoutMs: Long, kind: String): JsonElement {
+        val text = getText(url, timeoutMs, kind)
         return runCatching { Json.parseToJsonElement(text) }.getOrElse {
             throw TandemApiException(200, "Expected JSON from $url, got: ${text.take(120)}")
         }
     }
 
-    private suspend fun getText(url: String, timeoutMs: Long): String {
+    private suspend fun getText(url: String, timeoutMs: Long, kind: String): String {
         var token = auth.validAccessToken()
         var response = send(url, token, timeoutMs)
         // 401 is a bad or expired token; 403 is the WAF or a stale session. One renewal covers both.
@@ -75,6 +84,7 @@ class TandemSourceClient(
             response = send(url, token, timeoutMs)
         }
         val body = response.bodyAsText()
+        traffic.record(kind, body.length.toLong())
         val code = response.status.value
         if (code !in 200..299) {
             // The bff answers 4xx with problem-details JSON whose detail names the rejected parameter.
