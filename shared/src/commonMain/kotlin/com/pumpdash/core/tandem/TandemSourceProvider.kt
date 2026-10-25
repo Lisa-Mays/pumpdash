@@ -63,15 +63,19 @@ expect fun platformTandemStateCache(group: String?): StateCache?
  *     only fetched when `maxDateOfEvents` moved (an upload that brought
  *     events), so polling between uploads costs a handful of tiny requests
  *     and no event data at all;
- *  2. after the first full pull (7 days), event pulls are incremental: from
- *     30 minutes before the newest cached event, merged by sequence number,
- *     so each pull is a few dozen events instead of ~8k. There is no
- *     scheduled full pull: old events are trimmed on the phone, a pump clock
- *     change pulls one 26-hour window, and missing sequence numbers trigger
- *     a small, rate-limited repair (see [fetchEvents]). A full pull runs
- *     only after sign-in, on a pump change, or when the cache is more than
- *     7 days behind;
- *  3. when to poll at all is decided by [PollingPolicy] ([PUMP_POLICY]),
+ *  2. every pull sends the eventCodes filter, so Tandem only sends the
+ *     types the app reads, about half the unfiltered volume;
+ *  3. after the first full pull, event pulls are incremental: from 30
+ *     minutes before the newest cached event, merged by sequence number.
+ *     The full pull itself is split: a day of every type, then days 2 to 7
+ *     without the basal-rate and pump-CGM streams, then days 8 to 12 for
+ *     sensor events only if needed. There is no scheduled full pull: old
+ *     events are trimmed on the phone, and a pump clock change pulls one
+ *     26-hour window (see [fetchEvents]). A full pull runs only after
+ *     sign-in, on a pump change, or when the cache is more than 7 days
+ *     behind. Only the pump in use is read, and a pump change is guarded
+ *     so two pumps uploading side by side cannot cause repeated full pulls;
+ *  4. when to poll at all is decided by [PollingPolicy] ([PUMP_POLICY]),
  *     which learns the pump's upload rhythm (about every 5 minutes, give or
  *     take, with Sugarmate connected) and backs off on any failure. Only
  *     uploads that bring new events count toward the cadence: the pump also
@@ -120,17 +124,22 @@ class TandemSourceProvider(
     /** Every upload seen, for measuring the upload rhythm in a debug build. Saved with the state. */
     private val uploadLog = UploadLog()
 
-    // Sequence-gap repair. Saved with the state so a relaunch keeps the limits.
-    private var lastRepairAt: Instant? = null
-    /** Gaps ending at or below this sequence number were repaired once already. */
-    private var repairedThrough: Long = -1
-    private var repairsUnhelpful: Int = 0
-    private var repairsOff: Boolean = false
+    // Wide checks (see lookWider). Saved with the state so a relaunch keeps the limits.
+    private var lastWideAt: Instant? = null
+    private var widesUnhelpful: Int = 0
+    private var widesOff: Boolean = false
+
+    // Pump switches (see choosePump). Saved with the state.
+    private var lastPumpSwitchAt: Instant? = null
+    /** A different pump that uploaded last, and how many checks in a row it has. */
+    private var pendingPump: String? = null
+    private var pendingChecks: Int = 0
 
     // This run only, for the debug report.
-    private var gapsSeen: Int = 0
-    private var gapsCountedThrough: Long = -1
-    private var repairsRun: Int = 0
+    private var lateArrivals: Int = 0
+    private var widesRun: Int = 0
+    private var pumpSwitches: Int = 0
+    private var switchesHeld: Int = 0
 
     override suspend fun connect(): JsonObject? {
         val identity = client.auth.identity() ?: throw AuthRequiredException("No Tandem identity; sign in first")
@@ -154,9 +163,11 @@ class TandemSourceProvider(
      */
     suspend fun debugEventSummary(): String = lock.withLock {
         val sequence = listOf(
-            "SEQUENCE CHECK",
-            "Gaps in Tandem's sequence numbers seen this run: $gapsSeen; repair pulls this run: $repairsRun",
-            "Repairs: " + if (repairsOff) "off (two repairs in a row found nothing, so gaps are taken as normal)" else "on",
+            "EVENT CHECKS",
+            "Filter: " + if (client.filterRefused) "refused by Tandem this run, pulls unfiltered" else "eventCodes, ${PumpLogEvent.KEPT_CODES.size} types",
+            "Events that arrived late, inside the small pull's overlap: $lateArrivals",
+            "Wide checks this run: $widesRun; wide checks " + if (widesOff) "off (two in a row found nothing)" else "on",
+            "Pump switches this run: $pumpSwitches; held back by the switch guard: $switchesHeld",
         ).joinToString("\n")
         val uploads = client.traffic.report(clock()) + "\n\n" + sequence + "\n\n" +
             uploadLog.report(clock(), TimeZone.currentSystemDefault())
@@ -285,7 +296,7 @@ class TandemSourceProvider(
             // waiting for the next upload would leave the screen empty until it lands.
             val needsFetch = maxEvent != null && (maxEvent != lastMaxEvent || rawCache.isEmpty())
             if (needsFetch) {
-                fetchEvents(now, forceFull = false)
+                fetchEvents(now, forceFull = false, maxEvent = maxEvent)
                 // Marked fetched only once applied, so a failed pull retries on the next poll.
                 lastMaxEvent = maxEvent
             }
@@ -323,7 +334,7 @@ class TandemSourceProvider(
         policy.markPolled(now)
         try {
             val meta = fetchMetadataLocked() ?: throw TandemApiException(200, "Tandem profile lists no pump with an upload")
-            fetchEvents(now, forceFull = true)
+            fetchEvents(now, forceFull = true, maxEvent = meta.maxDateWithEvents)
             uploadLog.onCheck(now, meta.lastUploadedAt, newEvents = meta.maxDateWithEvents != lastSeenMax)
             lastMaxEvent = meta.maxDateWithEvents
             lastSeenMax = meta.maxDateWithEvents
@@ -370,13 +381,16 @@ class TandemSourceProvider(
         lastFullFetch = null
         lastSeenMax = null
         lastMaxEvent = null
-        lastRepairAt = null
-        repairedThrough = -1
-        repairsUnhelpful = 0
-        repairsOff = false
-        gapsSeen = 0
-        gapsCountedThrough = -1
-        repairsRun = 0
+        lastWideAt = null
+        widesUnhelpful = 0
+        widesOff = false
+        lastPumpSwitchAt = null
+        pendingPump = null
+        pendingChecks = 0
+        lateArrivals = 0
+        widesRun = 0
+        pumpSwitches = 0
+        switchesHeld = 0
         client.traffic.clear()
         uploadLog.clear()
         policy.reset()
@@ -392,19 +406,19 @@ class TandemSourceProvider(
     private var device: JsonObject? = null
 
     /**
-     * Device discovery via the bff pumper profile. Picks the pump with the
-     * newest upload, re-evaluated on every call so a replacement pump takes
-     * over automatically. Returns null when no pump has uploaded.
+     * Device discovery via the bff pumper profile, which lists every pump the
+     * account has had. Only the pump in use is ever read: the one with the
+     * newest upload, re-evaluated on every call so a replacement takes over
+     * (see [choosePump]). Returns null when no pump has uploaded.
      */
     private suspend fun fetchMetadataLocked(): PumpMeta? {
         val pid = pumperId ?: client.auth.identity()?.pumperId?.also { pumperId = it }
             ?: throw AuthRequiredException("No Tandem identity; sign in first")
         val profile = client.pumperProfile(pid)
         val pumps = (profile["pumps"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-        val best = pumps
             .filter { it.str("lastUploadDate") != null }
-            .maxByOrNull { parseTandemTime(it.str("lastUploadDate"), zone) ?: Instant.DISTANT_PAST }
-            ?: return null
+        val newest = pumps.maxByOrNull { uploadOf(it) ?: Instant.DISTANT_PAST } ?: return null
+        val best = choosePump(pumps, newest, clock())
         deviceId = best.str("assignmentId")
         device = JsonObject(best.filterKeys { it != "settings" })
         // Reminders live under each pump's settings; the profile root has none, so the pump comes first.
@@ -419,26 +433,68 @@ class TandemSourceProvider(
         )
     }
 
-    // --- events --------------------------------------------------------------
-
-    /** What one incremental pull found. [seqs] holds every sequence number Tandem sent, sorted. */
-    private class Pull(val clockMoved: Boolean, val seqs: List<Long>, val gaps: List<LongRange>, val foundNew: Boolean)
+    private fun uploadOf(pump: JsonObject): Instant? = parseTandemTime(pump.str("lastUploadDate"), zone)
 
     /**
-     * Brings the cache up to date with as little as possible. A full pull of
-     * the 7-day window runs only when there is nothing usable to build on:
-     * the first pull after sign-in, a different pump, or a cache more than
-     * 7 days behind. Everything else is one small pull from
-     * [INCREMENTAL_OVERLAP] before the newest cached event, plus:
+     * The pump to read. A different pump takes over only once it has been the
+     * newest upload for [SWITCH_CHECKS] checks in a row, at least
+     * [SWITCH_LEAD] ahead of the one in use, and no sooner than
+     * [SWITCH_MIN_GAP] after the last switch: each switch is a full pull, and
+     * two pumps uploading side by side (a loaner, a replacement still paired)
+     * must not flip back and forth. With no pump in use yet, or the one in use
+     * gone from the profile, the newest is taken at once.
+     */
+    private fun choosePump(pumps: List<JsonObject>, newest: JsonObject, now: Instant): JsonObject {
+        val newestId = newest.str("assignmentId")
+        val current = deviceId?.let { id -> pumps.firstOrNull { it.str("assignmentId") == id } }
+        if (current == null || newestId == deviceId) {
+            if (current == null && deviceId != null) {
+                lastPumpSwitchAt = now
+                pumpSwitches += 1
+            }
+            pendingPump = null
+            pendingChecks = 0
+            return newest
+        }
+        pendingChecks = if (pendingPump == newestId) pendingChecks + 1 else 1
+        pendingPump = newestId
+        val newestAt = uploadOf(newest)
+        val currentAt = uploadOf(current)
+        val ahead = newestAt == null || currentAt == null || newestAt - currentAt >= SWITCH_LEAD
+        val lastSwitch = lastPumpSwitchAt
+        val rested = lastSwitch == null || now - lastSwitch >= SWITCH_MIN_GAP
+        if (pendingChecks < SWITCH_CHECKS || !ahead || !rested) {
+            switchesHeld += 1
+            return current
+        }
+        pendingPump = null
+        pendingChecks = 0
+        lastPumpSwitchAt = now
+        pumpSwitches += 1
+        return newest
+    }
+
+    // --- events --------------------------------------------------------------
+
+    /** What one incremental pull found: a pump clock change, and whether anything newer than the cache came. */
+    private class Pull(val clockMoved: Boolean, val foundNew: Boolean)
+
+    /**
+     * Brings the cache up to date with as little as possible. Every pull asks
+     * Tandem for only the types the app reads (eventCodes). A full pull runs
+     * only when there is nothing usable to build on: the first pull after
+     * sign-in, a different pump, or a cache more than 7 days behind.
+     * Everything else is one small pull from [INCREMENTAL_OVERLAP] before the
+     * newest cached event, plus:
      *  - after a pump clock change, one pull of the [CLOCK_WINDOW] around it;
-     *  - when sequence numbers show events missing, one [REPAIR_WINDOW] pull;
-     *    when the profile shows new events the small pull cannot find, one
-     *    [CLOCK_WINDOW] pull. Either at most hourly, never twice for the same
-     *    gap, and both switched off for good after two in a row find nothing.
+     *  - when the profile reports new events but the small pull finds none
+     *    and the profile's newest is no later than the cache (a pump clock
+     *    set back), one [CLOCK_WINDOW] pull, at most hourly and switched off
+     *    for good after two in a row find nothing.
      * Events older than the window are trimmed here on the phone, so there is
      * no daily full pull to keep the cache tidy.
      */
-    private suspend fun fetchEvents(now: Instant, forceFull: Boolean) {
+    private suspend fun fetchEvents(now: Instant, forceFull: Boolean, maxEvent: String?) {
         val pid = pumperId ?: throw AuthRequiredException("No Tandem identity; sign in first")
         val dev = deviceId ?: throw TandemApiException(200, "No Tandem pump to read events from")
         val minDate = windowStart(now)
@@ -458,26 +514,41 @@ class TandemSourceProvider(
         when {
             // Events logged on the new clock can fall before the small pull's start.
             pull.clockMoved -> pullIncremental(pid, dev, maxDate, CLOCK_WINDOW, TandemTraffic.CLOCK_WINDOW)
-            pull.gaps.isNotEmpty() -> repairGaps(pid, dev, maxDate, pull.gaps, now)
-            // The profile says new events arrived but none came after the
-            // newest held: they are dated earlier (a pump clock set back).
-            !pull.foundNew -> lookWider(pid, dev, maxDate, now)
+            // New events, none found, and Tandem's newest is no later than what
+            // is held: they are dated earlier than the pull reached (a pump
+            // clock set back). An upload of only types the filter leaves out,
+            // such as an alert, is dated after the newest held, so it never
+            // sets this off.
+            !pull.foundNew && !isPastCache(maxEvent) -> lookWider(pid, dev, maxDate, now)
         }
         trim(now)
     }
 
+    /** The profile's newest event time is later than the newest cached one. Unknown counts as later. */
+    private fun isPastCache(maxEvent: String?): Boolean {
+        val reported = maxEvent?.let { runCatching { LocalDateTime.parse(it.take(19)) }.getOrNull() } ?: return true
+        val held = newestCached()?.let { PumpLogEvent.pumpTimeOf(it) } ?: return true
+        return reported > held
+    }
+
     /**
-     * The 7-day window in one pull. The sensor start can be older than that
-     * (sessions run about 10 days), so days 8 to 12 are pulled too, but only
-     * when the window holds no sensor start or stop and none is already held
-     * for this pump.
+     * The 7-day window, in two filtered pulls: the last [RECENT_WINDOW] with
+     * every type the app reads, and days 2 to 7 without the short-history
+     * types (Control-IQ's basal rate and the pump's CGM readings, only shown
+     * for a day). The sensor start can be older than the window (sessions run
+     * about 10 days), so days 8 to 12 are searched for sensor events alone,
+     * and only when the window holds no sensor start or stop and none is
+     * already held for this pump.
      */
     private suspend fun pullFull(pid: String, dev: String, minDate: LocalDate, maxDate: LocalDate, now: Instant) {
         val cgmMin = (now - CGM_SESSION_LOOKBACK).toLocalDateTime(TimeZone.UTC).date
-        val all = client.pumpLogs(dev, pid, "${minDate}T00:00:00Z", "${maxDate}T23:59:59Z", TandemTraffic.FULL)
+        // Pump-local, as the endpoint compares (Z kept for the validator).
+        val recentStart = isoSeconds((now - RECENT_WINDOW).toLocalDateTime(zone)) + "Z"
+        val older = client.pumpLogs(dev, pid, "${minDate}T00:00:00Z", recentStart, TandemTraffic.FULL, PumpLogEvent.LONG_HISTORY_CODES)
+        val recent = client.pumpLogs(dev, pid, recentStart, "${maxDate}T23:59:59Z", TandemTraffic.FULL_RECENT, PumpLogEvent.KEPT_CODES)
         val fresh = LinkedHashMap<String, JsonObject>()
         var maxSeq = -1L
-        for (e in all) {
+        for (e in older + recent) {
             PumpLogEvent.seqOf(e)?.let { if (it > maxSeq) maxSeq = it }
             val code = PumpLogEvent.codeOf(e)
             if (!PumpLogEvent.isKept(code)) continue
@@ -489,8 +560,8 @@ class TandemSourceProvider(
             rawCache.values.filter { isRecentSession(it, cgmMin) }.forEach { fresh[keyOf(it)] = it }
         }
         if (cgmMin < minDate && fresh.values.none { PumpLogEvent.codeOf(it) in PumpLogEvent.CGM_SESSION_CODES }) {
-            val older = client.pumpLogs(dev, pid, "${cgmMin}T00:00:00Z", "${minDate}T00:00:00Z", TandemTraffic.SENSOR_LOOKBACK)
-            older.filter { isRecentSession(it, cgmMin) }.forEach { fresh[keyOf(it)] = it }
+            client.pumpLogs(dev, pid, "${cgmMin}T00:00:00Z", "${minDate}T00:00:00Z", TandemTraffic.SENSOR_LOOKBACK, PumpLogEvent.CGM_SESSION_CODES)
+                .filter { isRecentSession(it, cgmMin) }.forEach { fresh[keyOf(it)] = it }
         }
         rawCache = fresh
         cacheFloor = minDate
@@ -509,26 +580,26 @@ class TandemSourceProvider(
     private fun newestCached(): JsonObject? = rawCache.values.maxByOrNull { PumpLogEvent.seqOf(it) ?: -1L }
 
     /**
-     * Pulls from [overlap] before the newest cached event and merges by
-     * sequence number. Reports a clock change, and any sequence numbers
-     * missing among what Tandem sent or between it and what is cached.
+     * Pulls from [overlap] before the newest cached event, filtered to the
+     * types the app reads, and merges by sequence number. Reports a clock
+     * change and whether anything newer than the cache came. An event older
+     * than the newest held that was not held yet arrived late; the overlap
+     * picks it up, and the debug report counts it.
      */
     private suspend fun pullIncremental(pid: String, dev: String, maxDate: LocalDate, overlap: Duration, kind: String): Pull {
-        val none = Pull(false, emptyList(), emptyList(), false)
+        val none = Pull(clockMoved = false, foundNew = false)
         val newest = newestCached() ?: return none
         val newestAt = PumpLogEvent.pumpTimeOf(newest) ?: return none
         // The endpoint compares bounds against naive pump-local times, so the
         // pump-local value goes in as-is (Z kept for the validator).
         val start = isoSeconds(newestAt.shift(-overlap)) + "Z"
-        val all = client.pumpLogs(dev, pid, start, "${maxDate}T23:59:59Z", kind)
+        val all = client.pumpLogs(dev, pid, start, "${maxDate}T23:59:59Z", kind, PumpLogEvent.KEPT_CODES)
         val prevMax = cacheMaxSeq
         val refOffset = PumpLogEvent.clockOffsetOf(newest)
         var clockMoved = false
-        val seqs = ArrayList<Long>(all.size)
         for (e in all) {
             val seq = PumpLogEvent.seqOf(e)
             val code = PumpLogEvent.codeOf(e)
-            if (seq != null) seqs += seq
             if (seq != null && seq > prevMax) {
                 cacheMaxSeq = maxOf(cacheMaxSeq, seq)
                 val offset = PumpLogEvent.clockOffsetOf(e)
@@ -536,65 +607,47 @@ class TandemSourceProvider(
                 if (code in PumpLogEvent.CLOCK_CHANGE_CODES || jumped) clockMoved = true
             }
             if (!PumpLogEvent.isKept(code)) continue
-            rawCache[keyOf(e)] = e
+            val key = keyOf(e)
+            if (seq != null && seq <= prevMax && key !in rawCache) lateArrivals += 1
+            rawCache[key] = e
         }
-        val sorted = seqs.distinct().sorted()
-        return Pull(clockMoved, sorted, findGaps(sorted, prevMax).filter { it.last > repairedThrough }, cacheMaxSeq > prevMax)
+        return Pull(clockMoved, foundNew = cacheMaxSeq > prevMax)
     }
 
     /**
-     * One repair pull for missing sequence numbers, within the limits in
-     * [fetchEvents]. A gap the repair could not fill is left alone after.
-     */
-    private suspend fun repairGaps(pid: String, dev: String, maxDate: LocalDate, gaps: List<LongRange>, now: Instant) {
-        val newGaps = gaps.filter { it.last > gapsCountedThrough }
-        gapsSeen += newGaps.size
-        newGaps.maxOfOrNull { it.last }?.let { gapsCountedThrough = it }
-        if (!mayRepair(now)) return
-        lastRepairAt = now
-        repairsRun += 1
-        val pull = pullIncremental(pid, dev, maxDate, REPAIR_WINDOW, TandemTraffic.REPAIR)
-        repairedThrough = maxOf(repairedThrough, gaps.maxOf { it.last })
-        val got = pull.seqs.toHashSet()
-        noteRepair(helped = gaps.all { g -> g.last - g.first < MAX_GAP_CHECKED && g.all { it in got } })
-    }
-
-    /**
-     * One [CLOCK_WINDOW] pull when the profile reports new events the small
-     * pull could not find. Shares the repair limits, so it cannot repeat.
+     * One [CLOCK_WINDOW] pull when the profile reports events the small pull
+     * could not reach. At most hourly; off for good after two find nothing.
      */
     private suspend fun lookWider(pid: String, dev: String, maxDate: LocalDate, now: Instant) {
-        if (!mayRepair(now)) return
-        lastRepairAt = now
-        repairsRun += 1
+        if (widesOff) return
+        val last = lastWideAt
+        if (last != null && now - last < WIDE_MIN_GAP) return
+        lastWideAt = now
+        widesRun += 1
         val pull = pullIncremental(pid, dev, maxDate, CLOCK_WINDOW, TandemTraffic.WIDE)
-        noteRepair(helped = pull.foundNew)
-    }
-
-    private fun mayRepair(now: Instant): Boolean {
-        if (repairsOff) return false
-        val last = lastRepairAt
-        return last == null || now - last >= REPAIR_MIN_GAP
-    }
-
-    private fun noteRepair(helped: Boolean) {
-        if (helped) {
-            repairsUnhelpful = 0
+        if (pull.foundNew) {
+            widesUnhelpful = 0
         } else {
-            repairsUnhelpful += 1
-            // Tandem may simply not serve every sequence number; then repairs only cost requests.
-            if (repairsUnhelpful >= 2) repairsOff = true
+            widesUnhelpful += 1
+            if (widesUnhelpful >= 2) widesOff = true
         }
     }
 
-    /** Drop events older than the window (sensor events older than the lookback). */
+    /**
+     * Drop what the app no longer shows: events older than the window, sensor
+     * events older than the lookback, and the short-history types (basal rate,
+     * pump CGM) older than [RECENT_WINDOW].
+     */
     private fun trim(now: Instant) {
         val minDate = windowStart(now)
         val cgmMin = (now - CGM_SESSION_LOOKBACK).toLocalDateTime(TimeZone.UTC).date
+        val recentFrom = (now - RECENT_WINDOW).toLocalDateTime(zone)
         val kept = LinkedHashMap<String, JsonObject>()
         for ((k, e) in rawCache) {
-            val day = PumpLogEvent.pumpTimeOf(e)?.date
-            if (day == null || day >= minDate || isRecentSession(e, cgmMin)) kept[k] = e
+            val at = PumpLogEvent.pumpTimeOf(e)
+            val day = at?.date
+            val oldShort = at != null && at < recentFrom && PumpLogEvent.codeOf(e) in PumpLogEvent.SHORT_HISTORY_CODES
+            if (!oldShort && (day == null || day >= minDate || isRecentSession(e, cgmMin))) kept[k] = e
         }
         if (kept.size != rawCache.size) rawCache = kept
         val floor = cacheFloor
@@ -622,10 +675,10 @@ class TandemSourceProvider(
             lastFullFetch?.let { put("lastFullFetch", it.toString()) }
             lastSeenMax?.let { put("lastSeenMax", it) }
             lastMaxEvent?.let { put("lastMaxEvent", it) }
-            lastRepairAt?.let { put("lastRepairAt", it.toString()) }
-            put("repairedThrough", repairedThrough)
-            put("repairsUnhelpful", repairsUnhelpful)
-            put("repairsOff", repairsOff)
+            lastWideAt?.let { put("lastWideAt", it.toString()) }
+            put("widesUnhelpful", widesUnhelpful)
+            put("widesOff", widesOff)
+            lastPumpSwitchAt?.let { put("lastPumpSwitchAt", it.toString()) }
             put("cadenceGapsSeconds", JsonArray(policy.cadenceGaps.map { JsonPrimitive(it.inWholeSeconds) }))
             put("openUploadAgesSeconds", JsonArray(policy.openUploadAges.map { JsonPrimitive(it.inWholeSeconds) }))
             put("uploadLog", uploadLog.toJson())
@@ -648,10 +701,10 @@ class TandemSourceProvider(
         lastFullFetch = saved.str("lastFullFetch")?.let { runCatching { Instant.parse(it) }.getOrNull() }
         lastSeenMax = saved.str("lastSeenMax")
         lastMaxEvent = saved.str("lastMaxEvent")
-        lastRepairAt = saved.str("lastRepairAt")?.let { runCatching { Instant.parse(it) }.getOrNull() }
-        repairedThrough = (saved["repairedThrough"] as? JsonPrimitive)?.longOrNull ?: -1L
-        repairsUnhelpful = (saved["repairsUnhelpful"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
-        repairsOff = saved.str("repairsOff") == "true"
+        lastWideAt = saved.str("lastWideAt")?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        widesUnhelpful = (saved["widesUnhelpful"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
+        widesOff = saved.str("widesOff") == "true"
+        lastPumpSwitchAt = saved.str("lastPumpSwitchAt")?.let { runCatching { Instant.parse(it) }.getOrNull() }
         (saved["cadenceGapsSeconds"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
             ?.let { policy.restoreCadence(it) }
@@ -755,39 +808,27 @@ class TandemSourceProvider(
 
         /**
          * Small pulls start this far before the newest cached event, for events
-         * logged slightly out of order. Anything further back shows up as a
-         * sequence gap and is repaired.
+         * logged slightly out of order.
          */
         val INCREMENTAL_OVERLAP: Duration = 30.minutes
 
         /** After a pump clock change, one pull this far back covers a DST shift or a day's travel. */
         val CLOCK_WINDOW: Duration = 26.hours
 
-        /** A repair pull reaches this far back, enough for any gap a small pull can show. */
-        val REPAIR_WINDOW: Duration = 2.hours
+        /** The short-history types (basal rate, pump CGM) are pulled and kept for this long. */
+        val RECENT_WINDOW: Duration = 26.hours
 
-        /** Repair pulls are at least this far apart. */
-        val REPAIR_MIN_GAP: Duration = 1.hours
+        /** Wide checks are at least this far apart. */
+        val WIDE_MIN_GAP: Duration = 1.hours
 
-        /** Gaps wider than this are not checked number by number; a repair counts as unhelpful. */
-        const val MAX_GAP_CHECKED = 5_000L
+        /** A different pump takes over only after this many checks in a row as the newest upload... */
+        const val SWITCH_CHECKS = 2
 
-        /**
-         * Sequence numbers newer than [prevMax] (the newest held before the
-         * pull, or -1 for none) that [seqs] (sorted, every event Tandem sent)
-         * skips. Older numbers were checked by the pull that first brought them.
-         */
-        internal fun findGaps(seqs: List<Long>, prevMax: Long): List<LongRange> {
-            val fresh = if (prevMax >= 0) seqs.filter { it > prevMax } else seqs
-            if (fresh.isEmpty()) return emptyList()
-            val gaps = ArrayList<LongRange>()
-            var expect = if (prevMax >= 0) prevMax + 1 else fresh.first()
-            for (n in fresh) {
-                if (n > expect) gaps += expect..(n - 1)
-                expect = n + 1
-            }
-            return gaps
-        }
+        /** ...this far ahead of the current pump's upload... */
+        val SWITCH_LEAD: Duration = 10.minutes
+
+        /** ...and at most once in this long. Each switch is a full pull. */
+        val SWITCH_MIN_GAP: Duration = 1.hours
 
         /** A pump-clock offset from UTC that moves more than this means the clock was changed; drift is minutes. */
         val CLOCK_JUMP: Duration = 30.minutes
