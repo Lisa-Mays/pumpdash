@@ -240,7 +240,7 @@ class DashboardContent(i: Input) {
 
         /** A pump value's tone: muted when missing, last known, or limited; else its tier. */
         fun tone(item: PumpStatusContent.Item): Tone {
-            if (item.valueIsMuted || p.isStale) return Tone.Muted
+            if (item.valueIsMuted || (p.isStale && !item.keepsLevelWhenStale)) return Tone.Muted
             return when (item.level) {
                 PumpStatusContent.Level.Ok -> Tone.Normal
                 PumpStatusContent.Level.Warn -> Tone.Caution
@@ -502,7 +502,8 @@ class DashboardContent(i: Input) {
             val extended = pumpItem("extended")
             val iobRows = mutableListOf(
                 Row("basis", "Basis", if (iobM.available) "Reported by the pump" else NO_VALUE, if (iobM.available) Tone.Normal else Tone.Muted),
-                Row("basal", "Basal rate", basal.value, tone(basal)),
+                // The IOB card keeps basal in plain text, even at 0.
+                Row("basal", "Basal rate", basal.value, if (basal.valueIsMuted || p.isStale) Tone.Muted else Tone.Normal),
                 Row("controliq", "Control-IQ", joinDot(listOf(controlIq.value, controlIq.detail)), tone(controlIq)),
                 Row("extended", "Extended bolus", extended.value, tone(extended)),
             )

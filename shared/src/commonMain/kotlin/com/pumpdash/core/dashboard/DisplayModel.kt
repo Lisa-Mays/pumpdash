@@ -339,6 +339,9 @@ data class DisplayModel(
      * must say DEMO prominently.
      */
     val isDemo: Boolean = false,
+
+    /** The pump's current basal rate is 0 u/h (suspended, or Control-IQ stopped basal). */
+    val basalIsZero: Boolean = false,
 ) {
     companion object {
         const val TREND_UNKNOWN = "Unknown"
@@ -519,6 +522,7 @@ object DisplayModelBuilder {
             lastBolusType = s.lastBolus?.type?.let { bolusTypeName(it) } ?: "",
             carbsText = s.dailyCarbs?.let { "$it g" } ?: "---",
             basalText = pump.currentBasalRate?.let { "${fmt2(it)} u/h" } ?: "---",
+            basalIsZero = pump.currentBasalRate?.let { it <= 0.0 } ?: false,
             controlIqText = when (pump.controlIq) {
                 ControlIqState.On -> "On"
                 ControlIqState.Off -> "Off"

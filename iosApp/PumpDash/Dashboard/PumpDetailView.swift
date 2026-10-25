@@ -92,7 +92,7 @@ struct PumpDetailView: View {
         let color: Color
         if let tier = item.ageTier {
             color = Palette.age(tier)
-        } else if item.valueIsMuted || muted {
+        } else if item.valueIsMuted || (muted && !item.keepsLevelWhenStale) {
             color = Palette.textSecondary
         } else {
             color = item.level == .ok ? Palette.textPrimary : Palette.level(item.level.rawValue)
