@@ -284,7 +284,7 @@ class PumpDashStack internal constructor(
      * notify the listener, and return the display. Never throws: problems land
      * in [problems], a lost sign-in in [tandemNeedsSignIn] or [dexcomNeedsSignIn].
      */
-    suspend fun refresh(force: Boolean): DisplayModel = refresh(force, force)
+    suspend fun refresh(force: Boolean): DisplayModel = refresh(if (force) Trigger.Forced else Trigger.Scheduled)
 
     /**
      * The user opened or returned to the app. Polls each source right now
@@ -292,21 +292,23 @@ class PumpDashStack internal constructor(
      * shows fresh numbers but switching apps back and forth does not turn
      * into a request storm.
      */
-    suspend fun refreshOnOpen(): DisplayModel {
-        if (demoMode) return demoRefresh()
-        val now = clock()
-        fun due(last: Instant?) = last == null || (now - last).inWholeSeconds >= OPEN_FLOOR_SECONDS
-        lock.withLock { ensureDexcomLoaded() }
-        return refresh(due(dexcom?.policy?.lastPolledAt), due(tandem.policy.lastPolledAt))
-    }
+    suspend fun refreshOnOpen(): DisplayModel = refresh(Trigger.Opened)
 
-    private suspend fun refresh(forceDexcom: Boolean, forceTandem: Boolean): DisplayModel {
+    /** Why a refresh runs: the background schedule, the app opening, or a sign-in change. */
+    private enum class Trigger { Scheduled, Opened, Forced }
+
+    private suspend fun refresh(trigger: Trigger): DisplayModel {
         if (demoMode) return demoRefresh()
-        val now = clock()
         val issues = ArrayList<String>()
         lock.withLock {
+            // Decided under the lock, so the background loop and an app-open
+            // refresh starting together never both reach Tandem.
+            val now = clock()
             ensureDexcomLoaded()
             val dex = dexcom
+            fun due(last: Instant?) = last == null || (now - last).inWholeSeconds >= OPEN_FLOOR_SECONDS
+            val forceDexcom = trigger == Trigger.Forced || (trigger == Trigger.Opened && due(dex?.policy?.lastPolledAt))
+            val forceTandem = trigger == Trigger.Forced || (trigger == Trigger.Opened && due(tandem.policy.lastPolledAt))
             // A forced poll never resends a password Dexcom has refused: that
             // waits for the rejected-password schedule or a new sign-in.
             if (dex != null && ((forceDexcom && dex.policy.mayForcePoll(now)) || dex.policy.mayPoll(now))) {
@@ -327,7 +329,7 @@ class PumpDashStack internal constructor(
                 // Signed out: drop any pump data so it cannot outlive the account.
                 lastPump = null
                 tandemSignInLost = false
-            } else if (forceTandem || tandem.policy.mayPoll(now)) {
+            } else if ((forceTandem && tandem.policy.mayForcePoll(now)) || tandem.policy.mayPoll(now)) {
                 try {
                     val state = if (tandem.provider.cachedState() == null) tandem.provider.connect()!! else tandem.provider.poll()
                     lastPump = tandem.provider.interpretation(state)
@@ -455,8 +457,12 @@ class PumpDashStack internal constructor(
     // --- internals ---------------------------------------------------------------
 
     companion object {
-        /** Re-polling a source sooner than this on app open adds nothing: no new data can exist yet. */
-        const val OPEN_FLOOR_SECONDS = 45L
+        /**
+         * Opening the app within this long of the last check shows what is
+         * held instead of checking again: uploads come about every 5 minutes,
+         * so a sooner check rarely finds anything new.
+         */
+        const val OPEN_FLOOR_SECONDS = 120L
     }
 
     /**
