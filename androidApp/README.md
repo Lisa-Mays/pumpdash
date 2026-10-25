@@ -89,7 +89,7 @@ arrives and is then cleared, and the shared module renews the 30-minute token fr
 
 ## Behaviour
 
-- Opening the app polls Tandem at once (unless it was polled in the last 45 s).
+- Opening the app polls Tandem at once (unless it was polled in the last 2 minutes).
 - While open, the shared stack polls on Tandem's schedule; the screen re-renders
   every minute so ages stay honest.
 - Nothing runs while the app is closed, and nothing leaves the phone except requests to

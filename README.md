@@ -154,21 +154,26 @@ the rules are code, not convention (`net/PollingPolicy.kt`, with tests):
   upload gaps: the period (mean of the single gaps; one spanning a skipped upload stays
   out) and how early or late uploads land against it, 10th to 90th percentile
   (`TandemSourceProvider.PUMP_POLICY`, `PollingPolicy.learnRhythm`);
-- never faster than every 45 seconds; every 5 minutes when nothing better is known, plus
-  two looks 5:45 and 7:15 after each upload so the rhythm is found at its first upload;
-- on the 5-minute rhythm, polls spread 45-90 s apart across the window the next upload is
-  learned to land in (one poll per upload when it is tight), then every minute for one
-  more period, then every 3 minutes, then every 5; a slower rhythm (uploads missing) is
-  polled every 5 minutes after the two looks;
+- never two polls within 90 seconds, never more than 20 in any hour (forced ones
+  included), and opening the app polls only if the last check is over 2 minutes old;
+  every 5 minutes when nothing better is known, plus two looks 5:45 and 7:15 after each
+  upload so the rhythm is found at its first upload;
+- on the 5-minute rhythm, one look at the middle of the window the next upload is learned
+  to land in and one at its end (one poll per upload when it is tight), then every 5
+  minutes, so pump data is never checked less often than that;
 - the learned gaps are saved with the cached state, so a relaunch keeps the rhythm;
 - each poll is one small profile request (`api/reports/bff/pumper/{id}`); the event log
   (`api/reports/bff/pump-logs/{assignmentId}`) is only fetched when `maxDateOfEvents`
   has moved, i.e. an upload brought events. Uploads without new events (the pump also
   uploads at each profile segment boundary) do not count toward the learned cadence;
-- the first pull covers 12 days (the 7-day state window plus CGM sessions, which outlast
-  it); later pulls are incremental, from 2 hours before the newest cached event, merged by
-  sequence number. A full pull still runs every 24 hours, on a pump change and on a pump
-  clock change;
+- the first pull covers the 7-day state window; days 8 to 12 are pulled only when that
+  window holds no CGM session start or stop (sessions outlast it). Later pulls are
+  incremental, from 30 minutes before the newest cached event, merged by sequence number,
+  and old events are trimmed on the phone. There is no scheduled full pull: one runs only
+  after sign-in, on a pump change, or when the cache is more than 7 days behind. A pump
+  clock change pulls one 26-hour window. Missing sequence numbers, or new events the small
+  pull cannot find, trigger one small repair pull at most hourly, switched off for good if
+  two in a row find nothing;
 - pump-logs no longer accepts an `eventIds` filter (400 since October 2026), so it returns
   every event type and the client keeps only the codes in `PumpLogEvent.EVENT_MAP`;
 - every request has a timeout (30 s; 90 s for the event pull);
