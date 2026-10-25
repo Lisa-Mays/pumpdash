@@ -95,3 +95,6 @@ tmp/
 .env
 .env.*
 *.env
+
+# ...and the Mac build script, which Windows drives over ssh. Committed like gradlew.
+!iosApp/mac/*.sh
