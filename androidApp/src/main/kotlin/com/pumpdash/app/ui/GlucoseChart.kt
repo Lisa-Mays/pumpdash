@@ -578,6 +578,18 @@ private fun DrawScope.drawBasal(d: Derived, plotW: Float, measurer: TextMeasurer
     area.close()
     drawPath(area, Palette.basal.copy(alpha = 0.22f))
     drawPath(line, Palette.basal.copy(alpha = 0.7f), style = Stroke(1.dp.toPx()))
+    // No basal going in: the floor of the lane in red while the rate is 0.
+    val zeroWidth = 2.dp.toPx()
+    for (i in 0 until d.steps.size - 1) {
+        if (d.steps[i].rate > 0.0) continue
+        val y0 = h - zeroWidth / 2
+        drawLine(
+            Palette.critical,
+            Offset(d.x(d.steps[i].epochSeconds, plotW), y0),
+            Offset(d.x(d.steps[i + 1].epochSeconds, plotW), y0),
+            strokeWidth = zeroWidth,
+        )
+    }
     gutterText(measurer, "BASAL", h / 2, laneCaption, Palette.textSecondary)
 }
 

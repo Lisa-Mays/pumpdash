@@ -939,6 +939,25 @@ struct GlucoseChartView: View {
         let axisLabelWidth: CGFloat
         let height: CGFloat
 
+        /// A stretch where the rate is 0, from its step to the next.
+        struct ZeroRun: Identifiable {
+            let start: Date
+            var end: Date
+            var id: Date { start }
+        }
+
+        private var zeroRuns: [ZeroRun] {
+            var runs: [ZeroRun] = []
+            for i in steps.indices.dropLast() where steps[i].rate <= 0 {
+                if let last = runs.last, last.end == steps[i].date {
+                    runs[runs.count - 1].end = steps[i + 1].date
+                } else {
+                    runs.append(ZeroRun(start: steps[i].date, end: steps[i + 1].date))
+                }
+            }
+            return runs
+        }
+
         var body: some View {
             // A little headroom over the highest rate; a flat zero still shows a floor.
             let top = max(steps.map(\.rate).max() ?? 0, 0.1) * 1.15
@@ -961,6 +980,18 @@ struct GlucoseChartView: View {
                     .foregroundStyle(Palette.basal.opacity(0.7))
                     .accessibilityLabel(s.date.formatted(date: .omitted, time: .shortened))
                     .accessibilityValue(ChartAccessibility.basalValue(s.rate))
+                }
+
+                // No basal going in: the floor of the lane in red while the rate is 0.
+                ForEach(zeroRuns) { run in
+                    RuleMark(
+                        xStart: .value("Time", run.start),
+                        xEnd: .value("Time", run.end),
+                        y: .value("u/h", 0)
+                    )
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                    .foregroundStyle(Palette.critical)
+                    .accessibilityHidden(true)
                 }
             }
             .chartXScale(domain: domain)
