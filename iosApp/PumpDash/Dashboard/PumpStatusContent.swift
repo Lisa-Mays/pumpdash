@@ -75,6 +75,8 @@ struct PumpStatusContent: Equatable {
         var checkedClockText: String = ""
         /// The shared module's AgeTier for the pump data age: the Pump screen shows its freshness only when Old (red).
         var pumpDataAgeTier: String = AgeTier.old.rawValue
+        /// The pump's current basal rate is 0 u/h (suspended, or Control-IQ stopped basal).
+        var basalIsZero: Bool = false
     }
 
     /// The shared module's StatusLevel names.
@@ -103,6 +105,8 @@ struct PumpStatusContent: Equatable {
         /// How old the value's report is, as a colour that replaces the tier and
         /// the last-known grey; nil for values judged otherwise. IOB only.
         var ageTier: AgeTier? = nil
+        /// Keeps its tier colour when the pump data is old, instead of the last-known grey. Basal at 0 only.
+        var keepsLevelWhenStale: Bool = false
     }
 
     struct ItemGroup: Equatable, Identifiable {
@@ -191,7 +195,8 @@ struct PumpStatusContent: Equatable {
             detail: String? = nil, level: String = "Ok", words: (warn: String, danger: String)? = nil,
             estimated: Bool = false, spokenLabel: String? = nil,
             withheld: Bool = false, unavailableReason: String? = nil,
-            noTier: Bool = false, muted: Bool = false, ageTier: AgeTier? = nil
+            noTier: Bool = false, muted: Bool = false, ageTier: AgeTier? = nil,
+            keepsLevelWhenStale: Bool = false
         ) -> Item {
             let available = value != Self.noValue && !withheld
             let shownValue = available ? value : Self.noValue
@@ -210,7 +215,8 @@ struct PumpStatusContent: Equatable {
             if let shownDetail { spoken += ", \(DayStatsContent.speakable(shownDetail))" }
             return Item(id: id, symbol: symbol, label: label, value: shownValue, available: available,
                         valueIsMuted: !available || muted, detail: shownDetail, level: tier, levelWord: word,
-                        estimated: available && estimated, spoken: spoken, ageTier: available ? ageTier : nil)
+                        estimated: available && estimated, spoken: spoken, ageTier: available ? ageTier : nil,
+                        keepsLevelWhenStale: available && keepsLevelWhenStale)
         }
 
         let low = (warn: "Low", danger: "Very low")
@@ -255,7 +261,10 @@ struct PumpStatusContent: Equatable {
                        level: iobLevel,
                        words: (warn: "Over 10 min old", danger: iobTimeKnown ? "Over 15 min old" : "Time unknown"),
                        ageTier: iobTier)
-        let basal = item("basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText)
+        // No basal going in is red, however old the report.
+        let basal = item("basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText,
+                         level: i.basalIsZero ? "Danger" : "Ok", words: (warn: "No basal", danger: "No basal"),
+                         keepsLevelWhenStale: i.basalIsZero)
         // The pump log covers a week: the clock time alone could read as today.
         let bolusDetail = [i.lastBolusDayText, i.lastBolusType].filter { !$0.isEmpty }.joined(separator: " · ")
         let lastBolus = item("bolus", "syringe", "Last bolus", i.lastBolusText,

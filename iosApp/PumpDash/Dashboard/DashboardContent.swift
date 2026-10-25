@@ -219,7 +219,7 @@ struct DashboardContent: Equatable {
         }
         /// A pump value's tone: muted when missing, last known, or limited; else its tier.
         func tone(_ item: PumpStatusContent.Item) -> Tone {
-            if item.valueIsMuted || p.isStale { return .muted }
+            if item.valueIsMuted || (p.isStale && !item.keepsLevelWhenStale) { return .muted }
             switch item.level {
             case .ok: return .normal
             case .warn: return .caution
@@ -466,7 +466,9 @@ struct DashboardContent: Equatable {
                 Row(id: "basis", label: "Basis",
                     value: iobM.available ? "Reported by the pump" : Self.noValue,
                     tone: iobM.available ? .normal : .muted),
-                Row(id: "basal", label: "Basal rate", value: basal.value, tone: tone(basal)),
+                // The IOB card keeps basal in plain text, even at 0.
+                Row(id: "basal", label: "Basal rate", value: basal.value,
+                    tone: basal.valueIsMuted || p.isStale ? .muted : .normal),
                 Row(id: "controliq", label: "Control-IQ",
                     value: [controlIq.value, controlIq.detail].compactMap { $0 }.joined(separator: " · "), tone: tone(controlIq)),
                 Row(id: "extended", label: "Extended bolus", value: extended.value, tone: tone(extended)),
