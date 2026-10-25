@@ -14,6 +14,9 @@ settings:
     # expo.version in ../app.json and the build number from EAS.
     MARKETING_VERSION: "1.0.1"
     CURRENT_PROJECT_VERSION: "1"
+    # Hopes Tinkery LLC. A generated project has no team until it is set here.
+    DEVELOPMENT_TEAM: FU273UH289
+    CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: false
     # Security: the Keychain calls in the Kotlin framework. Static frameworks do
     # not always carry their system framework links with them.
