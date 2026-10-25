@@ -372,7 +372,7 @@ private fun freshnessKind(c: PumpStatusContent): FreshnessKind = when {
 private fun PumpRow(item: PumpStatusContent.Item, muted: Boolean) {
     val color = when {
         item.ageTier != null -> Palette.age(item.ageTier!!)
-        item.valueIsMuted || muted -> Palette.textSecondary
+        item.valueIsMuted || (muted && !item.keepsLevelWhenStale) -> Palette.textSecondary
         item.level == PumpStatusContent.Level.Ok -> Palette.textPrimary
         else -> Palette.level(item.level.shared)
     }
