@@ -73,6 +73,10 @@ class TandemSourceProviderTest {
         var logsStatus = HttpStatusCode.OK
         var retryAfter: String? = null
         var rejectBearer: String? = null
+        /** Answer 400 to any eventCodes filter, as pump-logs once did to eventIds. */
+        var refuseCodes = false
+        /** Other pumps on the account: id, lastUploadDate, maxDateOfEvents. */
+        val otherPumps = mutableListOf<Triple<String, String?, String?>>()
         /** Pump clock minus UTC; estimatedDateTime is the event's real UTC time. */
         var clockOffset: Duration = (-4).hours
         val requests = mutableListOf<HttpRequestData>()
@@ -80,6 +84,8 @@ class TandemSourceProviderTest {
         val profileRequests get() = requests.filter { it.url.encodedPath.contains("/bff/pumper/") }
         val tokenRequests get() = requests.filter { it.url.encodedPath.endsWith("/connect/token") }
         val ranges get() = logRequests.map { it.url.parameters["startDate"]!! to it.url.parameters["endDate"]!! }
+        /** The eventCodes each pump-logs request sent, or null for none. */
+        val codes get() = logRequests.map { r -> r.url.parameters["eventCodes"]?.split(',')?.map { it.toInt() }?.toSet() }
     }
 
     private fun FakeSource.add(code: Int, at: LocalDateTime, props: JsonObject = buildJsonObject {}) {
@@ -125,6 +131,14 @@ class TandemSourceProviderTest {
                     put("details", buildJsonObject { put("reminders", buildJsonObject { put("siteChangeDays", 3) }) })
                 })
             })
+            f.otherPumps.forEach { (id, upload, max) ->
+                add(buildJsonObject {
+                    put("assignmentId", id)
+                    put("modelNumber", "1004000")
+                    upload?.let { put("lastUploadDate", it) }
+                    max?.let { put("maxDateOfEvents", it) }
+                })
+            }
         })
     }.toString()
 
@@ -151,6 +165,7 @@ class TandemSourceProviderTest {
                     val q = req.url.parameters
                     when {
                         q["eventIds"] != null -> respond("""{"success":false,"error":{"name":"ZodError"}}""", HttpStatusCode.BadRequest, json)
+                        q["eventCodes"] != null && f.refuseCodes -> respond("""{"status":400,"detail":"eventCodes"}""", HttpStatusCode.BadRequest, json)
                         f.logsStatus != HttpStatusCode.OK -> respond(
                             "{}", f.logsStatus,
                             f.retryAfter?.let { headersOf(HttpHeaders.RetryAfter, it) } ?: headersOf(),
@@ -158,7 +173,9 @@ class TandemSourceProviderTest {
                         else -> {
                             val start = q["startDate"]!!.trimEnd('Z')
                             val end = q["endDate"]!!.trimEnd('Z')
+                            val wanted = q["eventCodes"]?.split(',')?.map { it.toInt() }?.toSet()
                             val served = f.events.filter { it["pumpDateTime"]!!.jsonPrimitive.content.let { t -> t >= start && t <= end } }
+                                .filter { wanted == null || it["eventCode"]!!.jsonPrimitive.content.toInt() in wanted }
                             respond(buildJsonObject { put("events", JsonArray(served)); put("clockChanges", JsonArray(emptyList())) }.toString(), HttpStatusCode.OK, json)
                         }
                     }
@@ -205,8 +222,8 @@ class TandemSourceProviderTest {
         assertEquals(5.minutes, p.policy.learnedCadence)
         // spread not learned yet (3 gaps): the first look is mid-window, 5:00 + 0:15
         assertEquals(Instant.parse(f.lastUpload!!) + 5.minutes + 15.seconds, p.policy.nextPollAt())
-        // the 7-day pull and the sensor lookback, then one small pull per upload
-        assertEquals(5, f.logRequests.size)
+        // the two 7-day pulls and the sensor lookback, then one small pull per upload
+        assertEquals(6, f.logRequests.size)
 
         val relaunched = build(f, policy = pumpPolicy(), cache = cache)
         relaunched.connect()
@@ -312,6 +329,12 @@ class TandemSourceProviderTest {
 
     private fun windowDate() = (now - 7.days).toLocalDateTime(TimeZone.UTC).date.toString()
 
+    /** Where the full pull's day of every type starts, pump-local. */
+    private fun recentStart() = iso((now - 26.hours).toLocalDateTime(zone)) + "Z"
+
+    private val kept = com.pumpdash.core.tandem.PumpLogEvent.KEPT_CODES
+    private val longHistory = com.pumpdash.core.tandem.PumpLogEvent.LONG_HISTORY_CODES
+
     // --- profile and first pull -----------------------------------------------
 
     @Test
@@ -320,14 +343,17 @@ class TandemSourceProviderTest {
         val p = build(f)
         val state = p.connect()!!
         assertEquals(1, f.profileRequests.size)
-        // the 7-day window holds no sensor start (it is 9 days old), so days 8 to 12 follow
-        assertEquals(2, f.logRequests.size)
+        // days 2 to 7 without the short-history types, the last 26 hours of every
+        // type, then days 8 to 12 for sensor events alone (the start is 9 days old)
+        assertEquals(3, f.logRequests.size)
         val q = f.logRequests[0].url.parameters
         assertEquals(null, q["eventIds"])
         assertEquals("P1", q["pumperId"])
-        assertEquals("${windowDate()}T00:00:00Z", q["startDate"])
-        assertEquals("2026-08-18T23:59:59Z", q["endDate"])
-        assertEquals("${lookbackDate()}T00:00:00Z" to "${windowDate()}T00:00:00Z", f.ranges[1])
+        assertEquals("${windowDate()}T00:00:00Z" to recentStart(), f.ranges[0])
+        assertEquals(recentStart() to "2026-08-18T23:59:59Z", f.ranges[1])
+        assertEquals("${lookbackDate()}T00:00:00Z" to "${windowDate()}T00:00:00Z", f.ranges[2])
+        assertEquals(listOf(longHistory, kept, setOf(394, 447)), f.codes)
+        assertFalse(279 in longHistory || 399 in longHistory)
         assertTrue(f.logRequests[0].url.encodedPath.endsWith("/pump-logs/dev-1"))
         assertEquals("PumpDash/1.0", f.logRequests[0].headers[HttpHeaders.UserAgent])
 
@@ -350,7 +376,7 @@ class TandemSourceProviderTest {
         p.poll()
         now += 15.minutes
         p.poll()
-        assertEquals(2, f.logRequests.size)
+        assertEquals(3, f.logRequests.size)
         assertEquals(3, f.profileRequests.size)
     }
 
@@ -363,7 +389,7 @@ class TandemSourceProviderTest {
         }
         val p = build(f)
         val i = p.interpretation(p.connect()!!)
-        assertEquals(1, f.logRequests.size)
+        assertEquals(2, f.logRequests.size)
         assertNotNull(i.status.cgmSessionStart)
     }
 
@@ -382,9 +408,10 @@ class TandemSourceProviderTest {
         f.add(20, pumpNow().plus(-(40.minutes)), buildJsonObject { put("bolusId", 7); put("insulinDelivered", 1.5); put("completionStatus", 3) })
         val incremental = p.poll()
 
-        assertEquals(3, f.logRequests.size)
-        assertEquals(iso(newestCached.plus(-(30.minutes))) + "Z", f.ranges[2].first)
-        val served = f.events.count { it["pumpDateTime"]!!.jsonPrimitive.content.let { t -> t >= f.ranges[2].first.trimEnd('Z') } }
+        assertEquals(4, f.logRequests.size)
+        assertEquals(iso(newestCached.plus(-(30.minutes))) + "Z", f.ranges[3].first)
+        assertEquals(kept, f.codes[3])
+        val served = f.events.count { it["pumpDateTime"]!!.jsonPrimitive.content.let { t -> t >= f.ranges[3].first.trimEnd('Z') } }
         assertTrue(served < f.events.size / 20, "incremental served $served of ${f.events.size}")
         assertTrue(f.events.size > mark)
 
@@ -413,6 +440,12 @@ class TandemSourceProviderTest {
         val old = (state["events"] as JsonArray).map { it as JsonObject }.filter { it["pumpDateTime"]!!.jsonPrimitive.content < windowDate() }
         assertTrue(old.all { it["eventCode"]!!.jsonPrimitive.content == "394" }, "${old.size} old events kept")
         assertNotNull(p.interpretation(state).status.cgmSessionStart)
+        // the basal-rate and pump CGM streams are kept for 26 hours only
+        val shortFrom = iso((now - 26.hours).toLocalDateTime(zone))
+        val oldShort = (state["events"] as JsonArray).map { it as JsonObject }
+            .filter { it["eventCode"]!!.jsonPrimitive.content in setOf("279", "399") && it["pumpDateTime"]!!.jsonPrimitive.content < shortFrom }
+        assertEquals(0, oldShort.size)
+        assertTrue(later.indices.all { f.codes[firstPulls + it] == kept })
     }
 
     @Test
@@ -423,7 +456,7 @@ class TandemSourceProviderTest {
         now += 8.days
         f.stream(pumpNow().plus(-(1.hours)), pumpNow())
         p.poll()
-        assertEquals("${windowDate()}T00:00:00Z", f.ranges[2].first)
+        assertEquals("${windowDate()}T00:00:00Z", f.ranges[3].first)
     }
 
     @Test
@@ -435,8 +468,8 @@ class TandemSourceProviderTest {
         now += 3.days
         f.stream(pumpNow().plus(-(3.days)), pumpNow())
         p.poll()
-        assertEquals(3, f.logRequests.size)
-        assertEquals(iso(newestCached.plus(-(30.minutes))) + "Z", f.ranges[2].first)
+        assertEquals(4, f.logRequests.size)
+        assertEquals(iso(newestCached.plus(-(30.minutes))) + "Z", f.ranges[3].first)
     }
 
     @Test
@@ -445,56 +478,32 @@ class TandemSourceProviderTest {
         val p = build(f)
         p.connect()
         val newestCached = LocalDateTime.parse(f.events.last()["pumpDateTime"]!!.jsonPrimitive.content)
-        fun bump() { f.maxDate = f.maxDate + "0" } // the profile moved, the log did not
+        // the profile moved, the log did not, and its newest is no later than what is held
+        fun bump() { f.maxDate = f.maxDate + "0" }
         now += 5.minutes; bump(); p.poll()
-        assertEquals(4, f.logRequests.size) // small pull, then one wide check
-        assertEquals(iso(newestCached.plus(-(26.hours))) + "Z", f.ranges[3].first)
+        assertEquals(5, f.logRequests.size) // small pull, then one wide check
+        assertEquals(iso(newestCached.plus(-(26.hours))) + "Z", f.ranges[4].first)
         now += 5.minutes; bump(); p.poll()
-        assertEquals(5, f.logRequests.size) // within the hour: small pull only
+        assertEquals(6, f.logRequests.size) // within the hour: small pull only
         now += 61.minutes; bump(); p.poll()
-        assertEquals(7, f.logRequests.size) // a second wide check, which also finds nothing
-        assertTrue(p.debugEventSummary().contains("Repairs: off"))
+        assertEquals(8, f.logRequests.size) // a second wide check, which also finds nothing
+        assertTrue(p.debugEventSummary().contains("wide checks off"))
         now += 61.minutes; bump(); p.poll()
-        assertEquals(8, f.logRequests.size) // off for good: small pulls only
-        assertTrue(f.ranges.none { it.first.startsWith(windowDate()) && it != f.ranges[0] })
+        assertEquals(9, f.logRequests.size) // off for good: small pulls only
+        assertTrue(f.ranges.drop(3).none { it.first.startsWith(windowDate()) })
     }
 
     @Test
-    fun aMissingSequenceNumberGetsOneRepairPull() = runTest {
+    fun anUploadOfOnlyFilteredTypesDoesNotLookWider() = runTest {
         val f = stocked()
         val p = build(f)
         p.connect()
+        // an alert (code 4, not read by the app) is the upload's only new event
         now += 5.minutes
-        f.stream(pumpNow().plus(-(5.minutes)), pumpNow())
-        // Tandem is missing one event from the middle of this upload
-        val missing = f.events[f.events.size - 2]
-        f.events.remove(missing)
+        f.add(4, pumpNow().plus(-(1.minutes)), buildJsonObject { put("alertId", 2) })
         p.poll()
-        assertEquals(4, f.logRequests.size) // the small pull, then a repair
-        val newest = LocalDateTime.parse(f.events.last()["pumpDateTime"]!!.jsonPrimitive.content)
-        assertEquals(iso(newest.plus(-(2.hours))) + "Z", f.ranges[3].first)
-        assertTrue(f.logRequests[3].url.encodedPath.endsWith("/pump-logs/dev-1"))
-        val text = p.debugEventSummary()
-        assertTrue(text.contains("seen this run: 1; repair pulls this run: 1"), text)
-        assertTrue(text.contains("repair 1 /"), text)
-
-        // the event arrives late and the next gap comes within the hour: no second repair
-        f.events += missing
-        now += 5.minutes
-        f.stream(pumpNow().plus(-(5.minutes)), pumpNow())
-        f.events.removeAt(f.events.size - 2)
-        p.poll()
-        assertEquals(5, f.logRequests.size)
-    }
-
-    @Test
-    fun findGapsLooksOnlyPastWhatIsHeld() {
-        assertEquals(emptyList(), TandemSourceProvider.findGaps(listOf(5L, 6L, 7L), prevMax = 6))
-        assertEquals(listOf(7L..8L), TandemSourceProvider.findGaps(listOf(3L, 5L, 9L, 10L), prevMax = 6))
-        assertEquals(listOf(11L..11L), TandemSourceProvider.findGaps(listOf(10L, 12L), prevMax = 10))
-        // holes among events already held were checked when they first came
-        assertEquals(emptyList(), TandemSourceProvider.findGaps(listOf(1L, 4L, 8L, 9L), prevMax = 8))
-        assertEquals(listOf(2L..3L), TandemSourceProvider.findGaps(listOf(1L, 4L), prevMax = -1))
+        assertEquals(4, f.logRequests.size) // the small pull only
+        assertTrue(p.debugEventSummary().contains("Wide checks this run: 0"))
     }
 
     @Test
@@ -506,8 +515,9 @@ class TandemSourceProviderTest {
         f.stream(pumpNow().plus(-(60.minutes)), pumpNow().plus(-(30.minutes)))
         f.add(13, pumpNow().plus(-(35.minutes)), buildJsonObject { put("timePrior", 1); put("timeAfter", 2) })
         p.poll()
-        assertEquals(4, f.logRequests.size)
-        assertEquals(iso(pumpNow().plus(-(35.minutes)).plus(-(26.hours))) + "Z", f.ranges[3].first)
+        assertEquals(5, f.logRequests.size)
+        assertEquals(iso(pumpNow().plus(-(35.minutes)).plus(-(26.hours))) + "Z", f.ranges[4].first)
+        assertEquals(kept, f.codes[4])
     }
 
     @Test
@@ -547,8 +557,8 @@ class TandemSourceProviderTest {
         f.device = "dev-2"
         f.stream(pumpNow().plus(-(30.minutes)), pumpNow())
         p.poll()
-        assertEquals("${windowDate()}T00:00:00Z", f.ranges[2].first)
-        assertTrue(f.logRequests[2].url.encodedPath.endsWith("/pump-logs/dev-2"))
+        assertEquals("${windowDate()}T00:00:00Z", f.ranges[3].first)
+        assertTrue(f.logRequests[3].url.encodedPath.endsWith("/pump-logs/dev-2"))
     }
 
     // --- upload cadence ----------------------------------------------------------
@@ -568,14 +578,14 @@ class TandemSourceProviderTest {
         f.lastUpload = (now - 1.minutes).toString()
         p.poll()
         assertEquals(Instant.parse(first).toString(), p.policy.summary()["lastUploadAt"]!!.jsonPrimitive.content)
-        assertEquals(2, f.logRequests.size)
+        assertEquals(3, f.logRequests.size)
 
         now += 30.minutes
         f.stream(pumpNow().plus(-(20.minutes)), pumpNow())
         f.lastUpload = (now - 1.minutes).toString()
         p.poll()
         assertEquals(f.lastUpload, p.policy.summary()["lastUploadAt"]!!.jsonPrimitive.content)
-        assertEquals(3, f.logRequests.size)
+        assertEquals(4, f.logRequests.size)
     }
 
     @Test
@@ -587,8 +597,84 @@ class TandemSourceProviderTest {
         f.logsStatus = HttpStatusCode.OK
         now += 10.minutes
         val s = p.poll()
-        assertEquals(3, f.logRequests.size) // the failed pull, then the 7-day pull and the sensor lookback
+        assertEquals(4, f.logRequests.size) // the failed pull, then the two 7-day pulls and the sensor lookback
         assertTrue((s["events"] as JsonArray).isNotEmpty())
+    }
+
+    // --- eventCodes filter -------------------------------------------------------
+
+    @Test
+    fun aRefusedFilterFallsBackOnceAndStaysOff() = runTest {
+        val f = stocked()
+        f.refuseCodes = true
+        val p = build(f)
+        val state = p.connect()!!
+        // the first pull is refused with its filter, then retried without it
+        assertEquals(longHistory, f.codes[0])
+        assertEquals(null, f.codes[1])
+        assertTrue(f.codes.drop(1).all { it == null }, "${f.codes}")
+        // narrowed here instead: nothing the app does not read, and no short-history types from days 2 to 7
+        val events = (state["events"] as JsonArray).map { it as JsonObject }
+        assertTrue(events.none { it["eventCode"]!!.jsonPrimitive.content == "219" })
+        assertTrue(p.debugEventSummary().contains("refused by Tandem this run"))
+        assertNotNull(p.interpretation(state).status.cgmSessionStart)
+    }
+
+    // --- only the pump in use ---------------------------------------------------
+
+    @Test
+    fun twoPumpsUploadingSideBySideDoNotFlipBackAndForth() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        val firstPulls = f.logRequests.size
+        // a loaner uploads too, a minute after the pump in use, every check
+        repeat(6) {
+            now += 5.minutes
+            f.stream(pumpNow().plus(-(5.minutes)), pumpNow())
+            f.otherPumps.clear()
+            f.otherPumps += Triple("dev-2", (now + 1.minutes).toString(), iso(pumpNow()))
+            p.poll()
+        }
+        assertTrue(f.logRequests.drop(firstPulls).all { it.url.encodedPath.endsWith("/pump-logs/dev-1") })
+        assertTrue(f.ranges.drop(firstPulls).none { it.first.startsWith(windowDate()) }, "no full pull")
+        assertTrue(p.debugEventSummary().contains("Pump switches this run: 0"))
+    }
+
+    @Test
+    fun aReplacementTakesOverAfterTwoChecksAndOnlyOnceAnHour() = runTest {
+        val f = stocked()
+        val p = build(f)
+        p.connect()
+        val oldUpload = f.lastUpload!!
+        // the replacement starts uploading; the old pump stops
+        fun replacementUploads() {
+            f.otherPumps.clear()
+            f.otherPumps += Triple("dev-2", now.toString(), iso(pumpNow()))
+        }
+        now += 15.minutes; replacementUploads(); p.poll()
+        // first check with the replacement newest: held back, nothing pulled from it
+        assertEquals(3, f.logRequests.size)
+        assertTrue(p.debugEventSummary().contains("held back by the switch guard: 1"))
+        val before = f.logRequests.size
+        now += 3.minutes; replacementUploads(); p.poll()
+        // second check in a row, well ahead: the replacement takes over with a full pull
+        val switched = f.logRequests.drop(before)
+        assertTrue(switched.isNotEmpty() && switched.all { it.url.encodedPath.endsWith("/pump-logs/dev-2") }, "${switched.map { it.url.encodedPath }}")
+        assertEquals("${windowDate()}T00:00:00Z", f.ranges[before].first)
+        assertTrue(p.debugEventSummary().contains("Pump switches this run: 1"))
+
+        // the old pump uploads again within the hour: no second switch yet
+        val afterSwitch = f.logRequests.size
+        repeat(3) {
+            now += 3.minutes
+            f.lastUpload = (now + 20.minutes).toString()
+            f.otherPumps.clear()
+            f.otherPumps += Triple("dev-2", oldUpload, f.maxDate)
+            p.poll()
+        }
+        assertTrue(f.logRequests.drop(afterSwitch).none { it.url.encodedPath.endsWith("/pump-logs/dev-1") })
+        assertTrue(p.debugEventSummary().contains("Pump switches this run: 1"))
     }
 
     // --- failures and auth -------------------------------------------------------
@@ -635,8 +721,8 @@ class TandemSourceProviderTest {
         now += 5.minutes
         val r = p.sync(days = 7)
         // the sensor start is already held, so no lookback this time
-        assertEquals(3, f.logRequests.size)
-        assertEquals("${windowDate()}T00:00:00Z", f.ranges[2].first)
+        assertEquals(5, f.logRequests.size)
+        assertEquals("${windowDate()}T00:00:00Z", f.ranges[3].first)
         assertTrue(r.eventCount > 0)
     }
 

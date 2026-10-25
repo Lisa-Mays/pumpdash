@@ -68,10 +68,10 @@ class TandemTraffic(private val clock: () -> Instant = { Clock.System.now() }) {
 
         const val PROFILE = "profile"
         const val EVENTS = "events"
-        const val FULL = "full 7-day"
+        const val FULL_RECENT = "full, last 26 h"
+        const val FULL = "full, days 2 to 7"
         const val SENSOR_LOOKBACK = "sensor lookback"
         const val CLOCK_WINDOW = "clock window"
-        const val REPAIR = "repair"
         const val WIDE = "wide check"
 
         fun kb(bytes: Long): String =
