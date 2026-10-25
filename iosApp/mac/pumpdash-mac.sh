@@ -62,9 +62,10 @@ fi
 cd "$BUILD_DIR/repo" || fail "No build clone."
 git fetch -q origin --prune || fail "git fetch failed on the Mac (GitHub sign-in?)."
 git cat-file -e "$SHA^{commit}" 2>/dev/null || fail "Commit $SHA is not on GitHub. Run commit.bat first."
-git checkout -q --detach "$SHA" || fail "Could not check out $SHA."
-# -x: leftovers from an earlier patch may be gitignored at this commit. Build caches stay.
+# Clear the previous run first, or the checkout refuses to overwrite its patch.
+# -x: those leftovers may be gitignored at this commit. Build caches stay.
 git reset -q --hard && git clean -fdxq -e build/ -e .gradle/ -e .kotlin/
+git checkout -q --detach "$SHA" || fail "Could not check out $SHA."
 if [ -n "$PATCH" ] && [ -s "$PATCH" ]; then
   git apply --whitespace=nowarn "$PATCH" || fail "Windows' uncommitted changes did not apply."
   echo "Applied uncommitted changes from Windows: $(git status --porcelain | wc -l | tr -d ' ') file(s)."
