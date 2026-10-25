@@ -62,10 +62,17 @@ data class PumpLogEvent(
         val CLOCK_CHANGE_CODES: Set<Int> = setOf(13, 14)
 
         /**
-         * eventCode -> (name, properties kept). pump-logs stopped accepting an
-         * eventIds filter in October 2026 (strict validation, 400 "Unrecognized
-         * key"), so it returns every event type and this map is the client-side
-         * filter. Codes not listed are dropped before caching. 34/35/271 carry
+         * Types only needed for the last day: Control-IQ's basal rate (the
+         * basal chart and the current rate) and the pump's own CGM readings.
+         * About three quarters of the events the app keeps.
+         */
+        val SHORT_HISTORY_CODES: Set<Int> = setOf(279, 399)
+
+        /**
+         * eventCode -> (name, properties kept). Its codes are the eventCodes
+         * filter sent to pump-logs ([KEPT_CODES]), so Tandem only sends these;
+         * codes not listed are also dropped before caching, in case the filter
+         * is ever refused. 34/35/271 carry
          * ibc, the battery percent the pump itself displays. 63 (tubing filled)
          * is left out on purpose: whether insulin remaining should subtract the
          * tubing prime is unconfirmed against the pump screen.
@@ -107,6 +114,12 @@ data class PumpLogEvent(
         )
 
         fun isKept(code: Int?): Boolean = code != null && code in EVENT_MAP
+
+        /** Every type the app reads: the eventCodes list sent with each pull. */
+        val KEPT_CODES: Set<Int> get() = EVENT_MAP.keys
+
+        /** [KEPT_CODES] without [SHORT_HISTORY_CODES]: what is needed from further back than a day. */
+        val LONG_HISTORY_CODES: Set<Int> get() = EVENT_MAP.keys - SHORT_HISTORY_CODES
 
         fun codeOf(raw: JsonObject): Int? = (raw["eventCode"] as? JsonPrimitive)?.longOrNull?.toInt()
 
