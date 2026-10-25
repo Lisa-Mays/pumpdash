@@ -70,6 +70,7 @@ class PumpStatusContent(i: Input) {
         val checkedClockText: String = "",
         /** The shared module's AgeTier for the pump data age: the Pump screen shows its freshness only when Old (red). */
         val pumpDataAgeTier: String = AgeTier.Old.name,
+        val basalIsZero: Boolean = false,
     ) {
         companion object {
             /** The pump fields of a DisplayModel, as they come. */
@@ -84,6 +85,7 @@ class PumpStatusContent(i: Input) {
                 iobAgeTier = d.iobAgeTier,
                 iobAgeText = d.iobAgeText,
                 basalText = d.basalText,
+                basalIsZero = d.basalIsZero,
                 controlIqText = d.controlIqText,
                 userModeText = d.userModeText,
                 lastBolusText = d.lastBolusText,
@@ -149,6 +151,8 @@ class PumpStatusContent(i: Input) {
         val spoken: String,
         /** How old the value's report is, as a colour that replaces the tier and the last-known grey. IOB only. */
         val ageTier: AgeTier? = null,
+        /** Keeps its tier colour when the pump data is old, instead of the last-known grey. Basal at 0 only. */
+        val keepsLevelWhenStale: Boolean = false,
     )
 
     data class ItemGroup(
@@ -217,6 +221,7 @@ class PumpStatusContent(i: Input) {
             estimated: Boolean = false, spokenLabel: String? = null,
             withheld: Boolean = false, unavailableReason: String? = null,
             noTier: Boolean = false, muted: Boolean = false, ageTier: AgeTier? = null,
+            keepsLevelWhenStale: Boolean = false,
         ): Item {
             val available = value != NO_VALUE && !withheld
             val shownValue = if (available) value else NO_VALUE
@@ -236,6 +241,7 @@ class PumpStatusContent(i: Input) {
                 id = id, symbol = symbol, label = label, value = shownValue, available = available,
                 valueIsMuted = !available || muted, detail = shownDetail, level = tier, levelWord = word,
                 estimated = available && estimated, spoken = spoken, ageTier = if (available) ageTier else null,
+                keepsLevelWhenStale = available && keepsLevelWhenStale,
             )
         }
 
@@ -289,7 +295,12 @@ class PumpStatusContent(i: Input) {
             words = "Over 10 min old" to (if (iobTimeKnown) "Over 15 min old" else "Time unknown"),
             ageTier = iobTier,
         )
-        val basal = item("basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText)
+        // No basal going in is red, however old the report.
+        val basal = item(
+            "basal", "chart.line.flattrend.xyaxis", "Basal rate", i.basalText,
+            level = if (i.basalIsZero) "Danger" else "Ok", words = "No basal" to "No basal",
+            keepsLevelWhenStale = i.basalIsZero,
+        )
         // The pump log covers a week: the clock time alone could read as today.
         val bolusDetail = listOf(i.lastBolusDayText, i.lastBolusType).filter { it.isNotEmpty() }.joinToString(" · ")
         val lastBolus = item(

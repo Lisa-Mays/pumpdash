@@ -142,6 +142,57 @@ class PresentationTest {
     }
 
     @Test
+    fun zeroBasalIsRedOnTheTileAndPumpScreenEvenWhenOldButNotOnTheIobCard() {
+        val board = BoardLayout.standard.moving(BoardLayout.Item.Basal, BoardLayout.Place.Top)
+        fun content(d: com.pumpdash.core.dashboard.DisplayModel) = DashboardContent(
+            DashboardContent.Input.from(
+                d, showMmol = false, checkLine = "", problems = emptyList(),
+                showsPump = true, siteShowsDue = false, sensorShowsDue = false, board = board,
+            ) { "t" },
+        )
+        val base = DemoScenario.display(T0, utc, 3).copy(pumpFreshness = "Fresh")
+        val zero = base.copy(basalText = "0 u/h", basalIsZero = true)
+
+        // Running basal: plain, as before.
+        val running = PumpStatusContent(PumpStatusContent.Input.from(base)).item("basal")
+        assertEquals(PumpStatusContent.Level.Ok, running.level)
+        assertEquals(null, running.levelWord)
+        assertEquals(Tone.Normal, content(base).topBar.first { it.id == "basal" }.tone)
+
+        // At 0: red with words on the Pump screen and the tile.
+        val item = PumpStatusContent(PumpStatusContent.Input.from(zero)).item("basal")
+        assertEquals(PumpStatusContent.Level.Danger, item.level)
+        assertEquals("No basal", item.levelWord)
+        assertTrue(item.keepsLevelWhenStale)
+        assertTrue(item.spoken.contains("no basal"), item.spoken)
+        val tile = content(zero).topBar.first { it.id == "basal" }
+        assertEquals(Tone.Critical, tile.tone)
+        assertEquals("No basal", tile.levelWord)
+        // The IOB card's row stays plain.
+        assertEquals(Tone.Normal, content(zero).card(CardID.Iob)!!.rows.first { it.id == "basal" }.tone)
+
+        // Old pump data: everything else goes grey, a 0 basal stays red.
+        val old = zero.copy(pumpFreshness = "Delayed")
+        assertTrue(PumpStatusContent(PumpStatusContent.Input.from(old)).isStale)
+        assertEquals(Tone.Critical, content(old).topBar.first { it.id == "basal" }.tone)
+        assertEquals(Tone.Muted, content(old).topBar.first { it.id == "bolus" }.tone)
+        assertEquals(Tone.Muted, content(old).card(CardID.Iob)!!.rows.first { it.id == "basal" }.tone)
+        assertEquals(Tone.Muted, content(base.copy(pumpFreshness = "Delayed")).topBar.first { it.id == "basal" }.tone)
+    }
+
+    @Test
+    fun displayModelFlagsAZeroBasalRate() {
+        fun model(rate: Double?) = DisplayModelBuilder.build(
+            com.pumpdash.core.model.DashboardSnapshot(pump = com.pumpdash.core.model.PumpStatus(currentBasalRate = rate)),
+            null, T0, utc, 3, true,
+        )
+        assertTrue(model(0.0).basalIsZero)
+        assertEquals("0 u/h", model(0.0).basalText)
+        assertFalse(model(0.45).basalIsZero)
+        assertFalse(model(null).basalIsZero)
+    }
+
+    @Test
     fun pumpAgeColoursFollowTheUploadRhythm() {
         assertEquals(DashboardContent.AgeLimits(10, 20), DashboardContent.pumpAgeLimits(5))
         assertEquals(DashboardContent.AgeLimits(75, 90), DashboardContent.pumpAgeLimits(60))
