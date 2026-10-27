@@ -621,10 +621,16 @@ fun LabeledRow(label: String, value: String, valueColor: Color = Palette.textSec
 
 /** A row that opens a page: its title and a chevron. */
 @Composable
-fun LinkRow(title: String, color: Color = Palette.textPrimary, chevron: Boolean = true, enabled: Boolean = true, onClick: () -> Unit) {
+fun LinkRow(
+    title: String, color: Color = Palette.textPrimary, chevron: Boolean = true, enabled: Boolean = true,
+    /** An icon at the end instead of the chevron, such as the arrow for a link that leaves the app. */
+    trailingSymbol: String? = null,
+    onClick: () -> Unit,
+) {
     Row(Modifier.listRow(onClick, enabled), verticalAlignment = Alignment.CenterVertically) {
         RoleText(title, TextRole.Body, Modifier.weight(1f), color = if (enabled) color else Palette.textTertiary)
-        if (chevron) Icon(Symbols.of("chevron.right"), null, Modifier.size(20.dp), tint = Palette.textTertiary)
+        if (trailingSymbol != null) Icon(Symbols.of(trailingSymbol), null, Modifier.size(18.dp), tint = if (enabled) color else Palette.textTertiary)
+        else if (chevron) Icon(Symbols.of("chevron.right"), null, Modifier.size(20.dp), tint = Palette.textTertiary)
     }
 }
 

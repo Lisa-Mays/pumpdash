@@ -126,8 +126,8 @@ class GlucoseHeroContent(i: Input) {
         }
 
         // The shared module decides when a trend exists; the hero follows that
-        // decision exactly. The delta follows the chosen unit.
-        val deltaShown = if (i.showMmol) i.deltaMmolText else i.deltaText
+        // decision exactly. The delta follows the chosen unit, with a true minus sign.
+        val deltaShown = (if (i.showMmol) i.deltaMmolText else i.deltaText).trueMinus()
         val hasTrend = i.trendText.isNotEmpty() && i.trendLevel != UNKNOWN_TREND
         trendLine = when {
             !hasReading -> if (anyReading) "No recent reading" else "No reading"
@@ -142,7 +142,7 @@ class GlucoseHeroContent(i: Input) {
         clockLine = if (i.readingClockText.isEmpty()) "" else "Reading taken at ${i.readingClockText}"
         checkLine = if (i.pumpCheckedText.isEmpty()) "" else "Pump data checked ${i.pumpCheckedText}"
         val summaryShown = if (i.showMmol) i.summaryMmolText else i.summaryText
-        summary = if (hasReading) summaryShown else ""
+        summary = if (hasReading) summaryShown.trueMinus() else ""
         spokenSummary = speakable(
             summary
                 .replace(" • ", ", ")
@@ -209,3 +209,6 @@ class GlucoseHeroContent(i: Input) {
 
 /** Which way a trend arrow points. Drawn once, or twice for the CGM double arrow. */
 enum class ArrowDirection { Up, UpRight, Right, DownRight, Down }
+
+/** A minus before a number as a true minus sign (−5), not a hyphen. */
+private fun String.trueMinus(): String = replace(Regex("-(?=\\d)"), "\u2212")

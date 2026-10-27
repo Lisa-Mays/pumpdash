@@ -50,6 +50,11 @@ struct GlucoseHeroContent: Equatable {
     static let noValue = "---"
     static let unknownTrend = "Unknown"
 
+    /// A minus before a number as a true minus sign (−5), not a hyphen.
+    static func trueMinus(_ text: String) -> String {
+        text.replacingOccurrences(of: "-(?=\\d)", with: "\u{2212}", options: .regularExpression)
+    }
+
     let value: String
     let unit: String
     /// A current-enough reading is shown as the value. False with no reading,
@@ -115,8 +120,8 @@ struct GlucoseHeroContent: Equatable {
         // once the reading itself is stale, and keeps it for a recent reading
         // whose link is down. The hero follows that decision exactly.
         // The delta beside the trend follows the chosen unit, so it never reads
-        // "+5 mg/dL" next to a mmol/L number.
-        let deltaShown = i.showMmol ? i.deltaMmolText : i.deltaText
+        // "+5 mg/dL" next to a mmol/L number. A falling delta gets a true minus sign.
+        let deltaShown = Self.trueMinus(i.showMmol ? i.deltaMmolText : i.deltaText)
         let hasTrend = !i.trendText.isEmpty && i.trendLevel != Self.unknownTrend
         if !hasReading {
             trendLine = anyReading ? "No recent reading" : "No reading"
@@ -137,7 +142,7 @@ struct GlucoseHeroContent: Equatable {
         clockLine = i.readingClockText.isEmpty ? "" : "Reading taken at \(i.readingClockText)"
         checkLine = i.pumpCheckedText.isEmpty ? "" : "Pump data checked \(i.pumpCheckedText)"
         let summaryShown = i.showMmol ? i.summaryMmolText : i.summaryText
-        summary = hasReading ? summaryShown : ""
+        summary = hasReading ? Self.trueMinus(summaryShown) : ""
         spokenSummary = Self.speakable(summary
             .replacingOccurrences(of: " • ", with: ", ")
             .replacingOccurrences(of: " u IOB (est.)", with: " units insulin on board, estimated")

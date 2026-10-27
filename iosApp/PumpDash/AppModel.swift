@@ -53,27 +53,56 @@ final class AppModel: ObservableObject {
         return dexcomConfigured || dexcomStepDone ? .dashboard : .connectDexcom
     }
 
-    let stack: PumpDashStack
+    private(set) var stack: PumpDashStack
     /// The Tandem region the stack was built for; a change in Settings applies on restart.
-    let tandemRegionInUse: String
+    @Published private(set) var tandemRegionInUse: String
 
     private var minuteTimer: Timer?
     private var inFlight = false
 
     init() {
-        tandemRegionInUse = PumpDashConfig.tandemRegion
-        stack = PumpDashStack(
-            regionId: tandemRegionInUse,
+        let region = PumpDashConfig.tandemRegion
+        tandemRegionInUse = region
+        stack = Self.makeStack(region: region)
+        configureStack()
+        Task { await bootstrap() }
+    }
+
+    private static func makeStack(region: String) -> PumpDashStack {
+        PumpDashStack(
+            regionId: region,
             keychainGroup: PumpDashConfig.keychainGroup,
             appGroup: PumpDashConfig.appGroup,
             userAgent: PumpDashConfig.userAgent,
             pumpZoneId: nil
         )
-        // Before anything is shown or fetched, so a demo never flashes real data.
+    }
+
+    /// Before anything is shown or fetched, so a demo never flashes real data.
+    private func configureStack() {
         stack.demoMode = demoMode
         stack.siteChangeDays = Int32(siteChangeDays)
         stack.sensorDays = Int32(sensorDays)
-        Task { await bootstrap() }
+    }
+
+    /// Settings' Restart now after a region change: the stack is built for one
+    /// region, so the old one stops and a new one starts the way launch does.
+    func restartForRegion() {
+        let region = PumpDashConfig.tandemRegion
+        guard region != tandemRegionInUse else { return }
+        stack.stopBackground()
+        minuteTimer?.invalidate()
+        minuteTimer = nil
+        tandemRegionInUse = region
+        stack = Self.makeStack(region: region)
+        configureStack()
+        Task {
+            display = try? await stack.loadCached()
+            await refreshAccountState()
+            startBackground()
+            startMinuteTimer()
+            await refreshOnOpen()
+        }
     }
 
     // MARK: lifecycle
