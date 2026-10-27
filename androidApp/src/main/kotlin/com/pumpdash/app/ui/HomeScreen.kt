@@ -59,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -190,6 +192,15 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     var menuFor by remember { mutableStateOf<CardID?>(null) }
     var sheetCard by remember { mutableStateOf<CardID?>(null) }
 
+    // Edit Home: arranging the board and the cards in place. Done (in the bar) or Back leaves it.
+    val editing = state.editingHome
+    BackHandler(enabled = editing) { vm.setEditingHome(false) }
+    val haptics = LocalHapticFeedback.current
+    val cardDrag = rememberListDrag(listState)
+    val boardDrag = remember { BoardDrag() }
+    val boardLayout = remember(state.boardLayout) { BoardLayout.parse(state.boardLayout) }
+    val homeEdit: HomeEdit? = if (editing) HomeEdit(content, boardLayout, boardDrag) { vm.setBoardLayout(it.stored) } else null
+
     // Item positions, for scrolling to a card.
     val banners = (if (state.tandemNeedsSignIn) 1 else 0) + (if (state.dexcomNeedsSignIn) 1 else 0) + state.problems.size
     val boardIndex = banners + (if (nothingConnected) 1 else 0)
@@ -198,6 +209,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     fun firstCardIndex() = if (arrangement == ScreenLayout.Arrangement.Columns) 1 else boardIndex + 2
 
     fun open(id: CardID) {
+        if (editing) return
         // A hidden card opens in a sheet; so does every card in tabletop, where the cards are off screen.
         if (layout.isHidden(id) || arrangement == ScreenLayout.Arrangement.Tabletop) {
             sheetCard = id
@@ -220,6 +232,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     }
 
     fun changeLayout(next: CardLayout) = vm.setCardsLayout(next.stored)
+    cardDrag.keys = shown.map { it.id.raw }
+    val moveCard: (Any, Int) -> Unit = { key, to -> CardID.of(key as String)?.let { changeLayout(layout.movingShownTo(it, to, present)) } }
 
     val showsReturn by remember { derivedStateOf { listState.firstVisibleItemIndex > boardIndex } }
 
@@ -245,53 +259,99 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
 
     fun LazyListScope.detailItems() {
         item("details") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier
-                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                        .clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) }
-                        .semantics { contentDescription = "Edit cards" },
-                    contentAlignment = Alignment.Center,
-                ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
             }
         }
 
         shown.forEach { card ->
             item(card.id.raw) {
-                // Moving or hiding a card animates, as on the iPhone.
-                Box(Modifier.animateItem()) {
-                    DetailCard(
-                        card = card,
-                        expanded = card.id.raw in expanded,
-                        highlighted = highlighted == card.id,
-                        onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
-                        onLongPress = { menuFor = card.id },
-                    )
-                    CardMenu(
-                        open = menuFor == card.id,
-                        onDismiss = { menuFor = null },
-                        canUp = layout.canMove(card.id, -1, present),
-                        canDown = layout.canMove(card.id, 1, present),
-                        onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
-                        onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
-                        onHide = { changeLayout(layout.withHidden(card.id, true)) },
-                        onEdit = { vm.showCardEditor(fromHome = true) },
-                    )
+                val key = card.id.raw
+                val at = shown.indexOf(card)
+                if (editing) {
+                    // The header alone, following the finger: at once from the handle, after a long press anywhere else.
+                    // A tap opens its menu.
+                    Box(
+                        Modifier
+                            .then(if (cardDrag.key == key) Modifier else Modifier.animateItem())
+                            .dragged(cardDrag, key)
+                            .clickable(role = Role.Button) { menuFor = card.id }
+                            .dragSource(cardDrag, key, haptics, afterLongPress = true, onMove = moveCard)
+                            .editActions(
+                                label = "${card.title} card, editing",
+                                canUp = at > 0, canDown = at < shown.size - 1,
+                                onUp = { moveCard(key, at - 1) }, onDown = { moveCard(key, at + 1) },
+                                onRemove = { changeLayout(layout.withHidden(card.id, true)) },
+                            ),
+                    ) {
+                        DetailCard(
+                            card = card, expanded = false, highlighted = false,
+                            onRemove = { changeLayout(layout.withHidden(card.id, true)) },
+                            handle = Modifier.dragSource(cardDrag, key, haptics, afterLongPress = false, onMove = moveCard),
+                        )
+                        CardEditMenu(
+                            open = menuFor == card.id,
+                            onDismiss = { menuFor = null },
+                            canUp = at > 0, canDown = at < shown.size - 1,
+                            onUp = { moveCard(key, at - 1) }, onDown = { moveCard(key, at + 1) },
+                            onRemove = { changeLayout(layout.withHidden(card.id, true)) },
+                        )
+                    }
+                } else {
+                    // Moving or hiding a card animates, as on the iPhone.
+                    Box(Modifier.animateItem()) {
+                        DetailCard(
+                            card = card,
+                            expanded = key in expanded,
+                            highlighted = highlighted == card.id,
+                            onToggle = { expanded = if (key in expanded) expanded - key else expanded + key },
+                            onLongPress = { menuFor = card.id },
+                        )
+                        CardMenu(
+                            open = menuFor == card.id,
+                            onDismiss = { menuFor = null },
+                            canUp = layout.canMove(card.id, -1, present),
+                            canDown = layout.canMove(card.id, 1, present),
+                            onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
+                            onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
+                            onHide = { changeLayout(layout.withHidden(card.id, true)) },
+                            onEdit = { vm.setEditingHome(true) },
+                        )
+                    }
                 }
             }
         }
 
-        if (hiddenCount > 0) item("hidden") {
+        if (editing) item("add-card") {
+            val choices = layout.hiddenCards(present).map { it.raw to (content.card(it)?.title ?: it.title) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                AddButton("a card", choices) { raw -> CardID.of(raw)?.let { changeLayout(layout.withHidden(it, false)) } }
+            }
+        }
+        if (editing) item("reset-home") {
+            var confirmReset by remember { mutableStateOf(false) }
+            val standard = layout.isStandard && BoardLayout.parse(state.boardLayout).isStandard
+            if (confirmReset) {
+                ResetHomeDialog(onDismiss = { confirmReset = false }) {
+                    vm.setBoardLayout(BoardLayout.standard.stored)
+                    vm.setCardsLayout(CardLayout.standard.stored)
+                }
+            }
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !standard, role = Role.Button) { confirmReset = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Reset to default", color = if (standard) Palette.textTertiary else Palette.accent, style = Type.of(Type.callout))
+            }
+        } else if (hiddenCount > 0) item("hidden") {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) },
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { vm.setEditingHome(true) },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconLabel(
-                    if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
-                    "eye.slash", TextRole.Callout, color = Palette.accent,
+                    if (hiddenCount == 1) "1 card hidden · Edit Home" else "$hiddenCount cards hidden · Edit Home",
+                    "minus.circle", TextRole.Callout, color = Palette.accent,
                 )
             }
         }
@@ -318,7 +378,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
                 verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
             ) {
                 bannerItems()
-                item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp) }
+                item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp, homeEdit) }
                 detailItems()
             }
             // Wide or open: the board on the left, the cards on the right.
@@ -329,7 +389,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
                     verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
                 ) {
                     bannerItems()
-                    item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp) }
+                    item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp, homeEdit) }
                 }
                 LazyColumn(
                     state = listState,
@@ -350,8 +410,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
                     bannerItems()
                     item("glance") {
                         Column(Modifier.fillMaxWidth()) {
-                            Glance(state, d, content, ::open, ::toggleTile)
-                            BottomBar(content, ::open, ::toggleTile)
+                            Glance(state, d, content, ::open, ::toggleTile, homeEdit)
+                            BottomBar(content, ::open, ::toggleTile, homeEdit)
                         }
                     }
                 }
@@ -418,25 +478,67 @@ private fun Board(
     toggle: (String) -> Unit,
     vm: AppViewModel,
     chartHeight: Dp = 150.dp,
+    edit: HomeEdit? = null,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Glance(state, d, c, open, toggle)
+        Glance(state, d, c, open, toggle, edit)
         BoardChart(state, d, c, open, vm, chartHeight, Modifier.padding(bottom = Spacing.s))
-        BottomBar(c, open, toggle)
+        BottomBar(c, open, toggle, edit)
     }
+}
+
+/**
+ * Edit Home's hold on the board: the items of each place by their ids, so a
+ * drag, a remove or a move can change the saved layout. The content's lists
+ * follow the layout's places item for item, so the two zip together.
+ */
+class HomeEdit(c: DashboardContent, val layout: BoardLayout, val drag: BoardDrag, val change: (BoardLayout) -> Unit) {
+    private val itemOf: Map<String, BoardLayout.Item> = buildMap {
+        layout.items(BoardLayout.Place.Large).zip(c.largeTiles).forEach { (item, o) -> put(o.id, item) }
+        layout.items(BoardLayout.Place.Top).zip(c.topBar).forEach { (item, o) -> put(o.id, item) }
+        layout.items(BoardLayout.Place.Bottom).zip(c.bottomBar).forEach { (item, o) -> put(o.id, item) }
+    }
+
+    /** What Add offers: every item not on Home. */
+    val addable: List<Pair<String, String>> get() = layout.addable().map { it.raw to it.title }
+
+    fun add(raw: String, to: BoardLayout.Place) = BoardLayout.Item.of(raw)?.let { change(layout.moving(it, to)) }
+
+    fun forPlace(place: BoardLayout.Place, items: List<DashboardContent.OverviewItem>) = BoardEdit(
+        drag = drag,
+        keys = { items.map { it.id } },
+        onMove = { id, to -> itemOf[id]?.let { change(layout.movingWithinTo(it, to)) } },
+        onRemove = { id -> itemOf[id]?.let { change(layout.moving(it, BoardLayout.Place.Hidden)) } },
+        otherPlaces = { id ->
+            BoardLayout.Place.entries.filter { it != place && it != BoardLayout.Place.Hidden }.map { it.raw to it.title.lowercase() }
+        },
+        onMoveTo = { id, raw -> val item = itemOf[id]; val p = BoardLayout.Place.of(raw); if (item != null && p != null) change(layout.moving(item, p)) },
+        label = { id -> itemOf[id]?.title ?: id },
+    )
 }
 
 /** The large tiles, the top bar and the glucose reading. */
 @Composable
-private fun Glance(state: UiState, d: DisplayModel, c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit) {
+private fun Glance(state: UiState, d: DisplayModel, c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit, edit: HomeEdit? = null) {
     Column(Modifier.fillMaxWidth()) {
         if (c.largeTiles.isNotEmpty()) {
-            GlanceTiles(c.largeTiles, open, Modifier.padding(bottom = Spacing.xs), onToggle = toggle)
+            GlanceTiles(c.largeTiles, open, Modifier.padding(bottom = Spacing.xs), onToggle = toggle, edit = edit?.forPlace(BoardLayout.Place.Large, c.largeTiles))
         }
+        if (edit != null) AddRow("Large tiles", edit, BoardLayout.Place.Large)
         if (c.topBar.isNotEmpty()) {
-            BarStack(c.topBar, open, Modifier.barRule(top = false).padding(bottom = Spacing.xs), onToggle = toggle)
+            BarStack(c.topBar, open, Modifier.barRule(top = false).padding(bottom = Spacing.xs), onToggle = toggle, edit = edit?.forPlace(BoardLayout.Place.Top, c.topBar))
         }
+        if (edit != null) AddRow("Top bar", edit, BoardLayout.Place.Top)
         GlucoseHero(d, state.showMmol, onOpen = { open(CardID.Glucose) }, modifier = Modifier.padding(vertical = Spacing.s))
+    }
+}
+
+/** A section's name and its Add button while editing, so an empty section can still be filled. */
+@Composable
+private fun AddRow(title: String, edit: HomeEdit, place: BoardLayout.Place) {
+    Row(Modifier.fillMaxWidth().padding(bottom = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+        RoleText(title, TextRole.Label, Modifier.weight(1f))
+        AddButton("to $title", edit.addable) { edit.add(it, place) }
     }
 }
 
@@ -459,17 +561,19 @@ private fun BoardChart(
 }
 
 @Composable
-private fun BottomBar(c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit) {
+private fun BottomBar(c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit, edit: HomeEdit? = null) {
     if (c.bottomBar.isNotEmpty()) {
         BarStack(
             c.bottomBar, open,
             Modifier.barRule(top = true).barRule(top = false).padding(vertical = Spacing.xs),
             onToggle = toggle,
+            edit = edit?.forPlace(BoardLayout.Place.Bottom, c.bottomBar),
         )
     }
+    if (edit != null) Box(Modifier.padding(top = Spacing.xs)) { AddRow("Bottom bar", edit, BoardLayout.Place.Bottom) }
 }
 
-/** Long press on a card: move it among the shown cards, hide it, or edit all. */
+/** Long press on a card: move it among the shown cards, hide it, or edit Home in place. */
 @Composable
 private fun CardMenu(
     open: Boolean,
@@ -500,9 +604,9 @@ private fun CardMenu(
         )
         entry("Move up", "arrow.up", canUp, onUp)
         entry("Move down", "arrow.down", canDown, onDown)
-        entry("Hide card", "eye.slash", action = onHide)
+        entry("Hide from Home", "minus.circle", action = onHide)
         HorizontalDivider(color = Palette.gridLine, thickness = 6.dp)
-        entry("Edit cards", "slider.horizontal.3", action = onEdit)
+        entry("Edit Home", "slider.horizontal.3", action = onEdit)
     }
 }
 

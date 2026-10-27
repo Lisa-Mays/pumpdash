@@ -108,7 +108,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             text = { RoleText("Signs out of Tandem and Dexcom and erases all stored readings and pump data on this device. This cannot be undone.", TextRole.Callout) },
             confirmButton = {
                 TextButton(onClick = { showDeleteConfirm = false; vm.deleteAllData() }) {
-                    Text("Delete everything", color = Palette.critical, style = Type.of(Type.body, FontWeight.SemiBold))
+                    Text("Delete all data", color = Palette.critical, style = Type.of(Type.body, FontWeight.SemiBold))
                 }
             },
             dismissButton = {
@@ -119,7 +119,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     SettingsPage(state, "Settings", trailing = { DoneButton { vm.show(Screen.Dashboard) } }) {
         item("tandem") {
-            ListSection(header = "Tandem", rows = buildList {
+            ListSection(header = "Tandem", footer = "PumpDash reads your pump's data from your Tandem Source account.", rows = buildList {
                 if (state.tandemSignedIn) {
                     add { LabeledRow("Signed in as", if (state.demoMode) "Hidden in Demo Mode" else state.tandemEmail ?: "Tandem account", valueRole = TextRole.Callout) }
                     add { LinkRow("Sign out", color = Palette.critical, chevron = false, enabled = !state.demoMode) { vm.signOutTandem() } }
@@ -127,13 +127,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     add { LinkRow("Sign in with Tandem", color = Palette.accent, chevron = false, enabled = !state.demoMode) { vm.show(Screen.TandemSignIn) } }
                 }
                 add { ControlRow("Region") { SegmentedPicker(regionOptions, region, { region = it; vm.setTandemRegion(it) }, title = "Region") } }
-                if (region != regionInUse) add { PlainRow { RoleText("Region changes apply after the app restarts.", TextRole.Caption) } }
+                if (region != regionInUse) {
+                    add { PlainRow { RoleText("Region changes apply after PumpDash restarts.", TextRole.Caption) } }
+                    add { LinkRow("Restart now", color = Palette.accent, chevron = false) { restartApp(context) } }
+                }
             })
         }
         item("dexcom") {
             ListSection(
                 header = "Dexcom",
-                footer = "Optional. Through Tandem Source alone, glucose can be about 10 minutes behind; Dexcom Share brings each reading within about a minute, and the pump's readings stay the backup. Your Dexcom sign-in stays on this phone and is sent only to Dexcom. PumpDash is not affiliated with, endorsed by or sponsored by Dexcom, Inc.",
+                footer = "Optional: Dexcom Share brings each reading within about a minute instead of about 10, and your sign-in stays on this phone.",
                 rows = buildList {
                     if (state.dexcomConfigured) {
                         add { LabeledRow("Signed in as", if (state.demoMode) "Hidden in Demo Mode" else state.dexcomUsername ?: "Dexcom account", valueRole = TextRole.Callout) }
@@ -151,43 +154,36 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         item("display") {
             ListSection(header = "Display", rows = listOf(
                 { ControlRow("Units") { SegmentedPicker(unitOptions, state.showMmol, { vm.setShowMmol(it) }, title = "Units") } },
-                { LinkRow("Home layout") { vm.show(Screen.HomeLayout) } },
-                { LinkRow("Dashboard cards") { vm.showCardEditor(fromHome = false) } },
+                { LinkRow("Home") { vm.show(Screen.HomeEditor) } },
             ))
         }
         item("consumables") {
             ListSection(
                 header = "Consumables",
-                footer = "What Home's Site and Sensor count down to. Tap Site or Sensor on Home to switch between the time since the last change and the time until the next. This does not change any reminder on your pump.",
+                footer = "What Home's Site and Sensor count down to; your pump's own reminders are not changed.",
                 rows = listOf(
                     { ControlRow("Site change") { SegmentedPicker(Prefs.SITE_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.siteChangeDays, { vm.setSiteChangeDays(it) }, title = "Site change") } },
                     { ControlRow("Sensor life") { SegmentedPicker(Prefs.SENSOR_DAY_CHOICES.map { SegmentOption(it, Words.days(it)) }, state.sensorDays, { vm.setSensorDays(it) }, title = "Sensor life") } },
                 ),
             )
         }
-        item("demo") {
-            ListSection(
-                header = "Demo",
-                footer = "Shows sample data so PumpDash can be explored or shown without a pump. While it is on, DEMO is shown on every screen, PumpDash does not contact Tandem, and account changes are paused. Your sign-in and real data are kept and come back when you turn it off.",
-                rows = listOf({ SwitchRow("Demo Mode", state.demoMode, { vm.setDemoMode(it) }, tint = Palette.demo) }),
-            )
-        }
         item("updates") {
             ListSection(
                 header = "Updates",
-                footer = "With Sugarmate linked to your Tandem Source account, the pump uploads around every 5 minutes; on its own, about once an hour. PumpDash expects Sugarmate to be linked: it checks Tandem each time you open it and around every 5 minutes while it is open. Pump uploads shows what the uploads themselves show, so you can see whether linking worked. Nothing runs while the app is closed.",
+                footer = "With Sugarmate linked, the pump uploads about every 5 minutes and PumpDash checks while it is open.",
                 rows = listOf(
                     { LabeledRow("Pump uploads", uploadRhythm) },
-                    { LinkRow("Get Sugarmate", color = Palette.accent, chevron = false) { uri.openUri(Links.SUGARMATE_DOWNLOAD) } },
+                    { LinkRow("Get Sugarmate", color = Palette.accent, trailingSymbol = "arrow.up.right") { uri.openUri(Links.SUGARMATE_DOWNLOAD) } },
                     { LinkRow("How to link Sugarmate to Tandem Source", color = Palette.accent, chevron = false) { Links.openPage(context, Links.SUGARMATE_HELP) } },
                     { LabeledRow("Next check", nextText) },
+                    { LinkRow("How updates work") { vm.show(Screen.HowUpdatesWork) } },
                 ),
             )
         }
         item("privacy") {
             ListSection(
                 header = "Data & privacy",
-                footer = "Your Tandem and Dexcom sign-ins and all glucose, insulin and pump data stay on this device and are sent only to Tandem and Dexcom. Deleting signs you out of both, erases everything stored here and returns PumpDash to its first-run screens.",
+                footer = "Your sign-ins and data stay on this device and are sent only to Tandem and Dexcom.",
                 rows = listOf(
                     { LinkRow("Privacy Policy", color = Palette.accent, chevron = false) { Links.openPage(context, Links.PRIVACY) } },
                     { LinkRow("Delete all data", color = Palette.critical, chevron = false) { showDeleteConfirm = true } },
@@ -196,7 +192,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         }
         item("about") {
             ListSection(header = "About PumpDash", rows = listOf(
-                { LinkRow("About the numbers") { vm.show(Screen.AboutNumbers) } },
                 { LinkRow("Acknowledgments") { vm.show(Screen.Acknowledgments) } },
                 { LinkRow("Terms of Use", color = Palette.accent, chevron = false) { Links.openPage(context, Links.TERMS) } },
                 { LinkRow("Support", color = Palette.accent, chevron = false) { Links.openPage(context, Links.SUPPORT) } },
@@ -210,6 +205,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
                 },
             ))
+        }
+        item("demo") {
+            ListSection(
+                header = "Demo",
+                footer = "Shows sample data without contacting Tandem; your sign-in and real data come back when you turn it off.",
+                rows = listOf({ SwitchRow("Demo Mode", state.demoMode, { vm.setDemoMode(it) }, tint = Palette.demo) }),
+            )
         }
         // Debug (emulator) builds only; a store build has no debugEvents.
         state.debugEvents?.let { events ->
@@ -231,4 +233,39 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         }
         item("end") { Spacer(Modifier.padding(bottom = Spacing.xs)) }
     }
+}
+
+/**
+ * How updates work: the longer story behind the Updates section, where the
+ * footer has room for one line.
+ */
+@Composable
+fun HowUpdatesWorkScreen(state: UiState, vm: AppViewModel) {
+    SettingsPage(state, "How updates work", onBack = { vm.back() }, backLabel = "Settings") {
+        item("text") {
+            Column(Modifier.padding(horizontal = Spacing.m), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                UpdatesHelp.paragraphs.forEach { RoleText(it, TextRole.Body) }
+            }
+        }
+    }
+}
+
+/** The text of How updates work, the same on both phones. */
+object UpdatesHelp {
+    val paragraphs = listOf(
+        "Your pump sends its data to Tandem Source. With Sugarmate linked to your Tandem Source account, the pump uploads around every 5 minutes; on its own, about once an hour.",
+        "PumpDash checks Tandem each time you open it and around every 5 minutes while it is open. Nothing runs while the app is closed.",
+        "Pump uploads in Settings shows how often the uploads have actually been arriving, so you can see whether linking Sugarmate worked.",
+        "Through Tandem Source alone, glucose can be about 10 minutes behind. Connecting Dexcom brings each reading within about a minute, and the pump's readings stay the backup.",
+    )
+}
+
+/**
+ * Starts PumpDash again, so a new Tandem region takes effect. The stack is
+ * built once per process with its region, so the process itself restarts.
+ */
+private fun restartApp(context: android.content.Context) {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.component ?: return
+    context.startActivity(android.content.Intent.makeRestartActivityTask(launch))
+    Runtime.getRuntime().exit(0)
 }

@@ -648,7 +648,7 @@ class TandemSourceProvider(
                 if (withSensor) PumpLogEvent.USER_MODE_CODES + PumpLogEvent.CGM_SESSION_CODES else PumpLogEvent.USER_MODE_CODES,
             )
             modeLookbacks += 1
-            if (withSensor && sensorFrom != null) found.filter { isRecentSession(it, sensorFrom) }.forEach { into[keyOf(it)] = it }
+            if (sensorFrom != null && step == 0) found.filter { isRecentSession(it, sensorFrom) }.forEach { into[keyOf(it)] = it }
             val newest = newestMode(found)
             if (newest != null) {
                 into[keyOf(newest)] = newest

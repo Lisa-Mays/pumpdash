@@ -379,7 +379,8 @@ class DashboardContent(i: Input) {
                 detail = if (reservoir.available && reservoir.detail != null) reservoir.detail else null,
             )
             board[BoardLayout.Item.TimeInRange] = timeInRange
-            // Basal and Control-IQ are on the insulin-on-board card; the upload time is on the sync card.
+            // Basal and the mode are on the insulin-on-board card, which carries the Control-IQ
+            // row; the upload time is on the sync card.
             val basalItem = pumpItem("basal")
             val controlIqItem = pumpItem("controliq")
             val uploadItem = pumpItem("upload")

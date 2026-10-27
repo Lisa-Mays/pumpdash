@@ -219,6 +219,8 @@ class PresentationTest {
         // The 24-hour average is a detail card only, never a board item; the pump's mode took the carbs' place.
         assertEquals(listOf("site", "sensor", "controliq"), c.bottomBar.map { it.id })
         assertEquals("Mode", c.bottomBar.last().label)
+        // The mode opens the insulin-on-board card, which shows the Control-IQ row.
+        assertEquals(CardID.Iob, c.bottomBar.last().destination)
         assertEquals(CardID.entries.toList(), c.cards.map { it.id })
         // Fresh demo IOB is green and carries no age word.
         assertEquals(Tone.Positive, c.largeTiles.first().tone)
@@ -303,5 +305,40 @@ class PresentationTest {
         assertEquals(listOf(76.0, 100.0, 124.0), x)
         val edge = EventLaneLayout.spread(listOf(0.0), 300.0, 20.0, 4.0)
         assertEquals(listOf(10.0), edge)
+    }
+
+    @Test
+    fun aDraggedCardLandsAtTheShownPositionAndHiddenCardsStayPut() {
+        val present = CardID.entries.toList()
+        val l = CardLayout.parse("glucose,-timeInRange,average,iob,-carbs,reservoir")
+        // Shown: glucose, average, iob, reservoir, then the rest. Drag glucose to third place.
+        val moved = l.movingShownTo(CardID.Glucose, 2, present)
+        assertEquals(listOf(CardID.Average, CardID.Iob, CardID.Glucose, CardID.Reservoir), moved.shown(present).take(4))
+        // The hidden cards keep their places: the moved card goes in just before the card it displaces.
+        assertEquals(listOf(CardID.TimeInRange, CardID.Average, CardID.Iob, CardID.Carbs, CardID.Glucose, CardID.Reservoir), moved.order.take(6))
+        // To the very end, and to the front.
+        val last = l.movingShownTo(CardID.Glucose, 99, present)
+        assertEquals(CardID.Glucose, last.shown(present).last())
+        val first = l.movingShownTo(CardID.Reservoir, 0, present)
+        assertEquals(CardID.Reservoir, first.shown(present).first())
+        assertEquals(CardID.Glucose, first.shown(present)[1])
+        // The same place is no change; a hidden card cannot be dragged.
+        assertEquals(l, l.movingShownTo(CardID.Average, 1, present))
+        assertEquals(l, l.movingShownTo(CardID.Carbs, 0, present))
+        // Round trip through the saved text.
+        assertEquals(moved, CardLayout.parse(moved.stored))
+    }
+
+    @Test
+    fun aDraggedBoardItemLandsAtThePositionInItsOwnPlace() {
+        val l = BoardLayout.standard
+        val moved = l.movingWithinTo(BoardLayout.Item.Insulin, 0)
+        assertEquals(listOf(BoardLayout.Item.Insulin, BoardLayout.Item.Iob, BoardLayout.Item.Battery), moved.items(BoardLayout.Place.Large))
+        val end = l.movingWithinTo(BoardLayout.Item.Iob, 99)
+        assertEquals(listOf(BoardLayout.Item.Battery, BoardLayout.Item.Insulin, BoardLayout.Item.Iob), end.items(BoardLayout.Place.Large))
+        assertEquals(l.items(BoardLayout.Place.Top), end.items(BoardLayout.Place.Top))
+        assertEquals(l, l.movingWithinTo(BoardLayout.Item.Battery, 1))
+        assertEquals(listOf(BoardLayout.Item.Carbs, BoardLayout.Item.TimeInRange, BoardLayout.Item.Basal, BoardLayout.Item.LastUpload), l.addable())
+        assertEquals(moved, BoardLayout.parse(moved.stored))
     }
 }

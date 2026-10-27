@@ -64,7 +64,7 @@ struct BoardLayout: Equatable {
             case .large: return "Large tiles"
             case .top: return "Top bar"
             case .bottom: return "Bottom bar"
-            case .hidden: return "Not on Home"
+            case .hidden: return "Hidden from Home"
             }
         }
 
@@ -160,6 +160,17 @@ struct BoardLayout: Equatable {
         list.insert(contentsOf: moving, at: target)
         lists[place] = list
     }
+
+    /// A drag within a place: puts an item at position `to` in its own place (0 is first; the count or more is last).
+    mutating func moveWithin(_ item: Item, to: Int) {
+        let p = place(of: item)
+        var list = items(in: p).filter { $0 != item }
+        list.insert(item, at: min(max(to, 0), list.count))
+        lists[p] = list
+    }
+
+    /// What a place offers to add: the items not on Home, in their order.
+    var addable: [Item] { items(in: .hidden) }
 
     // MARK: rules
 
