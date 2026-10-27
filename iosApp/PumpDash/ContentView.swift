@@ -10,11 +10,20 @@ enum AppTab: String, Hashable {
 /// AppModel; nothing here starts, repeats or changes polling. The sign-in and
 /// Settings sheets are presented by RootView, whichever tab is showing.
 /// In Demo Mode every tab carries the DEMO bar under its navigation bar.
+/// On a wide screen the tabs move to a sidebar, where iOS 27 offers one.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @SceneStorage("selectedTab") private var tab: AppTab = .home
 
     var body: some View {
+        if #available(iOS 27.1, *) {
+            tabs.defaultTabBarPlacement(.sidebar)
+        } else {
+            tabs
+        }
+    }
+
+    private var tabs: some View {
         TabView(selection: $tab) {
             NavigationStack {
                 HomeView().demoBanner()

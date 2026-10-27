@@ -8,19 +8,36 @@ import PumpDashCore
 struct TrendsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("units.mmol") private var showMmol = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Metrics.cardSpacing) {
-                if let d = model.display {
-                    content(d)
-                } else {
-                    LoadingStateView(message: "Loading readings")
+        GeometryReader { geo in
+            let screen = ScreenLayout(size: geo.size)
+            ScrollView {
+                Group {
+                    if let d = model.display {
+                        if screen.isSplit {
+                            // Wide: the chart on the left, the cards on the right.
+                            HStack(alignment: .top, spacing: screen.gap) {
+                                GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 320, showMmol: showMmol) { model.changeWindow(hours: $0) }
+                                    .frame(width: screen.first)
+                                VStack(spacing: Metrics.cardSpacing) { cards(d) }
+                                    .frame(width: screen.second)
+                            }
+                        } else {
+                            VStack(spacing: Metrics.cardSpacing) { content(d) }
+                        }
+                    } else {
+                        LoadingStateView(message: "Loading readings")
+                    }
                 }
+                .padding(.horizontal, Metrics.pageInset)
+                .padding(.top, Spacing.xs)
+                .padding(.bottom, Spacing.xl)
+                .frame(maxWidth: screen.isSplit ? .infinity : screen.readableWidth)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, Metrics.pageInset)
-            .padding(.top, Spacing.xs)
-            .padding(.bottom, Spacing.xl)
+            .animation(Motion.state(reduceMotion: reduceMotion), value: screen)
         }
         .background(Palette.page)
         .navigationTitle("Trends")
@@ -36,7 +53,12 @@ struct TrendsView: View {
     @ViewBuilder
     private func content(_ d: DisplayModel) -> some View {
         GlucoseChartView(display: d, hours: model.chartHours, chartHeight: 300, showMmol: showMmol) { model.changeWindow(hours: $0) }
+        cards(d)
+    }
 
+    /// The pattern, the day's metrics and the zones.
+    @ViewBuilder
+    private func cards(_ d: DisplayModel) -> some View {
         DataCard {
             Text("Recent pattern")
                 .textRole(.label)

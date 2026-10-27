@@ -49,7 +49,12 @@ targets:
         UILaunchScreen:
           UIImageName: LaunchWordmark
           UIColorName: LaunchBackground
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Portrait and both landscapes, so the phone works on its side or standing
+        # half folded on a table. Upside down stays off, as on most phones.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.healthcare-fitness
         NSAppTransportSecurity:

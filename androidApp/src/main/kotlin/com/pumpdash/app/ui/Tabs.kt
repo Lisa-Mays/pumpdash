@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -57,6 +59,7 @@ import com.pumpdash.core.presentation.DayStatsContent
 import com.pumpdash.core.presentation.GlucoseZoneRows
 import com.pumpdash.core.presentation.HistoryContent
 import com.pumpdash.core.presentation.PumpStatusContent
+import com.pumpdash.core.presentation.ScreenLayout
 
 /**
  * A compact top bar on the page colour, as the iPhone's inline navigation bar:
@@ -155,6 +158,36 @@ private fun TabBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
     }
 }
 
+/** The tabs down the side, for a wide screen: a phone on its side, an open foldable or a tablet. */
+@Composable
+private fun TabRail(selected: AppTab, onSelect: (AppTab) -> Unit) {
+    Row(Modifier.fillMaxHeight().background(Palette.card)) {
+        Column(
+            Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().width(72.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            tabs.forEach { t ->
+                val on = t.tab == selected
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .clickable(role = Role.Tab) { onSelect(t.tab) }
+                        .semantics { this.selected = on; contentDescription = t.title },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    val color = if (on) Palette.accent else Palette.textSecondary
+                    Icon(Symbols.of(t.symbol), null, Modifier.size(24.dp), tint = color)
+                    Spacer(Modifier.height(2.dp))
+                    Text(t.title, color = color, style = Type.style(10f, 12f, FontWeight.Medium), maxLines = 1)
+                }
+            }
+        }
+        VerticalDivider(thickness = 0.5.dp, color = Palette.edgeHighlight)
+    }
+}
+
 /**
  * Root: four tabs, as on the iPhone. Each keeps its own scroll position and
  * open cards while the app runs, across tab switches and full screens such as
@@ -177,37 +210,44 @@ fun TabsRoot(state: UiState, vm: AppViewModel) {
     // Each tab's own remembered state (Home's open cards) survives switching away and back.
     val tabStates = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
-    Scaffold(
-        containerColor = Palette.page,
-        topBar = {
-            Column {
-                PageTopBar(
-                    title = {
+    val select: (AppTab) -> Unit = { tab ->
+        if (tab == state.tab) scope.launch { listFor(tab).animateScrollToItem(0) } else vm.selectTab(tab)
+    }
+    WithScreenLayout(Modifier.fillMaxSize()) { screen ->
+        // Wide: the tabs down the side and no bottom bar. Upright: the bar along the bottom.
+        val rail = screen.navigation == ScreenLayout.Navigation.Rail
+        Row(Modifier.fillMaxSize()) {
+            if (rail) TabRail(state.tab, select)
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                containerColor = Palette.page,
+                topBar = {
+                    Column {
+                        PageTopBar(
+                            title = {
+                                when (state.tab) {
+                                    AppTab.Home -> FreshnessLine(state)
+                                    AppTab.Trends -> BarTitle("Trends")
+                                    AppTab.Pump -> BarTitle("Pump")
+                                    AppTab.History -> BarTitle("History")
+                                }
+                            },
+                            trailing = { GearButton { vm.show(Screen.Settings) } },
+                        )
+                        if (state.demoMode) DemoBanner()
+                    }
+                },
+                bottomBar = { if (!rail) TabBar(state.tab, select) },
+            ) { padding ->
+                Box(Modifier.padding(padding).fillMaxSize().background(Palette.page)) {
+                    tabStates.SaveableStateProvider(state.tab) {
                         when (state.tab) {
-                            AppTab.Home -> FreshnessLine(state)
-                            AppTab.Trends -> BarTitle("Trends")
-                            AppTab.Pump -> BarTitle("Pump")
-                            AppTab.History -> BarTitle("History")
+                            AppTab.Home -> HomeScreen(state, vm, homeList)
+                            AppTab.Trends -> TrendsScreen(state, vm, trendsList)
+                            AppTab.Pump -> PumpScreen(state, vm, pumpList)
+                            AppTab.History -> HistoryScreen(state, vm, historyList)
                         }
-                    },
-                    trailing = { GearButton { vm.show(Screen.Settings) } },
-                )
-                if (state.demoMode) DemoBanner()
-            }
-        },
-        bottomBar = {
-            TabBar(state.tab) { tab ->
-                if (tab == state.tab) scope.launch { listFor(tab).animateScrollToItem(0) } else vm.selectTab(tab)
-            }
-        },
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(Palette.page)) {
-            tabStates.SaveableStateProvider(state.tab) {
-                when (state.tab) {
-                    AppTab.Home -> HomeScreen(state, vm, homeList)
-                    AppTab.Trends -> TrendsScreen(state, vm, trendsList)
-                    AppTab.Pump -> PumpScreen(state, vm, pumpList)
-                    AppTab.History -> HistoryScreen(state, vm, historyList)
+                    }
                 }
             }
         }
@@ -225,13 +265,16 @@ fun PageList(
     spacing: androidx.compose.ui.unit.Dp = Metrics.cardSpacing,
     content: LazyListScope.() -> Unit,
 ) {
-    LazyColumn(
-        Modifier.fillMaxSize().background(Palette.page),
-        state = listState,
-        contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
-        verticalArrangement = Arrangement.spacedBy(spacing),
-        content = content,
-    )
+    // Rows stay at a readable width on a wide screen, centred on the page colour.
+    WithScreenLayout(Modifier.fillMaxSize().background(Palette.page)) { screen ->
+        LazyColumn(
+            Modifier.fillMaxHeight().width(screen.readableWidth.dp).align(Alignment.TopCenter),
+            state = listState,
+            contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+            content = content,
+        )
+    }
 }
 
 // ---------- Trends ----------
@@ -253,10 +296,7 @@ fun TrendsScreen(state: UiState, vm: AppViewModel, listState: LazyListState = re
         DayStatsContent(DayStatsContent.Input.from(d, state.showMmol)).metrics
             .filter { it.kind == DayStatsContent.Kind.Average || it.kind == DayStatsContent.Kind.TimeInRange }
     }
-    PageList(listState) {
-        item("chart") {
-            GlucoseChartPanel(d, state.chartHours, state.showMmol, { vm.changeWindow(it) }, chartHeight = 300.dp)
-        }
+    fun LazyListScope.cards() {
         item("pattern") {
             DataCard {
                 RoleText("Recent pattern", TextRole.Label, Modifier.semantics { heading() })
@@ -277,6 +317,29 @@ fun TrendsScreen(state: UiState, vm: AppViewModel, listState: LazyListState = re
             }
         }
         item("zones") { ZonesCard(d) }
+    }
+    WithScreenLayout(Modifier.fillMaxSize().background(Palette.page)) { screen ->
+        if (screen.isSplit) {
+            // Wide: the chart on the left, the cards on the right.
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(screen.gap.dp)) {
+                Box(Modifier.fillMaxHeight().width(screen.first.dp).padding(start = Metrics.pageInset, top = Spacing.xs)) {
+                    GlucoseChartPanel(d, state.chartHours, state.showMmol, { vm.changeWindow(it) }, chartHeight = 320.dp)
+                }
+                LazyColumn(
+                    Modifier.fillMaxHeight().width(screen.second.dp),
+                    state = listState,
+                    contentPadding = PaddingValues(end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
+                    verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+                ) { cards() }
+            }
+        } else {
+            PageList(listState) {
+                item("chart") {
+                    GlucoseChartPanel(d, state.chartHours, state.showMmol, { vm.changeWindow(it) }, chartHeight = 300.dp)
+                }
+                cards()
+            }
+        }
     }
 }
 
