@@ -8,6 +8,7 @@ import com.pumpdash.core.net.RhythmConfig
 import com.pumpdash.core.provider.Poller
 import com.pumpdash.core.provider.PumpProvider
 import com.pumpdash.core.provider.SyncResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,9 +16,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonArray
@@ -74,7 +77,9 @@ expect fun platformTandemStateCache(group: String?): StateCache?
  *     26-hour window (see [fetchEvents]). A full pull runs only after
  *     sign-in, on a pump change, or when the cache is more than 7 days
  *     behind. Only the pump in use is read, and a pump change is guarded
- *     so two pumps uploading side by side cannot cause repeated full pulls;
+ *     so two pumps uploading side by side cannot cause repeated full pulls.
+ *     The newest Sleep or Exercise switch is kept at any age, since the pump
+ *     logs one only when the mode changes (see [lookBackForMode]);
  *  4. when to poll at all is decided by [PollingPolicy] ([PUMP_POLICY]),
  *     which learns the pump's upload rhythm (about every 5 minutes, give or
  *     take, with Sugarmate connected) and backs off on any failure. Only
@@ -108,7 +113,7 @@ class TandemSourceProvider(
 
     // Incremental events cache: raw pump-logs events (EVENT_MAP codes only)
     // keyed by sequence number. Complete from cacheFloor forward, plus CGM
-    // session events from further back.
+    // session events and the newest mode switch from further back.
     private var rawCache: LinkedHashMap<String, JsonObject> = LinkedHashMap()
     private var cacheFloor: LocalDate? = null
     private var cacheDevice: String? = null
@@ -135,7 +140,13 @@ class TandemSourceProvider(
     private var pendingPump: String? = null
     private var pendingChecks: Int = 0
 
+    /** The pump searched back [MODE_STEPS] steps with no mode switch found. Saved; cleared by a full pull. */
+    private var modeSearchedDevice: String? = null
+    /** When a mode lookback on a small pull last failed. This run only. */
+    private var modeFailedAt: Instant? = null
+
     // This run only, for the debug report.
+    private var modeLookbacks: Int = 0
     private var lateArrivals: Int = 0
     private var widesRun: Int = 0
     private var pumpSwitches: Int = 0
@@ -168,6 +179,9 @@ class TandemSourceProvider(
             "Events that arrived late, inside the small pull's overlap: $lateArrivals",
             "Wide checks this run: $widesRun; wide checks " + if (widesOff) "off (two in a row found nothing)" else "on",
             "Pump switches this run: $pumpSwitches; held back by the switch guard: $switchesHeld",
+            "Mode switch (229): " + (newestMode(rawCache.values)?.let { PumpLogEvent.pumpTimeTextOf(it) ?: "held" }
+                ?: if (deviceId != null && modeSearchedDevice == deviceId) "none in the last ${MODE_STEP_DAYS * MODE_STEPS} days" else "none held") +
+                "; lookback requests this run: $modeLookbacks",
         ).joinToString("\n")
         val uploads = client.traffic.report(clock()) + "\n\n" + sequence + "\n\n" +
             uploadLog.report(clock(), TimeZone.currentSystemDefault())
@@ -299,6 +313,11 @@ class TandemSourceProvider(
                 fetchEvents(now, forceFull = false, maxEvent = maxEvent)
                 // Marked fetched only once applied, so a failed pull retries on the next poll.
                 lastMaxEvent = maxEvent
+            } else {
+                // Nothing new uploaded: the mode search need not wait for the next upload.
+                val pid = pumperId
+                val dev = deviceId
+                if (pid != null && dev != null && dev == cacheDevice && rawCache.isNotEmpty()) lookBackForModeIfDue(pid, dev, now)
             }
             if (isNew) lastSeenMax = maxEvent
             uploadLog.onCheck(now, meta.lastUploadedAt, newEvents = isNew)
@@ -323,7 +342,10 @@ class TandemSourceProvider(
         val minDate = windowStart(now)
         val events = (state["events"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.let(PumpLogEvent::normalize) }
-            ?.filter { e -> (e.pumpTime?.date?.let { it >= minDate } ?: false) || e.code in PumpLogEvent.CGM_SESSION_CODES }
+            ?.filter { e ->
+                (e.pumpTime?.date?.let { it >= minDate } ?: false) ||
+                    e.code in PumpLogEvent.CGM_SESSION_CODES || e.code in PumpLogEvent.USER_MODE_CODES
+            }
             ?: emptyList()
         return interpreter.interpret(events, metaOf(state["meta"] as? JsonObject), zone, now)
     }
@@ -387,6 +409,9 @@ class TandemSourceProvider(
         lastPumpSwitchAt = null
         pendingPump = null
         pendingChecks = 0
+        modeSearchedDevice = null
+        modeFailedAt = null
+        modeLookbacks = 0
         lateArrivals = 0
         widesRun = 0
         pumpSwitches = 0
@@ -521,7 +546,23 @@ class TandemSourceProvider(
             // sets this off.
             !pull.foundNew && !isPastCache(maxEvent) -> lookWider(pid, dev, maxDate, now)
         }
+        lookBackForModeIfDue(pid, dev, now)
         trim(now)
+    }
+
+    /** The mode search on a small pull, or on a check with nothing new. A failure waits [MODE_RETRY_GAP]. */
+    private suspend fun lookBackForModeIfDue(pid: String, dev: String, now: Instant) {
+        if (!needsModeLookback(dev)) return
+        val failed = modeFailedAt
+        if (failed != null && now - failed < MODE_RETRY_GAP) return
+        try {
+            lookBackForMode(pid, dev, windowStart(now), sensorFrom = null, into = rawCache)
+            modeFailedAt = null
+        } catch (e: Exception) {
+            // Sign-in and rate limits still stop the poll; anything else waits an hour.
+            if (e is CancellationException || classify(e) == FailureKind.Auth || classify(e) == FailureKind.RateLimited) throw e
+            modeFailedAt = now
+        }
     }
 
     /** The profile's newest event time is later than the newest cached one. Unknown counts as later. */
@@ -555,11 +596,19 @@ class TandemSourceProvider(
             val day = PumpLogEvent.pumpTimeOf(e)?.date
             if ((day != null && day >= minDate) || code in PumpLogEvent.CGM_SESSION_CODES) fresh[keyOf(e)] = e
         }
-        // Sensor events already held for this pump still count.
+        // Sensor events and the newest mode switch already held for this pump still count.
         if (cacheDevice == dev) {
             rawCache.values.filter { isRecentSession(it, cgmMin) }.forEach { fresh[keyOf(it)] = it }
+            newestMode(rawCache.values)?.let { fresh[keyOf(it)] = it }
         }
-        if (cgmMin < minDate && fresh.values.none { PumpLogEvent.codeOf(it) in PumpLogEvent.CGM_SESSION_CODES }) {
+        // A full pull may search for the mode again, even if an earlier search found nothing.
+        modeSearchedDevice = null
+        val needsSensor = cgmMin < minDate && fresh.values.none { PumpLogEvent.codeOf(it) in PumpLogEvent.CGM_SESSION_CODES }
+        val needsMode = fresh.values.none { PumpLogEvent.codeOf(it) in PumpLogEvent.USER_MODE_CODES }
+        if (needsMode && !client.filterRefused) {
+            // Its first request also covers the sensor lookback.
+            lookBackForMode(pid, dev, minDate, sensorFrom = if (needsSensor) cgmMin else null, into = fresh)
+        } else if (needsSensor) {
             client.pumpLogs(dev, pid, "${cgmMin}T00:00:00Z", "${minDate}T00:00:00Z", TandemTraffic.SENSOR_LOOKBACK, PumpLogEvent.CGM_SESSION_CODES)
                 .filter { isRecentSession(it, cgmMin) }.forEach { fresh[keyOf(it)] = it }
         }
@@ -569,6 +618,50 @@ class TandemSourceProvider(
         cacheMaxSeq = maxSeq
         lastFullFetch = now
     }
+
+    /** No mode switch held for this pump, and no earlier search came up empty. */
+    private fun needsModeLookback(dev: String): Boolean =
+        !client.filterRefused && modeSearchedDevice != dev &&
+            rawCache.values.none { PumpLogEvent.codeOf(it) in PumpLogEvent.USER_MODE_CODES }
+
+    /**
+     * The pump logs Sleep or Exercise (229) only when the mode changes, so a
+     * mode left on for more than the 7-day window is not in it. This searches
+     * back from [before] for the newest switch: [MODE_STEP_DAYS] per request,
+     * newest first, at most [MODE_STEPS] requests, asking for 229 alone and
+     * stopping at the first one found. With [sensorFrom], the first request
+     * also asks for sensor events, in place of the separate sensor lookback.
+     * Finding nothing means the mode has not changed in that time; the pump
+     * is not searched again until the next full pull, and any later switch
+     * arrives with the usual small pulls.
+     */
+    private suspend fun lookBackForMode(pid: String, dev: String, before: LocalDate, sensorFrom: LocalDate?, into: MutableMap<String, JsonObject>) {
+        var end = before
+        for (step in 0 until MODE_STEPS) {
+            // Never a long unfiltered pull: if Tandem stops taking the filter, stop here.
+            if (client.filterRefused) return
+            val start = end.minus(MODE_STEP_DAYS, DateTimeUnit.DAY)
+            val withSensor = step == 0 && sensorFrom != null
+            val found = client.pumpLogs(
+                dev, pid, "${start}T00:00:00Z", "${end}T00:00:00Z",
+                if (withSensor) TandemTraffic.SENSOR_AND_MODE_LOOKBACK else TandemTraffic.MODE_LOOKBACK,
+                if (withSensor) PumpLogEvent.USER_MODE_CODES + PumpLogEvent.CGM_SESSION_CODES else PumpLogEvent.USER_MODE_CODES,
+            )
+            modeLookbacks += 1
+            if (withSensor && sensorFrom != null) found.filter { isRecentSession(it, sensorFrom) }.forEach { into[keyOf(it)] = it }
+            val newest = newestMode(found)
+            if (newest != null) {
+                into[keyOf(newest)] = newest
+                return
+            }
+            end = start
+        }
+        modeSearchedDevice = dev
+    }
+
+    /** The newest Sleep or Exercise switch, by sequence number. */
+    private fun newestMode(events: Collection<JsonObject>): JsonObject? =
+        events.filter { PumpLogEvent.codeOf(it) in PumpLogEvent.USER_MODE_CODES }.maxByOrNull { PumpLogEvent.seqOf(it) ?: -1L }
 
     private fun isRecentSession(e: JsonObject, cgmMin: LocalDate): Boolean {
         if (PumpLogEvent.codeOf(e) !in PumpLogEvent.CGM_SESSION_CODES) return false
@@ -636,18 +729,19 @@ class TandemSourceProvider(
     /**
      * Drop what the app no longer shows: events older than the window, sensor
      * events older than the lookback, and the short-history types (basal rate,
-     * pump CGM) older than [RECENT_WINDOW].
+     * pump CGM) older than [RECENT_WINDOW]. The newest mode switch always stays.
      */
     private fun trim(now: Instant) {
         val minDate = windowStart(now)
         val cgmMin = (now - CGM_SESSION_LOOKBACK).toLocalDateTime(TimeZone.UTC).date
         val recentFrom = (now - RECENT_WINDOW).toLocalDateTime(zone)
+        val modeKey = newestMode(rawCache.values)?.let { keyOf(it) }
         val kept = LinkedHashMap<String, JsonObject>()
         for ((k, e) in rawCache) {
             val at = PumpLogEvent.pumpTimeOf(e)
             val day = at?.date
             val oldShort = at != null && at < recentFrom && PumpLogEvent.codeOf(e) in PumpLogEvent.SHORT_HISTORY_CODES
-            if (!oldShort && (day == null || day >= minDate || isRecentSession(e, cgmMin))) kept[k] = e
+            if (k == modeKey || (!oldShort && (day == null || day >= minDate || isRecentSession(e, cgmMin)))) kept[k] = e
         }
         if (kept.size != rawCache.size) rawCache = kept
         val floor = cacheFloor
@@ -679,6 +773,7 @@ class TandemSourceProvider(
             put("widesUnhelpful", widesUnhelpful)
             put("widesOff", widesOff)
             lastPumpSwitchAt?.let { put("lastPumpSwitchAt", it.toString()) }
+            modeSearchedDevice?.let { put("modeSearchedDevice", it) }
             put("cadenceGapsSeconds", JsonArray(policy.cadenceGaps.map { JsonPrimitive(it.inWholeSeconds) }))
             put("openUploadAgesSeconds", JsonArray(policy.openUploadAges.map { JsonPrimitive(it.inWholeSeconds) }))
             put("uploadLog", uploadLog.toJson())
@@ -705,6 +800,7 @@ class TandemSourceProvider(
         widesUnhelpful = (saved["widesUnhelpful"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
         widesOff = saved.str("widesOff") == "true"
         lastPumpSwitchAt = saved.str("lastPumpSwitchAt")?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        modeSearchedDevice = saved.str("modeSearchedDevice")
         (saved["cadenceGapsSeconds"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.seconds }
             ?.let { policy.restoreCadence(it) }
@@ -802,6 +898,15 @@ class TandemSourceProvider(
                 overdueAfter = 15.minutes,
             ),
         )
+
+        /** The mode lookback asks for this many days per request... */
+        const val MODE_STEP_DAYS = 30
+
+        /** ...in at most this many requests (180 days). */
+        const val MODE_STEPS = 6
+
+        /** A mode lookback that failed on a small pull is tried again no sooner than this. */
+        val MODE_RETRY_GAP: Duration = 1.hours
 
         /** CGM sessions run about 10 days plus grace, longer than the state window. */
         val CGM_SESSION_LOOKBACK: Duration = 12.days

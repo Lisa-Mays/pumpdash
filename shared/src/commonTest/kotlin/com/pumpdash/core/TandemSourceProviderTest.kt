@@ -18,10 +18,14 @@ import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import com.pumpdash.core.model.UserMode
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -75,6 +79,8 @@ class TandemSourceProviderTest {
         var rejectBearer: String? = null
         /** Answer 400 to any eventCodes filter, as pump-logs once did to eventIds. */
         var refuseCodes = false
+        /** Answer 500 to a request for the mode switch alone. */
+        var failModeLookback = false
         /** Other pumps on the account: id, lastUploadDate, maxDateOfEvents. */
         val otherPumps = mutableListOf<Triple<String, String?, String?>>()
         /** Pump clock minus UTC; estimatedDateTime is the event's real UTC time. */
@@ -166,6 +172,7 @@ class TandemSourceProviderTest {
                     when {
                         q["eventIds"] != null -> respond("""{"success":false,"error":{"name":"ZodError"}}""", HttpStatusCode.BadRequest, json)
                         q["eventCodes"] != null && f.refuseCodes -> respond("""{"status":400,"detail":"eventCodes"}""", HttpStatusCode.BadRequest, json)
+                        q["eventCodes"] == "229" && f.failModeLookback -> respond("{}", HttpStatusCode.InternalServerError)
                         f.logsStatus != HttpStatusCode.OK -> respond(
                             "{}", f.logsStatus,
                             f.retryAfter?.let { headersOf(HttpHeaders.RetryAfter, it) } ?: headersOf(),
@@ -307,13 +314,16 @@ class TandemSourceProviderTest {
         assertTrue(text.contains("iob 0 then") && text.contains("iob 0.2, Control-IQ basal 1.2 to 1.2 u/h"), text)
     }
 
-    /** A stocked account: 13 days of stream, a sensor session 9 days back, a fill 2 days back. */
+    /** A stocked account: 13 days of stream, a sensor session 9 days back, a fill and a switch to Sleep 2 days back. */
     private fun stocked(): FakeSource = FakeSource().apply {
         stream(pumpNow().plus(-(13.days)), pumpNow().plus(-(30.minutes)))
         add(394, pumpNow().plus(-(9.days)), buildJsonObject { put("cgmTimestamp", 1) })
         add(33, pumpNow().plus(-(2.days)), buildJsonObject { put("insulinVolume", 180) })
+        add(229, pumpNow().plus(-(2.days)), modeProps(UserMode.Sleep))
         renumber()
     }
+
+    private fun modeProps(mode: UserMode) = buildJsonObject { put("currentUserMode", mode.ordinal); put("previousUserMode", 0) }
 
     /** Pump sequence numbers follow pump time; renumber in time order. */
     private fun FakeSource.renumber() {
@@ -385,6 +395,7 @@ class TandemSourceProviderTest {
         val f = FakeSource().apply {
             stream(pumpNow().plus(-(9.days)), pumpNow().plus(-(30.minutes)))
             add(394, pumpNow().plus(-(3.days)), buildJsonObject { put("cgmTimestamp", 1) })
+            add(229, pumpNow().plus(-(3.days)), modeProps(UserMode.Sleep))
             renumber()
         }
         val p = build(f)
@@ -675,6 +686,146 @@ class TandemSourceProviderTest {
         }
         assertTrue(f.logRequests.drop(afterSwitch).none { it.url.encodedPath.endsWith("/pump-logs/dev-1") })
         assertTrue(p.debugEventSummary().contains("Pump switches this run: 1"))
+    }
+
+    // --- Sleep and Exercise ------------------------------------------------------
+
+    /** 13 days of stream and a sensor session 9 days back; the last mode switches are the [switches] given. */
+    private fun withSwitches(vararg switches: Pair<Duration, UserMode>): FakeSource = FakeSource().apply {
+        stream(pumpNow().plus(-(13.days)), pumpNow().plus(-(30.minutes)))
+        add(394, pumpNow().plus(-(9.days)), buildJsonObject { put("cgmTimestamp", 1) })
+        switches.forEach { (ago, mode) -> add(229, pumpNow().plus(-ago), modeProps(mode)) }
+        renumber()
+    }
+
+    private fun modeOf(p: TandemSourceProvider): UserMode? = p.interpretation(p.cachedState()!!).status.userMode
+
+    private fun daysBeforeWindow(days: Int) = LocalDate.parse(windowDate()).minus(days, DateTimeUnit.DAY).toString() + "T00:00:00Z"
+
+    private fun FakeSource.upload() {
+        now += 5.minutes
+        stream(pumpNow().plus(-(5.minutes)), pumpNow())
+    }
+
+    @Test
+    fun sleepLeftOnForWeeksIsFoundWithOneSmallRequest() = runTest {
+        val f = withSwitches(20.days to UserMode.Sleep)
+        val p = build(f)
+        p.connect()
+        // the two 7-day pulls, then one request for the 30 days before them that also does the sensor lookback
+        assertEquals(3, f.logRequests.size)
+        assertEquals(listOf(longHistory, kept, setOf(229, 394, 447)), f.codes)
+        assertEquals(daysBeforeWindow(30) to "${windowDate()}T00:00:00Z", f.ranges[2])
+        assertEquals(UserMode.Sleep, modeOf(p))
+        assertNotNull(p.interpretation(p.cachedState()!!).status.cgmSessionStart)
+        // held from now on, so the small pulls never look back again
+        repeat(12) { f.upload(); p.poll() }
+        assertEquals(3 + 12, f.logRequests.size)
+        assertEquals(UserMode.Sleep, modeOf(p))
+        assertTrue(p.debugEventSummary().contains("lookback requests this run: 1"))
+    }
+
+    @Test
+    fun noSwitchInSixMonthsSearchesOnceThenWaitsForTheSmallPulls() = runTest {
+        val f = withSwitches()
+        val cache = MemoryCache()
+        val p = build(f, cache = cache)
+        p.connect()
+        // six 30-day requests for the mode alone, the first with the sensor codes, back 180 days
+        assertEquals(8, f.logRequests.size)
+        assertEquals(setOf(229, 394, 447), f.codes[2])
+        assertTrue(f.codes.drop(3).all { it == setOf(229) }, "${f.codes}")
+        assertEquals(daysBeforeWindow(180), f.ranges[7].first)
+        assertEquals(null, modeOf(p))
+        assertTrue(p.debugEventSummary().contains("Mode switch (229): none in the last 180 days; lookback requests this run: 6"))
+        f.upload(); p.poll()
+        assertEquals(9, f.logRequests.size)
+
+        // not searched again after a relaunch either
+        val again = build(f, cache = cache)
+        f.upload(); again.connect()
+        assertEquals(10, f.logRequests.size)
+
+        // a later switch arrives with the usual small pull
+        now += 5.minutes
+        f.add(229, pumpNow().plus(-(1.minutes)), modeProps(UserMode.Exercise))
+        again.poll()
+        assertEquals(11, f.logRequests.size)
+        assertEquals(UserMode.Exercise, modeOf(again))
+    }
+
+    @Test
+    fun theNewestSwitchOutlivesTheWindowAndOnlyTheNewestIsKept() = runTest {
+        val f = withSwitches(6.days + 1.hours to UserMode.Exercise, 6.days to UserMode.Sleep)
+        val p = build(f)
+        p.connect()
+        assertEquals(3, f.logRequests.size)
+        now += 3.days
+        f.stream(pumpNow().plus(-(3.days)), pumpNow())
+        p.poll()
+        // both switches are now older than the window: one small pull, no lookback, the newest kept
+        assertEquals(4, f.logRequests.size)
+        val held = (p.cachedState()!!["events"] as JsonArray).map { it as JsonObject }
+            .filter { it["eventCode"]!!.jsonPrimitive.content == "229" }
+        assertEquals(1, held.size)
+        assertEquals(UserMode.Sleep, modeOf(p))
+    }
+
+    /** A cache saved before the newest switch was kept: Sleep switched on 40 days ago and not held. */
+    private suspend fun oldInstall(): Pair<FakeSource, MemoryCache> {
+        val f = withSwitches()
+        val cache = MemoryCache()
+        build(f, cache = cache).connect()
+        cache.saved = JsonObject(cache.saved!!.filterKeys { it != "modeSearchedDevice" })
+        f.add(229, pumpNow().plus(-(40.days)), modeProps(UserMode.Sleep))
+        f.requests.clear()
+        return f to cache
+    }
+
+    @Test
+    fun anOldInstallFindsTheSwitchOnItsNextSmallPull() = runTest {
+        val (f, cache) = oldInstall()
+        val p = build(f, cache = cache)
+        f.upload()
+        p.connect()
+        // the small pull, then days 8 to 37 (nothing) and days 38 to 67 for the mode alone
+        assertEquals(3, f.logRequests.size)
+        assertEquals(listOf(kept, setOf(229), setOf(229)), f.codes)
+        assertEquals(UserMode.Sleep, modeOf(p))
+    }
+
+    @Test
+    fun anOldInstallSearchesAtLaunchEvenWithNoNewUpload() = runTest {
+        val (f, cache) = oldInstall()
+        val p = build(f, cache = cache)
+        now += 5.minutes
+        p.connect()
+        // nothing new to pull: just the two mode requests
+        assertEquals(listOf(setOf(229), setOf(229)), f.codes)
+        assertEquals(UserMode.Sleep, modeOf(p))
+        now += 5.minutes
+        p.poll()
+        assertEquals(2, f.logRequests.size)
+    }
+
+    @Test
+    fun aFailedLookbackKeepsTheDataAndTriesAgainAnHourLater() = runTest {
+        val (f, cache) = oldInstall()
+        f.failModeLookback = true
+        val p = build(f, cache = cache)
+        f.upload()
+        p.connect()
+        assertEquals(2, f.logRequests.size)
+        assertEquals(null, modeOf(p))
+        // within the hour: small pulls only
+        repeat(6) { f.upload(); p.poll() }
+        assertEquals(2 + 6, f.logRequests.size)
+        f.failModeLookback = false
+        now += 1.hours
+        f.stream(pumpNow().plus(-(1.hours)), pumpNow())
+        p.poll()
+        assertEquals(2 + 6 + 3, f.logRequests.size)
+        assertEquals(UserMode.Sleep, modeOf(p))
     }
 
     // --- failures and auth -------------------------------------------------------
