@@ -104,6 +104,28 @@ struct CardLayout: Equatable {
         order.insert(id, at: step < 0 ? at : at + 1)
     }
 
+    /// A drag on Home: puts a card at position `to` among the shown cards (0 is
+    /// first; the count of shown cards or more is last). Hidden cards keep their
+    /// places between the shown ones.
+    mutating func moveShown(_ id: ID, to: Int, among present: [ID], pinned: Set<ID> = []) {
+        let shown = shown(among: present, pinned: pinned)
+        guard shown.contains(id) else { return }
+        let others = shown.filter { $0 != id }
+        var next = order.filter { $0 != id }
+        let at: Int
+        if others.isEmpty {
+            at = next.count
+        } else if to <= 0 {
+            at = next.firstIndex(of: others[0])!
+        } else if to >= others.count {
+            at = next.firstIndex(of: others[others.count - 1])! + 1
+        } else {
+            at = next.firstIndex(of: others[to])!
+        }
+        next.insert(id, at: at)
+        order = next
+    }
+
     // MARK: rules
 
     /// Every card once: keeps the given order and puts any missing card right

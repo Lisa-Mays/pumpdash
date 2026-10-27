@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -43,6 +44,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +53,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.pumpdash.core.presentation.DashboardContent
 import com.pumpdash.core.presentation.DashboardContent.CardID
 import com.pumpdash.core.presentation.DashboardContent.OverviewItem
@@ -98,11 +102,48 @@ private fun Modifier.boardTap(item: OverviewItem, onOpen: (CardID) -> Unit, onTo
  * edge to edge.
  */
 @Composable
-fun BarStack(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: Modifier = Modifier, onToggle: ((String) -> Unit)? = null) {
+fun BarStack(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: Modifier = Modifier, onToggle: ((String) -> Unit)? = null, edit: BoardEdit? = null) {
     BarFlow(barSpacing, barSpacing, modifier) {
-        items.forEach { item -> BarItem(item, onOpen, onToggle) }
+        items.forEach { item -> BarItem(item, onOpen, onToggle, edit) }
     }
 }
+
+/**
+ * While Home is being edited: a tap opens the item's menu (along its row,
+ * where else it can go, hide), a long press drags it along its row or bar,
+ * and the corner button hides it. Nothing opens or switches.
+ */
+private fun Modifier.boardEditing(item: OverviewItem, edit: BoardEdit, onMenu: () -> Unit): Modifier {
+    val keys = edit.keys()
+    val at = keys.indexOf(item.id)
+    return this
+        .clickable(role = Role.Button, onClick = onMenu)
+        .editActions(
+            label = "${item.spoken}, editing",
+            canUp = at > 0, canDown = at >= 0 && at < keys.size - 1,
+            onUp = { edit.onMove(item.id, at - 1) }, onDown = { edit.onMove(item.id, at + 1) },
+            onRemove = { edit.onRemove(item.id) },
+            across = true,
+        )
+}
+
+/** A tile or bar item's menu while Home is being edited. */
+@Composable
+private fun BoardItemMenu(item: OverviewItem, edit: BoardEdit, open: Boolean, onDismiss: () -> Unit) {
+    val keys = edit.keys()
+    val at = keys.indexOf(item.id)
+    BoardItemEditMenu(
+        open, onDismiss,
+        canLeft = at > 0, canRight = at >= 0 && at < keys.size - 1,
+        onLeft = { edit.onMove(item.id, at - 1) }, onRight = { edit.onMove(item.id, at + 1) },
+        places = edit.otherPlaces(item.id), onMoveTo = { edit.onMoveTo(item.id, it) }, onRemove = { edit.onRemove(item.id) },
+    )
+}
+
+/** The outer box of a tile or bar item while editing: reports its place, follows the finger, and starts a drag on a long press. */
+@Composable
+private fun Modifier.boardDragging(item: OverviewItem, edit: BoardEdit): Modifier =
+    boardDragged(edit.drag, item.id).boardDragSource(edit.drag, item.id, LocalHapticFeedback.current, edit.keys, edit.onMove)
 
 /** Site and Sensor's long-press menu: one item that opens the card. */
 @Composable
@@ -119,26 +160,34 @@ private fun ShowDetailsMenu(open: Boolean, onDismiss: () -> Unit, onShow: () -> 
 
 /** A desktop-board pill: "IOB 0.36 u", "BOLUS 3.89 u · 1h ago", "PUMP DATA 34m ago, Late". */
 @Composable
-private fun BarItem(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?) {
+private fun BarItem(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, edit: BoardEdit? = null) {
     var menu by remember { mutableStateOf(false) }
-    Box(propagateMinConstraints = true) {
-        BarItemBody(item, onOpen, onToggle) { menu = true }
-        ShowDetailsMenu(menu, { menu = false }) { onOpen(item.destination) }
+    // While editing the corner button is a child of its own, so the box's size must not be pushed onto it.
+    Box(if (edit == null) Modifier else Modifier.boardDragging(item, edit), propagateMinConstraints = edit == null) {
+        BarItemBody(item, onOpen, onToggle, edit) { menu = true }
+        if (edit == null) {
+            ShowDetailsMenu(menu, { menu = false }) { onOpen(item.destination) }
+        } else {
+            BoardItemMenu(item, edit, menu) { menu = false }
+            RemoveButton(item.label, Modifier.align(Alignment.TopStart).padding(2.dp)) { edit.onRemove(item.id) }
+        }
     }
 }
 
 @Composable
-private fun BarItemBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, onMenu: () -> Unit) {
+private fun BarItemBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, edit: BoardEdit?, onMenu: () -> Unit) {
     val shape = RoundedCornerShape(Metrics.pillRadius)
     val highlighted = isIob(item)
     Row(
         Modifier
+            .then(if (edit == null) Modifier else Modifier.fillMaxSize())
             .clip(shape)
             .background(if (highlighted) Palette.accentSurface else Palette.card, shape)
             .border(1.dp, if (highlighted) Palette.accentEdge else Palette.edgeHighlight, shape)
-            .boardTap(item, onOpen, onToggle, onMenu)
+            .then(if (edit == null) Modifier.boardTap(item, onOpen, onToggle, onMenu) else Modifier.boardEditing(item, edit, onMenu))
             .heightIn(min = 44.dp)
-            .padding(horizontal = Spacing.xs + Spacing.tight),
+            // Room for the remove button at the start while editing.
+            .padding(start = if (edit == null) Spacing.xs + Spacing.tight else 32.dp, end = Spacing.xs + Spacing.tight),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xxs + 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -173,7 +222,7 @@ private fun BarItemBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: 
  * the same tile width.
  */
 @Composable
-fun GlanceTiles(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: Modifier = Modifier, onToggle: ((String) -> Unit)? = null) {
+fun GlanceTiles(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: Modifier = Modifier, onToggle: ((String) -> Unit)? = null, edit: BoardEdit? = null) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val labelStyle = Type.of(Type.caption, FontWeight.Medium, tracking = 0.5f)
@@ -191,8 +240,10 @@ fun GlanceTiles(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: M
         } ?: 1
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(barSpacing)) {
             items.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(barSpacing)) {
-                    row.forEach { item -> GlanceTile(item, onOpen, onToggle, Modifier.weight(1f).fillMaxHeight()) }
+                // The row holding the dragged tile draws over the rows below it.
+                val lifted = edit != null && row.any { it.id == edit.drag.key }
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max).zIndex(if (lifted) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(barSpacing)) {
+                    row.forEach { item -> GlanceTile(item, onOpen, onToggle, Modifier.weight(1f).fillMaxHeight(), edit) }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
@@ -201,24 +252,30 @@ fun GlanceTiles(items: List<OverviewItem>, onOpen: (CardID) -> Unit, modifier: M
 }
 
 @Composable
-private fun GlanceTile(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, modifier: Modifier) {
+private fun GlanceTile(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, modifier: Modifier, edit: BoardEdit? = null) {
     var menu by remember { mutableStateOf(false) }
-    Box(modifier, propagateMinConstraints = true) {
-        GlanceTileBody(item, onOpen, onToggle) { menu = true }
-        ShowDetailsMenu(menu, { menu = false }) { onOpen(item.destination) }
+    Box(if (edit == null) modifier else modifier.boardDragging(item, edit), propagateMinConstraints = edit == null) {
+        GlanceTileBody(item, onOpen, onToggle, edit) { menu = true }
+        if (edit == null) {
+            ShowDetailsMenu(menu, { menu = false }) { onOpen(item.destination) }
+        } else {
+            BoardItemMenu(item, edit, menu) { menu = false }
+            RemoveButton(item.label, Modifier.align(Alignment.TopStart).padding(2.dp)) { edit.onRemove(item.id) }
+        }
     }
 }
 
 @Composable
-private fun GlanceTileBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, onMenu: () -> Unit) {
+private fun GlanceTileBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggle: ((String) -> Unit)?, edit: BoardEdit?, onMenu: () -> Unit) {
     val shape = RoundedCornerShape(Metrics.tileRadius)
     val highlighted = isIob(item)
     Column(
         Modifier
+            .then(if (edit == null) Modifier else Modifier.fillMaxSize())
             .clip(shape)
             .background(if (highlighted) Palette.accentSurface else Palette.card, shape)
             .border(1.dp, if (highlighted) Palette.accentEdge else Palette.edgeHighlight, shape)
-            .boardTap(item, onOpen, onToggle, onMenu)
+            .then(if (edit == null) Modifier.boardTap(item, onOpen, onToggle, onMenu) else Modifier.boardEditing(item, edit, onMenu))
             .heightIn(min = 88.dp)
             .padding(Spacing.s),
         verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
@@ -227,6 +284,8 @@ private fun GlanceTileBody(item: OverviewItem, onOpen: (CardID) -> Unit, onToggl
         androidx.compose.foundation.text.BasicText(
             item.label.uppercase(),
             style = Type.of(Type.caption, FontWeight.Medium, tracking = 0.5f).copy(color = Palette.textSecondary),
+            // Room before the label for the hide button while Home is being edited.
+            modifier = Modifier.padding(start = if (edit == null) 0.dp else 22.dp),
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
                 minFontSize = (Type.caption.first * 0.7f).sp, maxFontSize = Type.caption.first.sp, stepSize = 0.5.sp,

@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,6 +72,8 @@ fun PageTopBar(
     onBack: (() -> Unit)? = null,
     backLabel: String? = null,
     trailing: @Composable () -> Unit = {},
+    /** At the start, where Back would be, on a page with no Back. */
+    leading: @Composable () -> Unit = {},
 ) {
     Box(
         Modifier
@@ -79,6 +82,7 @@ fun PageTopBar(
             .statusBarsPadding()
             .height(48.dp),
     ) {
+        if (onBack == null) Box(Modifier.align(Alignment.CenterStart).padding(start = Spacing.xxs)) { leading() }
         if (onBack != null) {
             Row(
                 Modifier
@@ -93,8 +97,8 @@ fun PageTopBar(
                 backLabel?.let { Text(it, color = Palette.accent, style = Type.of(Type.body)) }
             }
         }
-        // Clear of the back control when there is one, else only of the trailing button.
-        Box(Modifier.align(Alignment.Center).padding(horizontal = if (onBack != null) 96.dp else 52.dp)) { title() }
+        // Clear of the back control when there is one, else of the leading and trailing buttons.
+        Box(Modifier.align(Alignment.Center).padding(horizontal = if (onBack != null) 96.dp else 72.dp)) { title() }
         Box(Modifier.align(Alignment.CenterEnd).padding(end = Spacing.xxs)) { trailing() }
     }
 }
@@ -113,6 +117,15 @@ fun GearButton(onClick: () -> Unit) {
         Modifier.size(44.dp).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = "Settings" },
         contentAlignment = Alignment.Center,
     ) { Icon(Symbols.of("gearshape"), null, Modifier.size(24.dp), tint = Palette.textPrimary) }
+}
+
+@Composable
+fun EditButton(onClick: () -> Unit) {
+    Box(
+        Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = Spacing.s)
+            .semantics { contentDescription = "Edit Home" },
+        contentAlignment = Alignment.Center,
+    ) { Text("Edit", color = Palette.accent, style = Type.of(Type.body)) }
 }
 
 @Composable
@@ -226,13 +239,22 @@ fun TabsRoot(state: UiState, vm: AppViewModel) {
                         PageTopBar(
                             title = {
                                 when (state.tab) {
-                                    AppTab.Home -> FreshnessLine(state)
+                                    AppTab.Home -> if (state.editingHome) BarTitle("Edit Home") else FreshnessLine(state)
                                     AppTab.Trends -> BarTitle("Trends")
                                     AppTab.Pump -> BarTitle("Pump")
                                     AppTab.History -> BarTitle("History")
                                 }
                             },
-                            trailing = { GearButton { vm.show(Screen.Settings) } },
+                            trailing = {
+                                if (state.tab == AppTab.Home && state.editingHome) DoneButton { vm.setEditingHome(false) }
+                                else GearButton { vm.show(Screen.Settings) }
+                            },
+                            leading = {
+                                // Edit sits opposite the gear, clear of the tab bar at Home's first resting position.
+                                if (state.tab == AppTab.Home && !state.editingHome && state.display != null && (state.demoMode || pumpConnected(state))) {
+                                    EditButton { vm.setEditingHome(true) }
+                                }
+                            },
                         )
                         if (state.demoMode) DemoBanner()
                     }
@@ -247,6 +269,16 @@ fun TabsRoot(state: UiState, vm: AppViewModel) {
                             AppTab.Pump -> PumpScreen(state, vm, pumpList)
                             AppTab.History -> HistoryScreen(state, vm, historyList)
                         }
+                    }
+                    // A soft edge under the bar once the list has scrolled, as on the iPhone.
+                    if (listFor(state.tab).canScrollBackward) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(18.dp)
+                                .background(Brush.verticalGradient(listOf(Palette.page, Palette.page.copy(alpha = 0f)))),
+                        )
                     }
                 }
             }

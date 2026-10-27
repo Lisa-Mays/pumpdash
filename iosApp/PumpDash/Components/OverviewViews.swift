@@ -24,11 +24,17 @@ struct BarStack: View {
     let onOpen: (DashboardContent.CardID) -> Void
     /// Called with the item's id when an item with togglesOnTap is tapped.
     var onToggle: ((String) -> Void)? = nil
+    /// Set while Home is being edited, with the place this bar is.
+    var edit: BoardEditing? = nil
+    var place: BoardLayout.Place = .top
 
     var body: some View {
         FlowRow(spacing: Self.spacing, rowSpacing: Self.spacing) {
             ForEach(items) { item in
-                if item.togglesOnTap, let onToggle {
+                if let edit {
+                    BarItem(item: item, accent: Self.accent(item), highlighted: Self.isIob(item), editing: true) {}
+                        .boardEditing(item, among: items, in: place, edit: edit, radius: Metrics.pillRadius)
+                } else if item.togglesOnTap, let onToggle {
                     BarItem(item: item, accent: Self.accent(item), highlighted: Self.isIob(item),
                             hint: "Switches between time since the last change and time until the next") { onToggle(item.id) }
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.pillRadius, style: .continuous))
@@ -51,7 +57,7 @@ struct BarStack: View {
     static let spacing: CGFloat = 6
 
     /// The value's colour while current, as on the desktop board. By the
-    /// item, not its card: Basal and Control-IQ open the IOB card too.
+    /// item, not its card: Basal opens the IOB card too.
     static func accent(_ item: DashboardContent.OverviewItem) -> Color {
         if isIob(item) { return Palette.accent }
         return item.destination == .timeInRange ? Palette.zone("InRange").ink : Palette.textPrimary
@@ -59,6 +65,43 @@ struct BarStack: View {
 
     /// Insulin on board, the one item drawn blue-tinted.
     static func isIob(_ item: DashboardContent.OverviewItem) -> Bool { item.id == "iob" }
+}
+
+extension View {
+    /// A tile or bar item while Home is being edited: its menu moves it along
+    /// its row, to the other places, or hides it; a drop of another item of
+    /// the same place puts it here.
+    func boardEditing(
+        _ item: DashboardContent.OverviewItem, among items: [DashboardContent.OverviewItem], in place: BoardLayout.Place,
+        edit: BoardEditing, radius: CGFloat
+    ) -> some View {
+        let ids = items.map(\.id)
+        let at = ids.firstIndex(of: item.id) ?? 0
+        return editingOnHome(
+            label: item.spoken,
+            payload: HomeDrag.board + item.id,
+            radius: radius,
+            across: true,
+            canUp: at > 0,
+            canDown: at < ids.count - 1,
+            onUp: { edit.moveWithin(item.id, to: at - 1) },
+            onDown: { edit.moveWithin(item.id, to: at + 1) },
+            onRemove: { edit.remove(item.id) },
+            accepts: { payload in HomeDrag.id(payload, of: HomeDrag.board).map { ids.contains($0) && $0 != item.id } ?? false },
+            onDrop: { payload in
+                if let dropped = HomeDrag.id(payload, of: HomeDrag.board) { edit.moveWithin(dropped, to: at) }
+            }
+        ) {
+            Button("Move left", systemImage: "arrow.left") { edit.moveWithin(item.id, to: at - 1) }
+                .disabled(at == 0)
+            Button("Move right", systemImage: "arrow.right") { edit.moveWithin(item.id, to: at + 1) }
+                .disabled(at >= ids.count - 1)
+            ForEach(BoardEditing.otherPlaces(than: place), id: \.self) { other in
+                Button("Move to \(other.title.lowercased())") { edit.move(item.id, to: other) }
+            }
+            Button("Hide from Home", systemImage: "minus.circle", role: .destructive) { edit.remove(item.id) }
+        }
+    }
 }
 
 /// A desktop-board pill: "IOB 0.36 u EST", "BOLUS 3.89 u · 1h ago",
@@ -70,6 +113,8 @@ struct BarItem: View {
     var highlighted = false
     /// What a tap does, for VoiceOver.
     var hint = "Shows details"
+    /// Room at the start for the remove button while Home is being edited.
+    var editing = false
     let onOpen: () -> Void
 
     private var shape: RoundedRectangle {
@@ -113,7 +158,8 @@ struct BarItem: View {
                 }
             }
             .lineLimit(1)
-            .padding(.horizontal, Spacing.xs + Spacing.tight)
+            .padding(.leading, editing ? 32 : Spacing.xs + Spacing.tight)
+            .padding(.trailing, Spacing.xs + Spacing.tight)
             .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: .infinity, alignment: .leading)
             .background(highlighted ? Palette.accentSurface : Palette.card, in: shape)
             .overlay(shape.strokeBorder(highlighted ? Palette.accentEdge : Palette.edgeHighlight, lineWidth: 1))
@@ -136,6 +182,8 @@ struct GlanceTiles: View {
     let items: [DashboardContent.OverviewItem]
     let onOpen: (DashboardContent.CardID) -> Void
     var onToggle: ((String) -> Void)? = nil
+    /// Set while Home is being edited.
+    var edit: BoardEditing? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -168,7 +216,10 @@ struct GlanceTiles: View {
 
     @ViewBuilder
     private func tile(_ item: DashboardContent.OverviewItem) -> some View {
-        if item.togglesOnTap, let onToggle {
+        if let edit {
+            GlanceTile(item: item, accent: BarStack.accent(item), highlighted: BarStack.isIob(item), editing: true) {}
+                .boardEditing(item, among: items, in: .large, edit: edit, radius: Metrics.tileRadius)
+        } else if item.togglesOnTap, let onToggle {
             GlanceTile(item: item, accent: BarStack.accent(item), highlighted: BarStack.isIob(item),
                        hint: "Switches between time since the last change and time until the next") { onToggle(item.id) }
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous))
@@ -191,6 +242,8 @@ struct GlanceTile: View {
     var highlighted = false
     /// What a tap does, for VoiceOver.
     var hint = "Shows details"
+    /// Room before the label for the hide button while Home is being edited.
+    var editing = false
     let onTap: () -> Void
 
     private var shape: RoundedRectangle {
@@ -212,6 +265,7 @@ struct GlanceTile: View {
                     .lineLimit(1)
                     // Shrinks to fit a narrow tile (three to a row on a small phone).
                     .minimumScaleFactor(0.7)
+                    .padding(.leading, editing ? 22 : 0)
                 HStack(alignment: .firstTextBaseline, spacing: item.unit == "%" ? 1 : Spacing.tight) {
                     Text(item.value)
                         .font(Typography.numeral(.largeTitle, weight: .bold))

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -19,6 +20,7 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,29 +54,58 @@ private fun MoveArrows(title: String, canUp: Boolean, canDown: Boolean, onUp: ()
 }
 
 /**
- * Dashboard cards: the detail cards' order and which are on Home. Hiding a
- * card only takes it off Home; the board keeps its values and a board item
- * still opens its card.
+ * Settings > Home: everything Edit Home arranges, as lists. The board's places
+ * first (large tiles, the top bar, the bottom bar, hidden), then the detail
+ * cards, their order and which are on Home, then one reset for both.
  */
 @Composable
-fun CardEditorScreen(state: UiState, vm: AppViewModel) {
-    val layout = CardLayout.parse(state.cardsLayout)
+fun HomeEditorScreen(state: UiState, vm: AppViewModel) {
+    val board = BoardLayout.parse(state.boardLayout)
+    val cards = CardLayout.parse(state.cardsLayout)
     val connected = pumpConnected(state)
-    fun change(next: CardLayout) = vm.setCardsLayout(next.stored)
-    SettingsPage(
-        state, "Dashboard cards",
-        onBack = if (state.cardEditorFromHome) null else ({ vm.back() }),
-        backLabel = "Settings",
-        trailing = { if (state.cardEditorFromHome) DoneButton { vm.back() } },
-    ) {
+    var confirmReset by remember { mutableStateOf(false) }
+    fun changeBoard(next: BoardLayout) = vm.setBoardLayout(next.stored)
+    fun changeCards(next: CardLayout) = vm.setCardsLayout(next.stored)
+
+    if (confirmReset) {
+        ResetHomeDialog(onDismiss = { confirmReset = false }) {
+            changeBoard(BoardLayout.standard)
+            changeCards(CardLayout.standard)
+        }
+    }
+
+    SettingsPage(state, "Home", onBack = { vm.back() }, backLabel = "Settings") {
+        BoardLayout.Place.entries.forEach { place ->
+            item(place.raw) {
+                val items = board.items(place)
+                ListSection(
+                    header = place.title,
+                    footer = place.footer,
+                    dividerInset = Spacing.m + 22.dp + Spacing.s,
+                    rows = if (items.isEmpty()) {
+                        listOf({ PlainRow { RoleText(if (place == BoardLayout.Place.Hidden) "Everything is on Home" else "Nothing here", TextRole.Caption) } })
+                    } else items.mapIndexed { n, item ->
+                        {
+                            Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                                val off = place == BoardLayout.Place.Hidden
+                                Icon(Symbols.of(item.symbol), null, Modifier.width(22.dp).size(20.dp), tint = if (off) Palette.textTertiary else Palette.textSecondary)
+                                RoleText(item.title, TextRole.Body, Modifier.weight(1f), color = if (off) Palette.textSecondary else Palette.textPrimary)
+                                PlaceMenu(item, place) { changeBoard(board.moving(item, it)) }
+                                MoveArrows(item.title, n > 0, n < items.size - 1, { changeBoard(board.movingWithin(item, -1)) }, { changeBoard(board.movingWithin(item, 1)) })
+                            }
+                        }
+                    },
+                )
+            }
+        }
         item("cards") {
             ListSection(
                 header = "Detail cards",
                 dividerInset = Spacing.m + 22.dp + Spacing.s,
-                footer = "Use the arrows to change the order. Hiding a card only takes it off Home: the bars keep their values, and a bar item still opens its card. Turn a card back on here at any time.",
-                rows = layout.order.mapIndexed { n, id ->
+                footer = "Use the arrows to change the order; a hidden card still opens from its board item.",
+                rows = cards.order.mapIndexed { n, id ->
                     {
-                        val hidden = layout.isHidden(id)
+                        val hidden = cards.isHidden(id)
                         val caption = when {
                             hidden -> "Hidden from Home"
                             id.needsPump && !connected -> "Appears once your pump is connected"
@@ -90,7 +121,7 @@ fun CardEditorScreen(state: UiState, vm: AppViewModel) {
                             Row(
                                 Modifier
                                     .weight(1f)
-                                    .toggleable(value = !hidden, role = Role.Switch) { show -> change(layout.withHidden(id, !show)) }
+                                    .toggleable(value = !hidden, role = Role.Switch) { show -> changeCards(cards.withHidden(id, !show)) }
                                     .semantics(mergeDescendants = true) {},
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(Spacing.s),
@@ -100,10 +131,10 @@ fun CardEditorScreen(state: UiState, vm: AppViewModel) {
                                     caption?.let { RoleText(it, TextRole.Caption) }
                                 }
                             }
-                            MoveArrows(id.title, n > 0, n < layout.order.size - 1, { change(layout.moving(id, -1)) }, { change(layout.moving(id, 1)) })
+                            MoveArrows(id.title, n > 0, n < cards.order.size - 1, { changeCards(cards.moving(id, -1)) }, { changeCards(cards.moving(id, 1)) })
                             Switch(
                                 checked = !hidden,
-                                onCheckedChange = { show -> change(layout.withHidden(id, !show)) },
+                                onCheckedChange = { show -> changeCards(cards.withHidden(id, !show)) },
                                 colors = switchColors(),
                                 modifier = Modifier.clearAndSetSemantics { },
                             )
@@ -113,50 +144,31 @@ fun CardEditorScreen(state: UiState, vm: AppViewModel) {
             )
         }
         item("reset") {
-            ListSection(rows = listOf({ LinkRow("Reset to default", color = Palette.accent, chevron = false, enabled = !layout.isStandard) { change(CardLayout.standard) } }))
+            ListSection(rows = listOf({
+                LinkRow("Reset to default", color = Palette.accent, chevron = false, enabled = !(board.isStandard && cards.isStandard)) { confirmReset = true }
+            }))
         }
     }
 }
 
-/**
- * Home layout: which values are large tiles, which sit in the top bar above
- * the glucose reading or the bottom bar under the chart, and which are left off.
- */
+/** Asks before putting every tile, bar item and card back where they started. */
 @Composable
-fun BoardEditorScreen(state: UiState, vm: AppViewModel) {
-    val layout = BoardLayout.parse(state.boardLayout)
-    fun change(next: BoardLayout) = vm.setBoardLayout(next.stored)
-    SettingsPage(state, "Home layout", onBack = { vm.back() }, backLabel = "Settings") {
-        BoardLayout.Place.entries.forEach { place ->
-            item(place.raw) {
-                val items = layout.items(place)
-                ListSection(
-                    header = place.title,
-                    footer = place.footer,
-                    dividerInset = Spacing.m + 22.dp + Spacing.s,
-                    rows = if (items.isEmpty()) {
-                        listOf({ PlainRow { RoleText(if (place == BoardLayout.Place.Hidden) "Everything is on Home" else "Nothing here", TextRole.Caption) } })
-                    } else items.mapIndexed { n, item ->
-                        {
-                            Row(Modifier.listRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                                val off = place == BoardLayout.Place.Hidden
-                                Icon(Symbols.of(item.symbol), null, Modifier.width(22.dp).size(20.dp), tint = if (off) Palette.textTertiary else Palette.textSecondary)
-                                RoleText(item.title, TextRole.Body, Modifier.weight(1f), color = if (off) Palette.textSecondary else Palette.textPrimary)
-                                PlaceMenu(item, place) { change(layout.moving(item, it)) }
-                                MoveArrows(item.title, n > 0, n < items.size - 1, { change(layout.movingWithin(item, -1)) }, { change(layout.movingWithin(item, 1)) })
-                            }
-                        }
-                    },
-                )
+fun ResetHomeDialog(onDismiss: () -> Unit, onReset: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.elevated,
+        shape = RoundedCornerShape(16.dp),
+        title = { Text("Reset Home?", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold)) },
+        text = { RoleText("Every tile, bar item and card goes back to where it started.", TextRole.Callout) },
+        confirmButton = {
+            TextButton(onClick = { onDismiss(); onReset() }) {
+                Text("Reset to default", color = Palette.critical, style = Type.of(Type.body, FontWeight.SemiBold))
             }
-        }
-        item("reset") {
-            ListSection(
-                footer = "Tap Site or Sensor on Home to switch between the time since the last change and the time until the next; press and hold either to open its card. Every other item opens its card when tapped.",
-                rows = listOf({ LinkRow("Reset to default", color = Palette.accent, chevron = false, enabled = !layout.isStandard) { change(BoardLayout.standard) } }),
-            )
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.accent, style = Type.of(Type.body)) }
+        },
+    )
 }
 
 @Composable

@@ -20,7 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Full screens over the tabs. Dashboard is the tabs themselves. */
-enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings, AboutNumbers, Acknowledgments, HomeLayout, DashboardCards }
+enum class Screen { Dashboard, TandemSignIn, DexcomSignIn, Settings, Acknowledgments, HomeEditor, HowUpdatesWork }
 
 /** The four primary destinations, as on the iPhone. */
 enum class AppTab { Home, Trends, Pump, History }
@@ -60,8 +60,8 @@ data class UiState(
     /** The detail cards' order and hidden cards, and the board's arrangement, as saved ("" is the default). */
     val cardsLayout: String = "",
     val boardLayout: String = "",
-    /** Dashboard cards was opened from Home's Edit, so Back returns to Home rather than Settings. */
-    val cardEditorFromHome: Boolean = false,
+    /** Home is being arranged in place: remove buttons, Add buttons and drag to reorder. */
+    val editingHome: Boolean = false,
     /** Debug builds only: the rhythm of the pump events held, after each check. Null in a store build. */
     val debugEvents: String? = null,
 )
@@ -303,19 +303,17 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     fun selectTab(tab: AppTab) {
         saved[TAB_KEY] = tab.name
-        _state.update { it.copy(tab = tab) }
+        _state.update { it.copy(tab = tab, editingHome = false) }
     }
 
-    /** Dashboard cards, from Home's Edit (Back returns Home) or from Settings. */
-    fun showCardEditor(fromHome: Boolean) = _state.update { it.copy(screen = Screen.DashboardCards, cardEditorFromHome = fromHome) }
+    fun setEditingHome(on: Boolean) = _state.update { it.copy(editingHome = on) }
 
     /** Where Back goes from a full screen. */
     fun back() {
         val s = _state.value
         show(
             when (s.screen) {
-                Screen.AboutNumbers, Screen.Acknowledgments, Screen.HomeLayout -> Screen.Settings
-                Screen.DashboardCards -> if (s.cardEditorFromHome) Screen.Dashboard else Screen.Settings
+                Screen.Acknowledgments, Screen.HomeEditor, Screen.HowUpdatesWork -> Screen.Settings
                 Screen.DexcomSignIn -> if (s.dexcomSignInFromSettings) Screen.Settings else Screen.Dashboard
                 else -> Screen.Dashboard
             },

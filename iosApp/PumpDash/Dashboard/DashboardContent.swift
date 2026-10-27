@@ -340,7 +340,8 @@ struct DashboardContent: Equatable {
             board[.insulin] = tile("insulin", .reservoir, "Cartridge", reservoir,
                                    detail: reservoir.available && reservoir.detail != nil ? reservoir.detail : nil)
             board[.timeInRange] = timeInRange
-            // Basal and Control-IQ are on the insulin-on-board card; the upload time is on the sync card.
+            // Basal and the mode are on the insulin-on-board card, which carries the Control-IQ
+            // row; the upload time is on the sync card.
             let basalItem = pumpItem("basal"), controlIqItem = pumpItem("controliq"), uploadItem = pumpItem("upload")
             board[.basal] = tile("basal", .iob, "Basal", basalItem)
             // The pump's mode: Sleep or Exercise while one is on, otherwise whether Control-IQ

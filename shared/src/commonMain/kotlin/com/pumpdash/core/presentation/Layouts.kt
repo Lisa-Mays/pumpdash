@@ -59,6 +59,26 @@ class CardLayout private constructor(order: List<CardID>, hidden: Set<CardID>) {
         return CardLayout(next, hidden)
     }
 
+    /**
+     * A drag on Home: puts a card at position [to] among the shown cards (0 is
+     * first; the count of shown cards or more is last). Hidden cards keep their
+     * places between the shown ones.
+     */
+    fun movingShownTo(id: CardID, to: Int, present: List<CardID>, pinned: Set<CardID> = emptySet()): CardLayout {
+        val shown = shown(present, pinned)
+        if (id !in shown) return this
+        val others = shown.filter { it != id }
+        val next = order.filter { it != id }.toMutableList()
+        val at = when {
+            others.isEmpty() -> next.size
+            to <= 0 -> next.indexOf(others.first())
+            to >= others.size -> next.indexOf(others.last()) + 1
+            else -> next.indexOf(others[to])
+        }
+        next.add(at, id)
+        return CardLayout(next, hidden)
+    }
+
     /** Moves a card one place up (-1) or down (+1) in the full list, as the editor's arrows do. */
     fun moving(id: CardID, step: Int): CardLayout {
         val from = order.indexOf(id)
@@ -162,7 +182,7 @@ class BoardLayout private constructor(given: Map<Place, List<Item>>) {
         Large("large", "Large tiles", "Large tile", "Shown big at the top of Home, up to three to a row."),
         Top("top", "Top bar", "Top bar", "Small items above the glucose reading."),
         Bottom("bottom", "Bottom bar", "Bottom bar", "Small items under the chart."),
-        Hidden("hidden", "Not on Home", "Hidden", "Left off the board. Their detail cards stay on Home unless hidden in Dashboard cards.");
+        Hidden("hidden", "Hidden from Home", "Hidden", "Left off the board; their cards are set in Detail cards below.");
 
         companion object {
             fun of(raw: String): Place? = entries.firstOrNull { it.raw == raw }
@@ -200,6 +220,17 @@ class BoardLayout private constructor(given: Map<Place, List<Item>>) {
         list.add(to, item)
         return BoardLayout(lists + (p to list))
     }
+
+    /** A drag within a place: puts an item at position [to] in its own place (0 is first; the count or more is last). */
+    fun movingWithinTo(item: Item, to: Int): BoardLayout {
+        val p = place(item)
+        val list = items(p).filter { it != item }.toMutableList()
+        list.add(to.coerceIn(0, list.size), item)
+        return BoardLayout(lists + (p to list))
+    }
+
+    /** What a place offers to add: the items not on Home, in their order. */
+    fun addable(): List<Item> = items(Place.Hidden)
 
     override fun equals(other: Any?): Boolean = other is BoardLayout && Place.entries.all { other.items(it) == items(it) }
     override fun hashCode(): Int = Place.entries.map { items(it) }.hashCode()
