@@ -2,7 +2,7 @@
   "expo": {
     "name": "PumpDash",
     "slug": "pumpdash",
-    "version": "1.0.1",
+    "version": "1.5.0",
     "owner": "hopeslost",
     "ios": {
       "bundleIdentifier": "com.hopes.pumpdash",
