@@ -95,6 +95,7 @@ struct HistoryView: View {
             }
         }
         .clinicalList()
+        .modifier(ReadableList())
     }
 
     /// Event or change as an info row: what happened and its amounts, then when.

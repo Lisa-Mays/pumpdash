@@ -5,6 +5,8 @@
 #   pumpdash-mac.sh check     SHA [PATCH]   compile Kotlin + Swift for iPhone, no signing
 #   pumpdash-mac.sh archive   SHA [PATCH]   Release archive, shows up in Xcode's Organizer
 #   pumpdash-mac.sh testflight SHA          archive and upload to App Store Connect
+#   pumpdash-mac.sh preview   SHA [PATCH]   run in the iPhone Duo simulator, screenshot it (PUMPDASH_DEMO=1 for Demo Mode)
+#   pumpdash-mac.sh shots                   screenshot whatever the open simulator shows now, no build
 #
 # SHA is the commit the Windows working tree is based on (it must be on GitHub);
 # PATCH is Windows' uncommitted changes on top of it. The build uses its own
@@ -30,9 +32,22 @@ LOG_DIR="$BUILD_DIR/logs"
 TEAM_ID="FU273UH289"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-case "$MODE" in check|archive|testflight) ;; *)
-  echo "usage: pumpdash-mac.sh check|archive|testflight SHA [PATCH]"; exit 2 ;;
+case "$MODE" in check|archive|testflight|preview|shots) ;; *)
+  echo "usage: pumpdash-mac.sh check|archive|testflight|preview SHA [PATCH]"; exit 2 ;;
 esac
+
+if [ "$MODE" = "shots" ]; then
+  # Just a picture of the simulator as it stands, named by the time, so a set builds up.
+  SIM_ID="$(xcrun simctl list devices booted -j | python3 -c 'import json,sys
+d=json.load(sys.stdin)["devices"]; xs=[x for v in d.values() for x in v]; print(xs[0]["udid"] if xs else "")')"
+  [ -n "$SIM_ID" ] || { echo "No simulator is running on the Mac. Run Duo preview first."; exit 1; }
+  SHOTS="${PUMPDASH_BUILD_DIR:-$HOME/PumpDashBuild}/shots"; mkdir -p "$SHOTS"
+  NAME="$(date +%H%M%S).png"
+  xcrun simctl io "$SIM_ID" screenshot --type=png "$SHOTS/$NAME" >/dev/null 2>&1 || { echo "The screenshot failed."; exit 1; }
+  echo "Saved $NAME"
+  exit 0
+fi
+
 [ -n "$SHA" ] || { echo "No commit given."; exit 2; }
 
 step() { printf '\n== %s\n' "$*"; }
@@ -60,8 +75,9 @@ if [ ! -d "$BUILD_DIR/repo/.git" ]; then
   git clone -q "$REPO_URL" "$BUILD_DIR/repo" || fail "Could not clone the repo on the Mac."
 fi
 cd "$BUILD_DIR/repo" || fail "No build clone."
-git fetch -q origin --prune || fail "git fetch failed on the Mac (GitHub sign-in?)."
-git cat-file -e "$SHA^{commit}" 2>/dev/null || fail "Commit $SHA is not on GitHub. Run commit.bat first."
+# A failed fetch is only fatal when the commit is not already here.
+git fetch -q origin --prune 2>/dev/null || echo "Note: could not reach GitHub from the Mac (no internet, or sign-in); using what it already has."
+git cat-file -e "$SHA^{commit}" 2>/dev/null || fail "Commit $SHA is not on the Mac. Check the Mac has internet, and that the commit is pushed (4 Save and push)."
 # Clear the previous run first, or the checkout refuses to overwrite its patch.
 # -x: those leftovers may be gitignored at this commit. Build caches stay.
 git reset -q --hard && git clean -fdxq -e build/ -e .gradle/ -e .kotlin/
@@ -85,6 +101,8 @@ step "Generate PumpDash.xcodeproj"
 
 if [ "$MODE" = "check" ]; then
   CONFIG=Debug; KOTLIN_TASK=:shared:linkDebugFrameworkIosArm64
+elif [ "$MODE" = "preview" ]; then
+  CONFIG=Debug; KOTLIN_TASK=:shared:linkDebugFrameworkIosSimulatorArm64
 else
   CONFIG=Release; KOTLIN_TASK=:shared:linkReleaseFrameworkIosArm64
 fi
@@ -119,6 +137,63 @@ check)
   run_logged "$LOG" xcodebuild build "${COMMON[@]}" -configuration Debug CODE_SIGNING_ALLOWED=NO \
     || fail "The iPhone app does not compile. Log: $LOG"
   echo; echo "iPhone check passed: $SHORT compiles for iPhone (Kotlin and Swift). Nothing was signed or sent anywhere."
+  ;;
+preview)
+  # The simulator named "iPhone Duo" (Xcode > Window > Devices and Simulators). Any
+  # device whose name starts with it will do, newest runtime first.
+  SIM_NAME="${PUMPDASH_SIM:-iPhone Duo}"
+  SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
+import json,sys; name=sys.argv[1]
+d=json.load(sys.stdin)["devices"]
+hits=[(rt,x) for rt,xs in d.items() for x in xs if x["name"].startswith(name)]
+hits.sort(key=lambda h: h[0], reverse=True)
+print(hits[0][1]["udid"] if hits else "")' "$SIM_NAME")"
+  [ -n "$SIM_ID" ] || fail "No simulator named \"$SIM_NAME\" on the Mac. In Xcode: Window > Devices and Simulators > Simulators > +, pick iPhone Duo, name it \"iPhone Duo\"."
+  step "Compile the Swift app for the simulator"
+  # Signed the way Xcode signs simulator builds (a local signature, no Apple account
+  # needed). Unsigned, the app may not use the Keychain and the Tandem sign-in fails (-34018).
+  run_logged "$LOG" xcodebuild build "${COMMON[@]/generic\/platform=iOS/id=$SIM_ID}" -configuration Debug \
+      CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+    || fail "The iPhone app does not compile for the simulator. Log: $LOG"
+  APP="$(find "$DD/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name 'PumpDash.app' | head -1)"
+  [ -n "$APP" ] || fail "Built, but PumpDash.app was not found under $DD."
+  BUNDLE="$(defaults read "$APP/Info" CFBundleIdentifier)"
+
+  step "Start the simulator and open the app"
+  xcrun simctl boot "$SIM_ID" 2>/dev/null || true
+  # The simulator window. Xcode 27 moved and renamed the app, so look it up by
+  # identity, then by name inside Xcode, and say what is there if neither works.
+  XCAPPS="$(xcode-select -p)/Applications"
+  SIMAPP="$(find "$XCAPPS" -maxdepth 1 -iname '*simulator*.app' -o -maxdepth 1 -iname '*device hub*.app' 2>/dev/null | head -1)"
+  if ! open -b com.apple.iphonesimulator --args -CurrentDeviceUDID "$SIM_ID" 2>/dev/null; then
+    if [ -n "$SIMAPP" ]; then open -a "$SIMAPP" --args -CurrentDeviceUDID "$SIM_ID" || true
+    else echo "The simulator window is in Xcode: Window > Devices and Simulators > iPhone Duo."; fi
+  fi
+  xcrun simctl bootstatus "$SIM_ID" -b >/dev/null
+  xcrun simctl terminate "$SIM_ID" "$BUNDLE" 2>/dev/null || true
+  xcrun simctl install "$SIM_ID" "$APP" || fail "Could not install the app on the simulator."
+  # Installing over the last run keeps the app's data, so a sign-in made in the
+  # simulator stays. PUMPDASH_DEMO=1 turns on Demo Mode instead (same keys the app reads).
+  if [ "${PUMPDASH_DEMO:-0}" = "1" ]; then
+    xcrun simctl spawn "$SIM_ID" defaults write "$BUNDLE" demo.mode -bool true
+    xcrun simctl spawn "$SIM_ID" defaults write "$BUNDLE" notice.agreedVersion -int 99
+  else
+    # Demo Mode off, so the app starts on its own sign-in. An earlier demo run leaves the flag set.
+    xcrun simctl spawn "$SIM_ID" defaults delete "$BUNDLE" demo.mode >/dev/null 2>&1 || true
+  fi
+  xcrun simctl launch "$SIM_ID" "$BUNDLE" >/dev/null || fail "The app did not launch."
+  sleep 6
+
+  SHOTS="$BUILD_DIR/shots"; rm -rf "$SHOTS"; mkdir -p "$SHOTS"
+  shot() { xcrun simctl io "$SIM_ID" screenshot --type=png "$SHOTS/$1.png" >/dev/null 2>&1 && echo "  $1.png"; }
+  step "Screenshots"
+  # As the simulator stands: the inner screen when opened in Device Hub, else the outer.
+  shot "01-home"
+  echo "Saved to $SHOTS. Rotate, open, close and fold the device in Simulator to see the other layouts."
+  echo "Device: $(xcrun simctl list devices -j | python3 -c 'import json,sys; u=sys.argv[1]
+for rt,xs in json.load(sys.stdin)["devices"].items():
+  for x in xs:
+    if x["udid"]==u: print(x["name"], rt.rsplit(".",1)[-1])' "$SIM_ID")"
   ;;
 archive|testflight)
   if [ "$MODE" = "testflight" ] && [ -n "$DIRTY" ]; then
