@@ -11,6 +11,8 @@ import PumpDashCore
 /// The user picks the cards' order and which are shown (Edit cards); a hidden
 /// card still opens from the overview, in a sheet. The board's items are
 /// arranged in Settings > Home layout.
+/// On a wide or open screen the board and the cards sit side by side. Half
+/// folded like a laptop, the values sit above the fold and the chart below it.
 /// The bar carries only the app's check line (centre) and Settings.
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
@@ -43,45 +45,34 @@ struct HomeView: View {
     private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
     private var layout: CardLayout { CardLayout(stored: cardsStored) }
 
+    /// The current arrangement, kept so a tap knows whether the cards are on screen.
+    @State private var arrangement: ScreenLayout.Arrangement = .single
+
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: Metrics.cardSpacing) {
-                    if let d = model.display {
-                        dashboard(d, proxy: proxy)
-                    } else {
-                        LoadingStateView(message: "Starting")
+        GeometryReader { geo in
+            let screen = ScreenLayout(size: geo.size, fold: foldFrame(geo))
+            ScrollViewReader { proxy in
+                Group {
+                    switch screen.arrangement {
+                    case .single: singleColumn(screen, proxy)
+                    case .columns: columns(screen, proxy)
+                    case .tabletop: tabletop(screen, proxy)
                     }
                 }
-                .padding(.horizontal, Metrics.pageInset)
-                .padding(.bottom, Spacing.xxl * 2)
-            }
-            // A margin the scroll view knows about, so a card brought to the top
-            // lands just below the bar instead of flush against its edge.
-            .contentMargins(.top, Spacing.xs, for: .scrollContent)
-            .coordinateSpace(.named(Self.space))
-            .onPreferenceChange(OverviewBottomKey.self) { bottom in
-                MainActor.assumeIsolated {
-                    let show = bottom < 0
-                    if show != showsReturn {
-                        withAnimation(motion) { showsReturn = show }
+                .animation(motion, value: screen)
+                .onChange(of: screen.arrangement, initial: true) { _, next in
+                    arrangement = next
+                    if next != .single { showsReturn = false }
+                }
+                .background(Palette.page)
+                .sheet(item: $sheetCard, onDismiss: {
+                    if let id = revealAfterSheet {
+                        revealAfterSheet = nil
+                        open(id, proxy)
                     }
+                }) { id in
+                    hiddenCardSheet(id)
                 }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if showsReturn {
-                    returnButton(proxy)
-                        .transition(.opacity)
-                }
-            }
-            .background(Palette.page)
-            .sheet(item: $sheetCard, onDismiss: {
-                if let id = revealAfterSheet {
-                    revealAfterSheet = nil
-                    open(id, proxy)
-                }
-            }) { id in
-                hiddenCardSheet(id)
             }
         }
         .sheet(isPresented: $showsEditor) {
@@ -113,6 +104,9 @@ struct HomeView: View {
             }
         }
         .modifier(CompactBarEdge())
+        // Split: two scroll views sit under the bar, and only the first would colour
+        // it, so the bar keeps its own background across the whole width.
+        .toolbarBackground(arrangement == .single ? .automatic : .visible, for: .navigationBar)
     }
 
     /// The check line follows Tandem, the app's one data source.
@@ -133,17 +127,130 @@ struct HomeView: View {
         !model.demoMode && !pumpConnected
     }
 
+    // MARK: arrangements
+
+    /// Where a half-open foldable bends, from iOS 27.1. None while flat or closed.
+    private func foldFrame(_ geo: GeometryProxy) -> CGRect? {
+        if #available(iOS 27.1, *) {
+            return geo.reservedRegions(kind: .division).first?.frame
+        }
+        return nil
+    }
+
+    /// A phone held upright: the board, then the cards, in one scroll.
+    private func singleColumn(_ screen: ScreenLayout, _ proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            VStack(spacing: Metrics.cardSpacing) {
+                if let d = model.display {
+                    let content = DashboardContent(input(d))
+                    lead(d, content, screen, proxy: proxy)
+                    details(d, content, proxy: proxy)
+                } else {
+                    LoadingStateView(message: "Starting")
+                }
+            }
+            .padding(.horizontal, Metrics.pageInset)
+            .padding(.bottom, Spacing.xxl * 2)
+            .frame(maxWidth: screen.readableWidth)
+            .frame(maxWidth: .infinity)
+        }
+        // A margin the scroll view knows about, so a card brought to the top
+        // lands just below the bar instead of flush against its edge.
+        .contentMargins(.top, Spacing.xs, for: .scrollContent)
+        .coordinateSpace(.named(Self.space))
+        .onPreferenceChange(OverviewBottomKey.self) { bottom in
+            MainActor.assumeIsolated {
+                let show = bottom < 0
+                if show != showsReturn {
+                    withAnimation(motion) { showsReturn = show }
+                }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if showsReturn {
+                returnButton(proxy)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// Wide or open: the board stays on the left, the cards scroll on the right.
+    private func columns(_ screen: ScreenLayout, _ proxy: ScrollViewProxy) -> some View {
+        HStack(alignment: .top, spacing: screen.gap) {
+            pane {
+                if let d = model.display {
+                    lead(d, DashboardContent(input(d)), screen, proxy: proxy)
+                } else {
+                    LoadingStateView(message: "Starting")
+                }
+            }
+            .frame(width: screen.first)
+
+            pane {
+                if let d = model.display {
+                    details(d, DashboardContent(input(d)), proxy: proxy)
+                }
+            }
+            .frame(width: screen.second)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// Half open like a laptop: the values above the fold, the chart below it.
+    /// The cards are off screen here, so a tap opens its card in a sheet.
+    private func tabletop(_ screen: ScreenLayout, _ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 0) {
+            pane {
+                if let d = model.display {
+                    let c = DashboardContent(input(d))
+                    banners
+                    glance(d, c, proxy: proxy)
+                    bottomBar(c, proxy: proxy)
+                } else {
+                    LoadingStateView(message: "Starting")
+                }
+            }
+            .frame(height: screen.first)
+
+            Color.clear.frame(height: screen.gap)
+
+            Group {
+                if let d = model.display {
+                    let c = DashboardContent(input(d))
+                    chart(d, c, height: screen.chartHeight, proxy: proxy)
+                        .padding(.horizontal, Metrics.pageInset)
+                        .padding(.top, Spacing.xs)
+                }
+            }
+            .frame(height: screen.second, alignment: .top)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// One scrolling pane of a split layout.
+    private func pane<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(spacing: Metrics.cardSpacing) {
+                content()
+            }
+            .padding(.horizontal, Metrics.pageInset)
+            .padding(.bottom, Spacing.xl)
+        }
+        .contentMargins(.top, Spacing.xs, for: .scrollContent)
+        .coordinateSpace(.named(Self.space))
+    }
+
     // MARK: the dashboard
 
+    /// Banners, setup when nothing is connected, and the board.
     @ViewBuilder
-    private func dashboard(_ d: DisplayModel, proxy: ScrollViewProxy) -> some View {
-        let content = DashboardContent(input(d))
+    private func lead(_ d: DisplayModel, _ content: DashboardContent, _ screen: ScreenLayout, proxy: ScrollViewProxy) -> some View {
         banners
         if nothingConnected {
             setupCards
         }
 
-        overview(d, content, proxy: proxy)
+        overview(d, content, chartHeight: screen.chartHeight, proxy: proxy)
             .id(Self.overviewID)
             .background {
                 GeometryReader { g in
@@ -151,7 +258,11 @@ struct HomeView: View {
                                            value: g.frame(in: .named(Self.space)).maxY)
                 }
             }
+    }
 
+    /// The detail cards, then setup and the disclaimer.
+    @ViewBuilder
+    private func details(_ d: DisplayModel, _ content: DashboardContent, proxy: ScrollViewProxy) -> some View {
         let present = content.cards.map(\.id)
         let shown = layout.shown(among: present).compactMap { id in content.cards.first { $0.id == id } }
         let hiddenCount = layout.hiddenCards(among: present).count
@@ -213,7 +324,17 @@ struct HomeView: View {
     /// off the board. Thin full-width rules frame the bars. Every item opens its
     /// card, except Site and Sensor (a tap switches them, a long press opens the
     /// card); an event's bubble on the chart opens Events.
-    private func overview(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
+    private func overview(_ d: DisplayModel, _ c: DashboardContent, chartHeight: Double, proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 0) {
+            glance(d, c, proxy: proxy)
+            chart(d, c, height: chartHeight, proxy: proxy)
+                .padding(.bottom, Spacing.s)
+            bottomBar(c, proxy: proxy)
+        }
+    }
+
+    /// The large tiles, the top bar and the glucose reading.
+    private func glance(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             if !c.largeTiles.isEmpty {
                 GlanceTiles(items: c.largeTiles, onOpen: { open($0, proxy) }, onToggle: switchTile)
@@ -228,21 +349,25 @@ struct HomeView: View {
 
             GlucoseHeroView(display: d) { open(.glucose, proxy) }
                 .padding(.vertical, Spacing.s)
+        }
+    }
 
-            GlucoseChartView(
-                display: d, hours: model.chartHours, chartHeight: 150, showsTitle: false,
-                showsKey: false, showMmol: showMmol,
-                onWindowChange: { model.changeWindow(hours: $0) },
-                onOpenEvents: c.card(.events) == nil ? nil : { open(.events, proxy) }
-            )
-            .padding(.bottom, Spacing.s)
+    private func chart(_ d: DisplayModel, _ c: DashboardContent, height: Double, proxy: ScrollViewProxy) -> some View {
+        GlucoseChartView(
+            display: d, hours: model.chartHours, chartHeight: CGFloat(height), showsTitle: false,
+            showsKey: false, showMmol: showMmol,
+            onWindowChange: { model.changeWindow(hours: $0) },
+            onOpenEvents: c.card(.events) == nil ? nil : { open(.events, proxy) }
+        )
+    }
 
-            if !c.bottomBar.isEmpty {
-                BarStack(items: c.bottomBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
-                    .padding(.vertical, Spacing.xs)
-                    .barRule(.top)
-                    .barRule(.bottom)
-            }
+    @ViewBuilder
+    private func bottomBar(_ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
+        if !c.bottomBar.isEmpty {
+            BarStack(items: c.bottomBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
+                .padding(.vertical, Spacing.xs)
+                .barRule(.top)
+                .barRule(.bottom)
         }
     }
 
@@ -250,8 +375,9 @@ struct HomeView: View {
 
     /// Opens a card (never closing another), brings its heading into view and marks it briefly.
     /// A card the user hid opens in a sheet instead, so a chip never leads nowhere.
+    /// So does every card in tabletop, where the cards are not on screen.
     private func open(_ id: DashboardContent.CardID, _ proxy: ScrollViewProxy) {
-        if layout.isHidden(id) {
+        if layout.isHidden(id) || arrangement == .tabletop {
             sheetCard = id
             return
         }
@@ -345,21 +471,23 @@ struct HomeView: View {
                             .textRole(.callout)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Button("Show on Home") {
-                        changeLayout { $0.setHidden(id, false) }
-                        revealAfterSheet = id
-                        sheetCard = nil
+                    if layout.isHidden(id) {
+                        Button("Show on Home") {
+                            changeLayout { $0.setHidden(id, false) }
+                            revealAfterSheet = id
+                            sheetCard = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .tint(Palette.accent)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .tint(Palette.accent)
                 }
                 .padding(.horizontal, Metrics.pageInset)
                 .padding(.vertical, Spacing.s)
             }
             .background(Palette.page)
             .demoBanner()
-            .navigationTitle("Hidden from Home")
+            .navigationTitle(layout.isHidden(id) ? "Hidden from Home" : "Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { sheetCard = nil } }
