@@ -58,6 +58,9 @@ data class PumpLogEvent(
         /** CGM session start (394) and stop (447). Sessions outlast the 7-day state window. */
         val CGM_SESSION_CODES: Set<Int> = setOf(394, 447)
 
+        /** Sleep or Exercise switched (229). Logged only on a switch, so the newest is kept at any age. */
+        val USER_MODE_CODES: Set<Int> = setOf(229)
+
         /** Pump time or date changed. Kept only so the cache can spot a pump clock change. */
         val CLOCK_CHANGE_CODES: Set<Int> = setOf(13, 14)
 
