@@ -84,6 +84,7 @@ struct PumpDetailView: View {
             }
         }
         .clinicalList()
+        .modifier(ReadableList())
     }
 
     /// Last-known values are secondary, never faded; tiers are the shared module's.

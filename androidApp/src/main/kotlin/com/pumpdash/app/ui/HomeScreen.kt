@@ -20,13 +20,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +64,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pumpdash.app.AppViewModel
@@ -70,6 +76,7 @@ import com.pumpdash.core.presentation.CardLayout
 import com.pumpdash.core.presentation.CheckStatusContent
 import com.pumpdash.core.presentation.DashboardContent
 import com.pumpdash.core.presentation.DashboardContent.CardID
+import com.pumpdash.core.presentation.ScreenLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
@@ -186,10 +193,13 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     // Item positions, for scrolling to a card.
     val banners = (if (state.tandemNeedsSignIn) 1 else 0) + (if (state.dexcomNeedsSignIn) 1 else 0) + state.problems.size
     val boardIndex = banners + (if (nothingConnected) 1 else 0)
-    val firstCardIndex = boardIndex + 2
+    var arrangement by remember { mutableStateOf(ScreenLayout.Arrangement.Single) }
+    // In two columns the cards have their own list, headed only by "Details".
+    fun firstCardIndex() = if (arrangement == ScreenLayout.Arrangement.Columns) 1 else boardIndex + 2
 
     fun open(id: CardID) {
-        if (layout.isHidden(id)) {
+        // A hidden card opens in a sheet; so does every card in tabletop, where the cards are off screen.
+        if (layout.isHidden(id) || arrangement == ScreenLayout.Arrangement.Tabletop) {
             sheetCard = id
             return
         }
@@ -197,7 +207,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
         highlighted = id
         val at = shown.indexOfFirst { it.id == id }
         scope.launch {
-            if (at >= 0) listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
+            if (at >= 0) listState.animateScrollToItem(firstCardIndex() + at, -with(density) { Spacing.xs.roundToPx() })
             delay(1600)
             if (highlighted == id) highlighted = null
         }
@@ -213,95 +223,147 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
 
     val showsReturn by remember { derivedStateOf { listState.firstVisibleItemIndex > boardIndex } }
 
-    // Named "Home" for TalkBack, as the iPhone's navigation title.
-    Box(Modifier.fillMaxSize().background(Palette.page).semantics { paneTitle = "Home" }) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xxl * 2),
-            verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
-        ) {
-            if (state.tandemNeedsSignIn) item("signin") {
-                StatusBanner(
-                    "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
-                    actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
-                )
-            }
-            if (state.dexcomNeedsSignIn) item("dexcom-signin") {
-                StatusBanner(
-                    "person.crop.circle.badge.exclamationmark", "Dexcom refused the saved password.",
-                    actionTitle = "Sign in", action = { vm.showDexcomSignIn(fromSettings = false) },
-                )
-            }
-            state.problems.forEachIndexed { n, p ->
-                item("problem-$n") { StatusBanner("exclamationmark.triangle", p, BannerKind.Critical) }
-            }
-            if (nothingConnected) item("setup-top") { TandemSetupCard { vm.show(Screen.TandemSignIn) } }
+    // The parts of the page, shared by every arrangement.
+    fun LazyListScope.bannerItems() {
+        if (state.tandemNeedsSignIn) item("signin") {
+            StatusBanner(
+                "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
+                actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
+            )
+        }
+        if (state.dexcomNeedsSignIn) item("dexcom-signin") {
+            StatusBanner(
+                "person.crop.circle.badge.exclamationmark", "Dexcom refused the saved password.",
+                actionTitle = "Sign in", action = { vm.showDexcomSignIn(fromSettings = false) },
+            )
+        }
+        state.problems.forEachIndexed { n, p ->
+            item("problem-$n") { StatusBanner("exclamationmark.triangle", p, BannerKind.Critical) }
+        }
+        if (nothingConnected) item("setup-top") { TandemSetupCard { vm.show(Screen.TandemSignIn) } }
+    }
 
-            item("board") { Board(state, d, content, ::open, ::toggleTile, vm) }
-
-            item("details") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
-                    Spacer(Modifier.weight(1f))
-                    Box(
-                        Modifier
-                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                            .clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) }
-                            .semantics { contentDescription = "Edit cards" },
-                        contentAlignment = Alignment.Center,
-                    ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
-                }
+    fun LazyListScope.detailItems() {
+        item("details") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RoleText("Details", TextRole.Label, Modifier.semantics { heading() })
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) }
+                        .semantics { contentDescription = "Edit cards" },
+                    contentAlignment = Alignment.Center,
+                ) { Text("Edit", color = Palette.accent, style = Type.of(Type.subheadline, FontWeight.Medium)) }
             }
+        }
 
-            shown.forEach { card ->
-                item(card.id.raw) {
-                    // Moving or hiding a card animates, as on the iPhone.
-                    Box(Modifier.animateItem()) {
-                        DetailCard(
-                            card = card,
-                            expanded = card.id.raw in expanded,
-                            highlighted = highlighted == card.id,
-                            onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
-                            onLongPress = { menuFor = card.id },
-                        )
-                        CardMenu(
-                            open = menuFor == card.id,
-                            onDismiss = { menuFor = null },
-                            canUp = layout.canMove(card.id, -1, present),
-                            canDown = layout.canMove(card.id, 1, present),
-                            onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
-                            onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
-                            onHide = { changeLayout(layout.withHidden(card.id, true)) },
-                            onEdit = { vm.showCardEditor(fromHome = true) },
-                        )
-                    }
-                }
-            }
-
-            if (hiddenCount > 0) item("hidden") {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconLabel(
-                        if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
-                        "eye.slash", TextRole.Callout, color = Palette.accent,
+        shown.forEach { card ->
+            item(card.id.raw) {
+                // Moving or hiding a card animates, as on the iPhone.
+                Box(Modifier.animateItem()) {
+                    DetailCard(
+                        card = card,
+                        expanded = card.id.raw in expanded,
+                        highlighted = highlighted == card.id,
+                        onToggle = { expanded = if (card.id.raw in expanded) expanded - card.id.raw else expanded + card.id.raw },
+                        onLongPress = { menuFor = card.id },
+                    )
+                    CardMenu(
+                        open = menuFor == card.id,
+                        onDismiss = { menuFor = null },
+                        canUp = layout.canMove(card.id, -1, present),
+                        canDown = layout.canMove(card.id, 1, present),
+                        onUp = { changeLayout(layout.movingShown(card.id, -1, present)) },
+                        onDown = { changeLayout(layout.movingShown(card.id, 1, present)) },
+                        onHide = { changeLayout(layout.withHidden(card.id, true)) },
+                        onEdit = { vm.showCardEditor(fromHome = true) },
                     )
                 }
             }
-            item("disclaimer") {
-                RoleText(
-                    d.disclaimer, TextRole.Caption,
-                    Modifier.fillMaxWidth().padding(horizontal = Spacing.m).padding(top = Spacing.xs),
-                    align = TextAlign.Center,
+        }
+
+        if (hiddenCount > 0) item("hidden") {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { vm.showCardEditor(fromHome = true) },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconLabel(
+                    if (hiddenCount == 1) "1 card hidden · Edit cards" else "$hiddenCount cards hidden · Edit cards",
+                    "eye.slash", TextRole.Callout, color = Palette.accent,
                 )
+            }
+        }
+        item("disclaimer") {
+            RoleText(
+                d.disclaimer, TextRole.Caption,
+                Modifier.fillMaxWidth().padding(horizontal = Spacing.m).padding(top = Spacing.xs),
+                align = TextAlign.Center,
+            )
+        }
+    }
+
+    val pagePadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xxl * 2)
+
+    // Named "Home" for TalkBack, as the iPhone's navigation title.
+    WithScreenLayout(Modifier.fillMaxSize().background(Palette.page).semantics { paneTitle = "Home" }) { screen ->
+        SideEffect { arrangement = screen.arrangement }
+        when (screen.arrangement) {
+            // A phone held upright: the board, then the cards, in one list.
+            ScreenLayout.Arrangement.Single -> LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxHeight().width(screen.readableWidth.dp).align(Alignment.TopCenter),
+                contentPadding = pagePadding,
+                verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+            ) {
+                bannerItems()
+                item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp) }
+                detailItems()
+            }
+            // Wide or open: the board on the left, the cards on the right.
+            ScreenLayout.Arrangement.Columns -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(screen.gap.dp)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxHeight().width(screen.first.dp),
+                    contentPadding = pagePadding,
+                    verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+                ) {
+                    bannerItems()
+                    item("board") { Board(state, d, content, ::open, ::toggleTile, vm, screen.chartHeight.dp) }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxHeight().width(screen.second.dp),
+                    contentPadding = pagePadding,
+                    verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+                ) {
+                    detailItems()
+                }
+            }
+            // Half open like a laptop: the values above the fold, the chart below it.
+            ScreenLayout.Arrangement.Tabletop -> Column(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(screen.first.dp),
+                    contentPadding = PaddingValues(start = Metrics.pageInset, end = Metrics.pageInset, top = Spacing.xs, bottom = Spacing.xl),
+                    verticalArrangement = Arrangement.spacedBy(Metrics.cardSpacing),
+                ) {
+                    bannerItems()
+                    item("glance") {
+                        Column(Modifier.fillMaxWidth()) {
+                            Glance(state, d, content, ::open, ::toggleTile)
+                            BottomBar(content, ::open, ::toggleTile)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(screen.gap.dp))
+                Box(Modifier.fillMaxWidth().height(screen.second.dp).padding(horizontal = Metrics.pageInset).padding(top = Spacing.xs)) {
+                    BoardChart(state, d, content, ::open, vm, screen.chartHeight.dp)
+                }
             }
         }
 
         AnimatedVisibility(
-            visible = showsReturn,
+            visible = showsReturn && screen.arrangement == ScreenLayout.Arrangement.Single,
             enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = Metrics.pageInset, bottom = Spacing.m),
         ) {
@@ -323,6 +385,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
         HiddenCardSheet(
             card = content.card(id),
             demoMode = state.demoMode,
+            hidden = layout.isHidden(id),
             onDismiss = { sheetCard = null },
             onShow = {
                 changeLayout(layout.withHidden(id, false))
@@ -332,7 +395,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
                 scope.launch {
                     delay(350)
                     val at = CardLayout.parse(vm.state.value.cardsLayout).shown(present).indexOf(id)
-                    if (at >= 0) listState.animateScrollToItem(firstCardIndex + at, -with(density) { Spacing.xs.roundToPx() })
+                    if (at >= 0) listState.animateScrollToItem(firstCardIndex() + at, -with(density) { Spacing.xs.roundToPx() })
                     delay(1600)
                     if (highlighted == id) highlighted = null
                 }
@@ -354,7 +417,18 @@ private fun Board(
     open: (CardID) -> Unit,
     toggle: (String) -> Unit,
     vm: AppViewModel,
+    chartHeight: Dp = 150.dp,
 ) {
+    Column(Modifier.fillMaxWidth()) {
+        Glance(state, d, c, open, toggle)
+        BoardChart(state, d, c, open, vm, chartHeight, Modifier.padding(bottom = Spacing.s))
+        BottomBar(c, open, toggle)
+    }
+}
+
+/** The large tiles, the top bar and the glucose reading. */
+@Composable
+private fun Glance(state: UiState, d: DisplayModel, c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         if (c.largeTiles.isNotEmpty()) {
             GlanceTiles(c.largeTiles, open, Modifier.padding(bottom = Spacing.xs), onToggle = toggle)
@@ -363,24 +437,35 @@ private fun Board(
             BarStack(c.topBar, open, Modifier.barRule(top = false).padding(bottom = Spacing.xs), onToggle = toggle)
         }
         GlucoseHero(d, state.showMmol, onOpen = { open(CardID.Glucose) }, modifier = Modifier.padding(vertical = Spacing.s))
-        GlucoseChartPanel(
-            display = d,
-            hours = state.chartHours,
-            showMmol = state.showMmol,
-            onWindowChange = { vm.changeWindow(it) },
-            modifier = Modifier.padding(bottom = Spacing.s),
-            chartHeight = 150.dp,
-            showsTitle = false,
-            showsKey = false,
-            onOpenEvents = if (c.card(CardID.Events) == null) null else ({ open(CardID.Events) }),
+    }
+}
+
+@Composable
+private fun BoardChart(
+    state: UiState, d: DisplayModel, c: DashboardContent, open: (CardID) -> Unit, vm: AppViewModel,
+    chartHeight: Dp, modifier: Modifier = Modifier,
+) {
+    GlucoseChartPanel(
+        display = d,
+        hours = state.chartHours,
+        showMmol = state.showMmol,
+        onWindowChange = { vm.changeWindow(it) },
+        modifier = modifier,
+        chartHeight = chartHeight,
+        showsTitle = false,
+        showsKey = false,
+        onOpenEvents = if (c.card(CardID.Events) == null) null else ({ open(CardID.Events) }),
+    )
+}
+
+@Composable
+private fun BottomBar(c: DashboardContent, open: (CardID) -> Unit, toggle: (String) -> Unit) {
+    if (c.bottomBar.isNotEmpty()) {
+        BarStack(
+            c.bottomBar, open,
+            Modifier.barRule(top = true).barRule(top = false).padding(vertical = Spacing.xs),
+            onToggle = toggle,
         )
-        if (c.bottomBar.isNotEmpty()) {
-            BarStack(
-                c.bottomBar, open,
-                Modifier.barRule(top = true).barRule(top = false).padding(vertical = Spacing.xs),
-                onToggle = toggle,
-            )
-        }
     }
 }
 
@@ -428,7 +513,7 @@ private fun CardMenu(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HiddenCardSheet(card: DashboardContent.Card?, demoMode: Boolean, onDismiss: () -> Unit, onShow: () -> Unit) {
+private fun HiddenCardSheet(card: DashboardContent.Card?, demoMode: Boolean, hidden: Boolean, onDismiss: () -> Unit, onShow: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
@@ -437,7 +522,7 @@ private fun HiddenCardSheet(card: DashboardContent.Card?, demoMode: Boolean, onD
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = Metrics.pageInset)) {
                 Text(
-                    "Hidden from Home", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold),
+                    if (hidden) "Hidden from Home" else "Details", color = Palette.textPrimary, style = Type.of(Type.body, FontWeight.SemiBold),
                     modifier = Modifier.align(Alignment.Center).semantics { heading() },
                 )
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) {
@@ -459,7 +544,7 @@ private fun HiddenCardSheet(card: DashboardContent.Card?, demoMode: Boolean, onD
                 } else {
                     RoleText("No data for this card yet.", TextRole.Callout, Modifier.fillMaxWidth())
                 }
-                OutlinedButton(
+                if (hidden) OutlinedButton(
                     onClick = onShow,
                     modifier = Modifier.heightIn(min = 50.dp),
                     shape = RoundedCornerShape(12.dp),
