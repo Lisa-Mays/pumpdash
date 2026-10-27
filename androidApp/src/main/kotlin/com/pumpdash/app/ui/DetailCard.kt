@@ -58,6 +58,9 @@ fun DetailCard(
     collapsible: Boolean = true,
     onToggle: () -> Unit = {},
     onLongPress: (() -> Unit)? = null,
+    /** Set while Home is being edited: the header alone, with a remove button and a drag handle ([handle] starts the drag). */
+    onRemove: (() -> Unit)? = null,
+    handle: Modifier = Modifier,
 ) {
     val highlight by animateFloatAsState(if (highlighted) 1f else 0f, tween(if (highlighted) 200 else 600), label = "highlight")
     val shape = RoundedCornerShape(Metrics.cardRadius)
@@ -72,7 +75,8 @@ fun DetailCard(
             .padding(Metrics.cardPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
-        val headerMod = if (collapsible) {
+        val editing = onRemove != null
+        val headerMod = if (collapsible && !editing) {
             Modifier
                 .combinedClickable(onClick = onToggle, onLongClick = onLongPress)
                 .clearAndSetSemantics {
@@ -84,9 +88,9 @@ fun DetailCard(
                     if (onLongPress != null) onLongClick(label = "Card options") { onLongPress(); true }
                 }
         } else Modifier
-        Header(card, expanded, collapsible, headerMod)
+        Header(card, expanded && !editing, collapsible && !editing, headerMod, onRemove, handle)
         AnimatedVisibility(
-            visible = expanded,
+            visible = expanded && !editing,
             enter = fadeIn(tween(250)) + expandVertically(tween(300)),
             exit = fadeOut(tween(200)) + shrinkVertically(tween(250)),
         ) {
@@ -102,13 +106,19 @@ private fun spokenValue(card: DashboardContent.Card): String {
 }
 
 @Composable
-private fun Header(card: DashboardContent.Card, expanded: Boolean, collapsible: Boolean, modifier: Modifier) {
+private fun Header(
+    card: DashboardContent.Card, expanded: Boolean, collapsible: Boolean, modifier: Modifier,
+    onRemove: (() -> Unit)? = null, handle: Modifier = Modifier,
+) {
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, tween(300), label = "chevron")
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            if (onRemove != null) RemoveButton(card.title, onRemove = onRemove)
             Icon(Symbols.of(card.symbol), null, Modifier.width(22.dp).size(18.dp), tint = Palette.textSecondary)
             RoleText(card.title, TextRole.Title, Modifier.weight(1f))
-            if (collapsible) {
+            if (onRemove != null) {
+                DragHandle(handle)
+            } else if (collapsible) {
                 Icon(Symbols.of("chevron.down"), null, Modifier.size(20.dp).rotate(chevron), tint = Palette.textTertiary)
             }
         }

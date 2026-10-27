@@ -1,17 +1,21 @@
 package com.pumpdash.app.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SouthEast
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.Warning
@@ -86,6 +90,9 @@ object Symbols {
         "exclamationmark.circle.fill" -> Icons.Filled.Error
         "checkmark.circle.fill" -> Icons.Filled.CheckCircle
         "minus.circle" -> Icons.Outlined.RemoveCircleOutline
+        "minus" -> Icons.Filled.Remove
+        "plus" -> Icons.Filled.Add
+        "line.3.horizontal" -> Icons.Filled.DragHandle
         "theatermasks.fill" -> Icons.Filled.TheaterComedy
         "gearshape" -> Icons.Outlined.Settings
         "house" -> Icons.Outlined.Home
@@ -101,6 +108,7 @@ object Symbols {
         "arrow.up" -> Icons.Filled.ArrowUpward
         "arrow.down" -> Icons.Filled.ArrowDownward
         "arrow.right" -> Icons.AutoMirrored.Filled.ArrowForward
+        "arrow.left" -> Icons.AutoMirrored.Filled.ArrowBack
         "arrow.up.right" -> Icons.Filled.NorthEast
         "arrow.down.right" -> Icons.Filled.SouthEast
         else -> Icons.Outlined.Circle

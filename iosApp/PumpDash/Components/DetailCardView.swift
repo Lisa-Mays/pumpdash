@@ -11,6 +11,8 @@ struct DetailCardView: View {
     let highlighted: Bool
     /// False where the card is always open (a hidden card shown in a sheet): no chevron, no toggle.
     var collapsible = true
+    /// Home is being edited: the header alone, with room at the start for the remove button.
+    var editing = false
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,7 +20,7 @@ struct DetailCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             header
-            if expanded {
+            if expanded && !editing {
                 details
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
             }
@@ -41,7 +43,7 @@ struct DetailCardView: View {
 
     @ViewBuilder
     private var header: some View {
-        if collapsible {
+        if collapsible && !editing {
             Button(action: onToggle) { headerContent }
                 .buttonStyle(.plain)
                 .accessibilityLabel(card.title)
@@ -56,6 +58,9 @@ struct DetailCardView: View {
     private var headerContent: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                if editing {
+                    Color.clear.frame(width: 24, height: 1)
+                }
                 Image(systemName: card.symbol)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Palette.textSecondary)
@@ -65,7 +70,12 @@ struct DetailCardView: View {
                     .textRole(.title)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.xs)
-                if collapsible {
+                if editing {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Palette.textTertiary)
+                        .accessibilityHidden(true)
+                } else if collapsible {
                     Image(systemName: "chevron.down")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Palette.textTertiary)

@@ -8,9 +8,9 @@ import PumpDashCore
 /// briefly, except Site and Sensor: a tap switches each between the time since
 /// the last change and the time until the next, and a long press opens its
 /// card. Cards open and close independently, and several can stay open.
-/// The user picks the cards' order and which are shown (Edit cards); a hidden
-/// card still opens from the overview, in a sheet. The board's items are
-/// arranged in Settings > Home layout.
+/// The user arranges Home in place (Edit Home: remove and Add buttons on
+/// every section, hold and drag to reorder, a tap for an item's other places)
+/// or in Settings; a hidden card still opens from the overview, in a sheet.
 /// On a wide or open screen the board and the cards sit side by side. Half
 /// folded like a laptop, the values sit above the fold and the chart below it.
 /// The bar carries only the app's check line (centre) and Settings.
@@ -33,7 +33,10 @@ struct HomeView: View {
     @State private var showsReturn = false
     /// The user's card order and hidden cards, saved on the phone.
     @AppStorage(CardLayout.storageKey) private var cardsStored = ""
-    @State private var showsEditor = false
+    /// Edit Home: arranging the board and the cards in place. Done leaves it.
+    @State private var editing = false
+    /// Edit Home's Reset to default is asking first.
+    @State private var confirmReset = false
     /// A hidden card opened from the overview, shown in a sheet.
     @State private var sheetCard: DashboardContent.CardID?
     /// Set by "Show on Home" in that sheet: open the card on Home once the sheet is gone.
@@ -44,6 +47,14 @@ struct HomeView: View {
 
     private var motion: Animation? { Motion.state(reduceMotion: reduceMotion) }
     private var layout: CardLayout { CardLayout(stored: cardsStored) }
+
+    /// The board's editing hold while Edit Home is on, for one content.
+    private func boardEdit(_ c: DashboardContent) -> BoardEditing? {
+        guard editing else { return nil }
+        return BoardEditing(content: c, layout: BoardLayout(stored: boardStored)) { next in
+            withAnimation(motion) { boardStored = next.stored }
+        }
+    }
 
     /// The current arrangement, kept so a tap knows whether the cards are on screen.
     @State private var arrangement: ScreenLayout.Arrangement = .single
@@ -73,18 +84,25 @@ struct HomeView: View {
                 }) { id in
                     hiddenCardSheet(id)
                 }
+                .resetHomeDialog(isPresented: $confirmReset) {
+                    withAnimation(motion) {
+                        boardStored = BoardLayout.standard.stored
+                        cardsStored = CardLayout.standard.stored
+                    }
+                }
             }
-        }
-        .sheet(isPresented: $showsEditor) {
-            NavigationStack { CardEditorView(showsDone: true) }
-                .environmentObject(model)
         }
         // Names the screen for VoiceOver; the bar itself shows the wordmark or the pump data line.
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                if model.demoMode {
+                if editing {
+                    Text("Edit Home")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                } else if model.demoMode {
                     // No check runs in Demo Mode, so there is no check time to show.
                     Label("Sample data", systemImage: "theatermasks.fill")
                         .textRole(.callout, color: Palette.demo)
@@ -99,8 +117,22 @@ struct HomeView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
             }
+            ToolbarItem(placement: .topBarLeading) {
+                // Edit sits opposite the gear, clear of the tab bar at Home's first resting position.
+                if !editing && model.display != nil && !nothingConnected {
+                    Button("Edit") { withAnimation(motion) { editing = true } }
+                        .tint(Palette.accent)
+                        .accessibilityLabel("Edit Home")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                SettingsButton()
+                if editing {
+                    Button("Done") { withAnimation(motion) { editing = false } }
+                        .font(.body.weight(.semibold))
+                        .tint(Palette.accent)
+                } else {
+                    SettingsButton()
+                }
             }
         }
         .modifier(CompactBarEdge())
@@ -267,37 +299,71 @@ struct HomeView: View {
         let shown = layout.shown(among: present).compactMap { id in content.cards.first { $0.id == id } }
         let hiddenCount = layout.hiddenCards(among: present).count
 
-        HStack(alignment: .center) {
-            Text("Details")
-                .textRole(.label)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button { showsEditor = true } label: {
-                Text("Edit")
-                    .font(.subheadline.weight(.medium))
-                    // The whole 44-point square is the target, not just the word.
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .tint(Palette.accent)
-        }
+        Text("Details")
+            .textRole(.label)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
 
         ForEach(shown) { card in
-            DetailCardView(
-                card: card,
-                expanded: expanded.contains(card.id),
-                highlighted: highlighted == card.id
-            ) { toggle(card.id) }
-            // The lifted preview keeps the card's rounded corners.
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous))
-            .contextMenu { cardMenu(card.id, present: present) }
-            .id(card.id.rawValue)
+            let at = shown.firstIndex { $0.id == card.id } ?? 0
+            if editing {
+                // The header alone: hold to lift it, drop it on the card whose place it takes, tap for the other moves.
+                let ids = shown.map(\.id)
+                DetailCardView(card: card, expanded: false, highlighted: false, collapsible: false, editing: true) {}
+                    .editingOnHome(
+                        label: "\(card.title) card",
+                        payload: HomeDrag.card + card.id.rawValue,
+                        radius: Metrics.cardRadius,
+                        canUp: at > 0,
+                        canDown: at < shown.count - 1,
+                        onUp: { changeLayout { $0.moveShown(card.id, to: at - 1, among: present) } },
+                        onDown: { changeLayout { $0.moveShown(card.id, to: at + 1, among: present) } },
+                        onRemove: { changeLayout { $0.setHidden(card.id, true) } },
+                        accepts: { payload in
+                            guard let raw = HomeDrag.id(payload, of: HomeDrag.card), let id = DashboardContent.CardID(rawValue: raw) else { return false }
+                            return ids.contains(id) && id != card.id
+                        },
+                        onDrop: { payload in
+                            guard let raw = HomeDrag.id(payload, of: HomeDrag.card), let id = DashboardContent.CardID(rawValue: raw) else { return }
+                            changeLayout { $0.moveShown(id, to: at, among: present) }
+                        }
+                    ) {
+                        Button("Move up", systemImage: "arrow.up") { changeLayout { $0.moveShown(card.id, to: at - 1, among: present) } }
+                            .disabled(at == 0)
+                        Button("Move down", systemImage: "arrow.down") { changeLayout { $0.moveShown(card.id, to: at + 1, among: present) } }
+                            .disabled(at >= shown.count - 1)
+                        Button("Hide from Home", systemImage: "minus.circle", role: .destructive) { changeLayout { $0.setHidden(card.id, true) } }
+                    }
+                    .id(card.id.rawValue)
+            } else {
+                DetailCardView(
+                    card: card,
+                    expanded: expanded.contains(card.id),
+                    highlighted: highlighted == card.id
+                ) { toggle(card.id) }
+                // The lifted preview keeps the card's rounded corners.
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous))
+                .contextMenu { cardMenu(card.id, present: present) }
+                .id(card.id.rawValue)
+            }
         }
 
-        if hiddenCount > 0 {
-            Button { showsEditor = true } label: {
-                Label(hiddenCount == 1 ? "1 card hidden · Edit cards" : "\(hiddenCount) cards hidden · Edit cards",
-                      systemImage: "eye.slash")
+        if editing {
+            let choices = layout.hiddenCards(among: present).map { AddChoice(id: $0.rawValue, title: content.card($0)?.title ?? $0.title) }
+            AddButton(what: "a card", choices: choices) { raw in
+                if let id = DashboardContent.CardID(rawValue: raw) { changeLayout { $0.setHidden(id, false) } }
+            }
+            .frame(maxWidth: .infinity)
+
+            Button("Reset to default") { confirmReset = true }
+                .font(.callout)
+                .tint(Palette.accent)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(layout.isStandard && BoardLayout(stored: boardStored).isStandard)
+        } else if hiddenCount > 0 {
+            Button { withAnimation(motion) { editing = true } } label: {
+                Label(hiddenCount == 1 ? "1 card hidden · Edit Home" : "\(hiddenCount) cards hidden · Edit Home",
+                      systemImage: "minus.circle")
                     .textRole(.callout, color: Palette.accent)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
@@ -335,16 +401,23 @@ struct HomeView: View {
 
     /// The large tiles, the top bar and the glucose reading.
     private func glance(_ d: DisplayModel, _ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 0) {
+        let edit = boardEdit(c)
+        return VStack(spacing: 0) {
             if !c.largeTiles.isEmpty {
-                GlanceTiles(items: c.largeTiles, onOpen: { open($0, proxy) }, onToggle: switchTile)
+                GlanceTiles(items: c.largeTiles, onOpen: { open($0, proxy) }, onToggle: switchTile, edit: edit)
                     .padding(.bottom, Spacing.xs)
+            }
+            if let edit {
+                AddRow(title: "Large tiles", choices: edit.addable) { edit.add($0, to: .large) }
             }
 
             if !c.topBar.isEmpty {
-                BarStack(items: c.topBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
+                BarStack(items: c.topBar, onOpen: { open($0, proxy) }, onToggle: switchTile, edit: edit, place: .top)
                     .padding(.bottom, Spacing.xs)
                     .barRule(.bottom)
+            }
+            if let edit {
+                AddRow(title: "Top bar", choices: edit.addable) { edit.add($0, to: .top) }
             }
 
             GlucoseHeroView(display: d) { open(.glucose, proxy) }
@@ -363,11 +436,16 @@ struct HomeView: View {
 
     @ViewBuilder
     private func bottomBar(_ c: DashboardContent, proxy: ScrollViewProxy) -> some View {
+        let edit = boardEdit(c)
         if !c.bottomBar.isEmpty {
-            BarStack(items: c.bottomBar, onOpen: { open($0, proxy) }, onToggle: switchTile)
+            BarStack(items: c.bottomBar, onOpen: { open($0, proxy) }, onToggle: switchTile, edit: edit, place: .bottom)
                 .padding(.vertical, Spacing.xs)
                 .barRule(.top)
                 .barRule(.bottom)
+        }
+        if let edit {
+            AddRow(title: "Bottom bar", choices: edit.addable) { edit.add($0, to: .bottom) }
+                .padding(.top, Spacing.xs)
         }
     }
 
@@ -377,6 +455,7 @@ struct HomeView: View {
     /// A card the user hid opens in a sheet instead, so a chip never leads nowhere.
     /// So does every card in tabletop, where the cards are not on screen.
     private func open(_ id: DashboardContent.CardID, _ proxy: ScrollViewProxy) {
+        if editing { return }
         if layout.isHidden(id) || arrangement == .tabletop {
             sheetCard = id
             return
@@ -435,7 +514,7 @@ struct HomeView: View {
 
     // MARK: card layout
 
-    /// Long-press on a card: move it among the shown cards, hide it, or edit all.
+    /// Long-press on a card: move it among the shown cards, hide it, or edit Home in place.
     @ViewBuilder
     private func cardMenu(_ id: DashboardContent.CardID, present: [DashboardContent.CardID]) -> some View {
         Button("Move up", systemImage: "arrow.up") {
@@ -446,11 +525,11 @@ struct HomeView: View {
             changeLayout { $0.moveShown(id, by: 1, among: present) }
         }
         .disabled(!layout.canMove(id, by: 1, among: present))
-        Button("Hide card", systemImage: "eye.slash") {
+        Button("Hide from Home", systemImage: "minus.circle", role: .destructive) {
             changeLayout { $0.setHidden(id, true) }
         }
         Divider()
-        Button("Edit cards", systemImage: "slider.horizontal.3") { showsEditor = true }
+        Button("Edit Home", systemImage: "slider.horizontal.3") { withAnimation(motion) { editing = true } }
     }
 
     private func changeLayout(_ edit: (inout CardLayout) -> Void) {
