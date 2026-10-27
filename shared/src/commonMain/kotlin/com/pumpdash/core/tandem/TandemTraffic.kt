@@ -71,6 +71,8 @@ class TandemTraffic(private val clock: () -> Instant = { Clock.System.now() }) {
         const val FULL_RECENT = "full, last 26 h"
         const val FULL = "full, days 2 to 7"
         const val SENSOR_LOOKBACK = "sensor lookback"
+        const val MODE_LOOKBACK = "mode lookback"
+        const val SENSOR_AND_MODE_LOOKBACK = "sensor and mode lookback"
         const val CLOCK_WINDOW = "clock window"
         const val WIDE = "wide check"
 
