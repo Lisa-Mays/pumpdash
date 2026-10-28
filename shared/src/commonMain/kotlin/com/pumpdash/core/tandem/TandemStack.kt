@@ -101,6 +101,9 @@ class TandemStack internal constructor(
 
     suspend fun isSignedIn(): Boolean = auth.isSignedIn()
 
+    /** Signed in, or the session lapsed and the stored sign-in can sign back in. */
+    suspend fun hasAccount(): Boolean = auth.isSignedIn() || credentials.has()
+
     /**
      * Sign out and erase everything held for the account: tokens, the sign-in
      * session, and the provider's identity, cached state and event cache. A

@@ -353,7 +353,7 @@ struct SignInWebView: UIViewRepresentable {
 /// Signs back in without a sheet: the same web view as the sheet, held off-view
 /// behind the app (full size so Tandem's page still lays out and its script
 /// runs) with only a small note on screen. RootView mounts this while
-/// `backgroundSignIn` is set; it hands back to the sheet if it stalls.
+/// `backgroundSignIn` is set; if it stalls, the next open tries again.
 struct BackgroundTandemSignIn: View {
     @EnvironmentObject private var model: AppModel
     @State private var flow: SignInFlow?
@@ -388,7 +388,7 @@ struct BackgroundTandemSignIn: View {
         }
         .task {
             // The silent attempt gets a short window; if it has not finished,
-            // hand off to the normal sheet so the user can complete it by hand.
+            // it waits for the next open.
             try? await Task.sleep(nanoseconds: 14_000_000_000)
             if !Task.isCancelled { model.backgroundSignInFailed("timed out") }
         }

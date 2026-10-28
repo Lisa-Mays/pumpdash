@@ -56,8 +56,11 @@ data class UiState(
     /** The sign-in screen is running by itself with the stored sign-in, behind a "Signing back in" cover. */
     val autoSignIn: Boolean = false,
     /** Signing back in with no screen: a WebView runs hidden behind the app with
-     *  only a small "Signing back in" note. Falls back to the screen if it stalls. */
+     *  only a small "Signing back in" note. Tries again on the next open if it fails. */
     val backgroundSignIn: Boolean = false,
+    /** The app cannot sign back in by itself (it tried and failed, or has no
+     *  stored sign-in), so Home shows the sign-in banner. */
+    val autoSignInFailed: Boolean = false,
     /** Days between site changes, and of sensor life, that the countdowns run to. */
     val siteChangeDays: Int = 3,
     val sensorDays: Int = 10,
@@ -199,6 +202,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     fun becameActive() {
+        // Each open gets one fresh try at signing back in by itself.
+        autoSignInAttempted = false
         stack.resume()
         viewModelScope.launch {
             refreshAccounts()
@@ -298,8 +303,10 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     private suspend fun refreshAccounts() {
-        // Unreadable counts as signed out, as on the iPhone.
-        val signedIn = runCatching { stack.tandem.isSignedIn() }.getOrDefault(false)
+        // A lapsed session with a stored sign-in still counts as signed in, so the
+        // dashboard stays up while the app signs back in. Unreadable counts as
+        // signed out, as on the iPhone.
+        val signedIn = runCatching { stack.tandem.hasAccount() }.getOrDefault(false)
         val email = if (signedIn) runCatching { stack.tandem.identity()?.email }.getOrNull() else null
         val dexcom = runCatching { stack.hasDexcom() }.getOrDefault(false)
         val dexcomUser = if (dexcom) runCatching { stack.dexcomUsername() }.getOrNull() else null
@@ -372,7 +379,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 runCatching { stack.tandemSignInRestored() }
                 // Keep autoSignInAttempted set until apply() confirms signed in,
                 // so a second auto sign-in cannot fire on top of this one.
-                _state.update { it.copy(problems = emptyList(), autoSignIn = false, backgroundSignIn = false, tandemNeedsSignIn = false) }
+                _state.update { it.copy(problems = emptyList(), autoSignIn = false, backgroundSignIn = false, autoSignInFailed = false, tandemNeedsSignIn = false) }
                 // Signed in first, so the sign-in step does not flash on the way to the dashboard.
                 refreshAccounts()
                 show(Screen.Dashboard)
@@ -392,19 +399,19 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     /**
-     * The silent attempt stalled or was refused: show the normal sign-in screen,
-     * already filling itself in, so the user can finish it by hand.
+     * The silent attempt stalled or was refused: no sign-in screen pops up. Home
+     * shows the sign-in banner and the next open tries again by itself.
      */
     fun backgroundSignInFailed(reason: String) {
         if (!_state.value.backgroundSignIn) return
-        viewModelScope.launch { runCatching { stack.tandem.authLogNote("Silent sign-in handed to screen: $reason") } }
-        // autoSignIn and the stored sign-in stay set, so the screen fills itself.
-        _state.update { it.copy(backgroundSignIn = false, screen = Screen.TandemSignIn) }
+        viewModelScope.launch { runCatching { stack.tandem.authLogNote("Silent sign-in failed, trying again next open: $reason") } }
+        // autoSignIn and the stored sign-in stay set, so the banner's screen fills itself.
+        _state.update { it.copy(backgroundSignIn = false, autoSignInFailed = true) }
     }
 
     // --- stay signed in --------------------------------------------------------
 
-    /** One automatic attempt per sign-out, so a failed one shows the page instead of looping. */
+    /** One automatic attempt per open, so a failed one waits for the next open instead of looping. */
     private var autoSignInAttempted = false
     private var autoSignInCredentials: TandemCredentials? = null
 
@@ -472,8 +479,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     /**
      * Tandem's session ended and the user kept their sign-in: sign back in by
-     * itself, once, behind a "Signing back in" cover. Not in Demo Mode, not
-     * while the sign-in is already up, and not again after a failed attempt.
+     * itself, once per open, behind a "Signing back in" note. Not in Demo Mode,
+     * not while a sign-in is already running, and not again until the next open.
      */
     private fun maybeAutoSignIn() {
         val s = _state.value
@@ -481,11 +488,17 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             !prefs.staySignedIn -> "stay signed in is off"
             s.demoMode -> "demo mode"
             s.screen == Screen.TandemSignIn -> "sign-in already open"
-            autoSignInAttempted -> "already tried this sign-out"
+            s.backgroundSignIn -> "already signing back in"
+            autoSignInAttempted -> "already tried this open"
             else -> null
         }
         if (skip != null) {
-            viewModelScope.launch { runCatching { stack.tandem.authLogNote("Auto sign-in skipped: $skip") } }
+            if (!prefs.staySignedIn) _state.update { it.copy(autoSignInFailed = true) }
+            viewModelScope.launch {
+                runCatching { stack.tandem.authLogNote("Auto sign-in skipped: $skip") }
+                // Nothing to sign back in with: go to the sign-in step.
+                if (!prefs.staySignedIn) refreshAccounts()
+            }
             return
         }
         autoSignInAttempted = true
@@ -493,11 +506,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val saved = runCatching { stack.tandem.loadCredentials() }.getOrNull()
             if (saved == null) {
                 runCatching { stack.tandem.authLogNote("Auto sign-in: no stored sign-in found") }
+                _state.update { it.copy(autoSignInFailed = true) }
+                refreshAccounts()
                 return@launch
             }
             autoSignInCredentials = saved
             runCatching { stack.tandem.authLogNote("Auto sign-in: signing back in silently") }
-            _state.update { it.copy(autoSignIn = true, backgroundSignIn = true) }
+            _state.update { it.copy(autoSignIn = true, backgroundSignIn = true, autoSignInFailed = false) }
         }
     }
 
