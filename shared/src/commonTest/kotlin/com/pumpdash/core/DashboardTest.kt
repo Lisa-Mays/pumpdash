@@ -655,6 +655,37 @@ class DashboardTest {
     }
 
     @Test
+    fun aLapsedSessionWithAStoredSignInStaysLapsedAcrossBackToBackRefreshes() = runTest {
+        var now = T0
+        val fake = Fake().apply { sessionCookie = "idsrv.session=ended" }
+        val (stack, _) = stack(fake, { now })
+        fake.sessions!!.save(TandemSession.fromCookieHeaders(mapOf(TandemRegion.US.authorizeEndpoint to fake.sessionCookie!!), T0))
+        stack.tandem.saveCredentials("me@x.y", "pw")
+        assertTrue(stack.refresh(force = true).pumpConfigured)
+
+        // Hours later the token has expired and Tandem has ended the session,
+        // so renewal fails.
+        now += 3.hours
+        stack.refresh(force = true)
+        assertTrue(stack.tandemNeedsSignIn)
+        // Opening the app runs a second refresh straight after. It must not
+        // read the missing token as a sign-out.
+        stack.refreshOnOpen()
+        assertTrue(stack.tandemNeedsSignIn)
+        assertTrue(stack.problems.isEmpty(), stack.problems.toString())
+        assertFalse(stack.tandem.isSignedIn())
+        assertTrue(stack.tandem.hasAccount())
+        // The last pump data stays on screen while the app signs back in.
+        assertTrue(stack.display().pumpConfigured)
+
+        // A real sign-out forgets the stored sign-in and the pump data.
+        stack.tandem.signOut()
+        assertFalse(stack.refresh(force = true).pumpConfigured)
+        assertFalse(stack.tandemNeedsSignIn)
+        assertFalse(stack.tandem.hasAccount())
+    }
+
+    @Test
     fun checkTimeMovesOnlyWhenTandemAnswers() = runTest {
         var now = T0
         val fake = Fake()
@@ -749,7 +780,8 @@ class DashboardTest {
         // The 401 survived the client's one forced renewal, so the session is
         // gone: prompt for sign-in rather than polling on silently.
         assertTrue(stack.tandemNeedsSignIn)
-        assertTrue(stack.problems.any { it.contains("sign in", ignoreCase = true) }, stack.problems.toString())
+        // Home's sign-in banner covers it, so no problem line too.
+        assertTrue(stack.problems.isEmpty(), stack.problems.toString())
         assertEquals("Tandem sign-in needed", stack.display().alertText)
         // The renewal was attempted (one /connect/token call), then it gave up.
         assertTrue(fake.renewals >= 1)
@@ -796,7 +828,6 @@ class DashboardTest {
         stack.loadCached()
         stack.refresh(force = true)
         assertTrue(stack.tandemNeedsSignIn)
-        assertTrue(stack.problems.isNotEmpty())
         val realBefore = stack.display()
 
         stack.demoMode = true
@@ -810,7 +841,6 @@ class DashboardTest {
         // Off again: the real account state and readings are exactly as they were.
         stack.demoMode = false
         assertTrue(stack.tandemNeedsSignIn)
-        assertTrue(stack.problems.isNotEmpty())
         val real = stack.display()
         assertFalse(real.isDemo)
         assertEquals(realBefore.glucoseText, real.glucoseText)

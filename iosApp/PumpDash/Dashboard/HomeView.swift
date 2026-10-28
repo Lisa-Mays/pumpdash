@@ -621,9 +621,9 @@ struct HomeView: View {
 
     @ViewBuilder
     private var banners: some View {
-        // While the app is signing back in by itself, the small "Signing back in"
-        // note stands in for this banner, so they never both show at once.
-        if model.tandemNeedsSignIn && !model.backgroundSignIn {
+        // Only once the app cannot sign back in by itself; while it is trying,
+        // the small "Signing back in" note shows instead.
+        if model.tandemNeedsSignIn && model.autoSignInFailed && !model.backgroundSignIn {
             StatusBanner(
                 systemImage: "person.crop.circle.badge.exclamationmark",
                 text: "Your Tandem sign-in has expired.",

@@ -302,7 +302,7 @@ internal fun SignInWebViewHost(
  * Signs back in with no screen: the same WebView as the sign-in screen, held
  * off-view behind the app (full size so Tandem's page lays out and its script
  * runs) with only a small note elsewhere. MainActivity mounts this while
- * [UiState.backgroundSignIn] is set; it hands back to the screen if it stalls.
+ * [UiState.backgroundSignIn] is set; if it stalls, the next open tries again.
  */
 @Composable
 fun TandemSilentSignIn(vm: AppViewModel) {
@@ -310,7 +310,7 @@ fun TandemSilentSignIn(vm: AppViewModel) {
     val typed = remember { TypedSignIn { msg -> vm.noteSignInProgress("Silent: $msg") } }
     var prefCookies by remember { mutableStateOf<Map<String, String>?>(null) }
     LaunchedEffect(Unit) { prefCookies = vm.loadSignInPrefsMap() }
-    // The silent attempt gets a short window; then hand to the normal screen.
+    // The silent attempt gets a short window; then it waits for the next open.
     LaunchedEffect(Unit) {
         delay(14_000)
         vm.backgroundSignInFailed("timed out")
