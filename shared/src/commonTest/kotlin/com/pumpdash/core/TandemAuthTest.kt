@@ -83,7 +83,7 @@ class TandemAuthTest {
         val q = url.parameters
         assertEquals(region.clientId, q["client_id"])
         assertEquals("code", q["response_type"])
-        assertEquals("openid profile email offline_access", q["scope"])
+        assertEquals("openid profile email tandem.devices.assign offline_access", q["scope"])
         assertEquals(region.redirectUri, q["redirect_uri"])
         assertEquals(flow.state, q["state"])
         assertEquals(flow.pkce.challenge, q["code_challenge"])
@@ -93,7 +93,7 @@ class TandemAuthTest {
     @Test
     fun withoutOfflineAccessScopeIsNarrower() {
         val flow = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") })).startSignIn(offlineAccess = false)
-        assertEquals("openid profile email", Url(flow.authorizeUrl).parameters["scope"])
+        assertEquals("openid profile email tandem.devices.assign", Url(flow.authorizeUrl).parameters["scope"])
     }
 
     @Test
@@ -103,23 +103,23 @@ class TandemAuthTest {
         assertIs<NavigationDecision.Allow>(flow.onNavigation("https://sso.tandemdiabetes.com/login?ReturnUrl=x"))
         assertIs<NavigationDecision.Allow>(flow.onNavigation("not a url at all"))
 
-        val ours = flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=abc123&state=${flow.state}")
+        val ours = flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?code=abc123&state=${flow.state}")
         assertEquals(NavigationDecision.Complete("abc123"), ours)
 
-        val theirs = flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=zzz&state=someone-elses")
+        val theirs = flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?code=zzz&state=someone-elses")
         assertEquals(NavigationDecision.Redirect(flow.authorizeUrl), theirs)
 
-        val scope = flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?error=invalid_scope&error_description=nope")
+        val scope = flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?error=invalid_scope&error_description=nope")
         assertEquals(NavigationDecision.Failed("invalid_scope", "nope", retryWithoutOfflineAccess = true), scope)
 
-        val denied = flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?error=access_denied")
+        val denied = flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?error=access_denied")
         assertEquals(NavigationDecision.Failed("access_denied", null, retryWithoutOfflineAccess = false), denied)
     }
 
     @Test
     fun invalidScopeWithoutOfflineAccessDoesNotSuggestRetry() {
         val flow = auth(InMemoryTokenStore(), HttpClient(MockEngine { error("no network") })).startSignIn(offlineAccess = false)
-        val d = flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?error=invalid_scope")
+        val d = flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?error=invalid_scope")
         assertEquals(NavigationDecision.Failed("invalid_scope", null, retryWithoutOfflineAccess = false), d)
     }
 
@@ -317,7 +317,7 @@ class TandemAuthTest {
         val authorize = rec.requests[0]
         assertEquals(idpHost, authorize.url.host)
         assertEquals("idsrv.session=S1; idsrv=A", authorize.headers[HttpHeaders.Cookie])
-        assertEquals("openid profile email", authorize.url.parameters["scope"])
+        assertEquals("openid profile email tandem.devices.assign", authorize.url.parameters["scope"])
         val form = rec.form(1)
         assertEquals("authorization_code", form["grant_type"])
         assertEquals("C2", form["code"])
@@ -480,7 +480,7 @@ class TandemAuthTest {
         // A foreign callback counts against the same budget.
         assertEquals(
             NavigationDecision.Redirect(flow.authorizeUrl),
-            flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=zzz&state=someone-elses"),
+            flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?code=zzz&state=someone-elses"),
         )
         // Budget spent: the page is left alone rather than looping.
         assertEquals(3, SignInFlow.MAX_RESTARTS)
@@ -488,7 +488,7 @@ class TandemAuthTest {
         // Our own code still completes.
         assertEquals(
             NavigationDecision.Complete("abc"),
-            flow.onNavigation("https://sso.tandemdiabetes.com/auth/callback?code=abc&state=${flow.state}"),
+            flow.onNavigation("https://source.tandemdiabetes.com/authorize/callback?code=abc&state=${flow.state}"),
         )
     }
 
@@ -535,7 +535,7 @@ class TandemAuthTest {
         assertEquals(NavigationDecision.Failed("invalid_scope", "Invalid scope", retryWithoutOfflineAccess = false), narrow.onNavigation(page))
 
         // Other pages on the sign-in host are still just pages.
-        assertIs<NavigationDecision.Allow>(narrow.onNavigation("https://sso.tandemdiabetes.com/authorize/callback"))
+        assertIs<NavigationDecision.Allow>(narrow.onNavigation("https://sso.tandemdiabetes.com/auth/callback"))
         assertIs<NavigationDecision.Allow>(narrow.onNavigation("https://sso.tandemdiabetes.com/error/general"))
     }
 }

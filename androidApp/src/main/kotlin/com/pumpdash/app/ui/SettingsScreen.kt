@@ -119,13 +119,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     SettingsPage(state, "Settings", trailing = { DoneButton { vm.show(Screen.Dashboard) } }) {
         item("tandem") {
-            ListSection(header = "Tandem", footer = "PumpDash reads your pump's data from your Tandem Source account.", rows = buildList {
+            ListSection(header = "Tandem", footer = "PumpDash reads your pump's data from your Tandem Source account. Stay signed in keeps your Tandem sign-in in this phone's secure storage, on this device only, so PumpDash can sign back in by itself when Tandem's session ends. Turning it off forgets it.", rows = buildList {
                 if (state.tandemSignedIn) {
                     add { LabeledRow("Signed in as", if (state.demoMode) "Hidden in Demo Mode" else state.tandemEmail ?: "Tandem account", valueRole = TextRole.Callout) }
                     add { LinkRow("Sign out", color = Palette.critical, chevron = false, enabled = !state.demoMode) { vm.signOutTandem() } }
                 } else {
                     add { LinkRow("Sign in with Tandem", color = Palette.accent, chevron = false, enabled = !state.demoMode) { vm.show(Screen.TandemSignIn) } }
                 }
+                add { SwitchRow("Stay signed in", state.staySignedIn, { vm.setStaySignedIn(it) }, enabled = !state.demoMode) }
                 add { ControlRow("Region") { SegmentedPicker(regionOptions, region, { region = it; vm.setTandemRegion(it) }, title = "Region") } }
                 if (region != regionInUse) {
                     add { PlainRow { RoleText("Region changes apply after PumpDash restarts.", TextRole.Caption) } }
@@ -217,9 +218,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         state.debugEvents?.let { events ->
             item("debug") {
                 ListSection(
-                    header = "Pump uploads and events (debug build only)",
+                    header = "Sign-in, pump uploads and events (debug build only)",
                     footer = "Updated after every check. Upload times are the phone's clock; event times are the pump's. Not in store builds.",
                     rows = listOf({
+                        LinkRow("Test direct token (password grant)", color = Palette.accent, chevron = false, enabled = !state.demoMode) { vm.debugTestPasswordGrant() }
+                    }, {
+                        LinkRow("End Tandem session now (test signing back in)", color = Palette.accent, chevron = false, enabled = !state.demoMode && state.tandemSignedIn) { vm.debugEndTandemSession() }
+                    }, {
                         PlainRow {
                             Text(
                                 events,

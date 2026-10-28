@@ -35,6 +35,23 @@ struct RootView: View {
         .sheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
             SettingsView().environmentObject(model)
         }
+        // Silent sign-in: the web view runs here, full size but held behind the
+        // app and all but invisible, so Tandem's page lays out and its script
+        // runs while the user only sees the note below.
+        .background {
+            if model.backgroundSignIn {
+                BackgroundTandemSignIn()
+                    .environmentObject(model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(0.02)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .top) {
+            if model.backgroundSignIn { SigningBackInNote() }
+        }
+        .animation(Motion.state(reduceMotion: reduceMotion), value: model.backgroundSignIn)
     }
 }
 
@@ -238,7 +255,7 @@ private struct ConnectTandemStep: View {
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.m) {
                 FeatureRow(symbol: "person.badge.key", title: "Sign in on Tandem's own page",
-                           detail: "Your password goes only to Tandem. PumpDash never sees or stores it.")
+                           detail: "Your password goes only to Tandem. With Stay signed in (on by default, Settings), it is kept in this iPhone's secure storage, on this device only, so PumpDash can sign back in for you when Tandem's session ends.")
                 FeatureRow(symbol: "iphone", title: "Kept on this phone",
                            detail: "PumpDash keeps Tandem's sign-in information on this iPhone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
                 FeatureRow(symbol: "arrow.triangle.2.circlepath", title: "Updates by itself",

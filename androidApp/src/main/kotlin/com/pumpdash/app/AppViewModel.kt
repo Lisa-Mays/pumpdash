@@ -9,7 +9,9 @@ import androidx.lifecycle.viewModelScope
 import com.pumpdash.core.dashboard.DisplayModel
 import com.pumpdash.core.dashboard.PumpDashStack
 import com.pumpdash.core.tandem.SignInFlow
+import com.pumpdash.core.tandem.TandemCredentials
 import com.pumpdash.app.ui.eraseSignInWebData
+import com.pumpdash.app.ui.clearTandemSessionCookies
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,6 +51,13 @@ data class UiState(
     val showMmol: Boolean = false,
     /** Demo Mode: every screen shows the shared module's sample data and says DEMO. */
     val demoMode: Boolean = false,
+    /** Keep the Tandem sign-in for signing back in by itself; off forgets it. */
+    val staySignedIn: Boolean = true,
+    /** The sign-in screen is running by itself with the stored sign-in, behind a "Signing back in" cover. */
+    val autoSignIn: Boolean = false,
+    /** Signing back in with no screen: a WebView runs hidden behind the app with
+     *  only a small "Signing back in" note. Falls back to the screen if it stalls. */
+    val backgroundSignIn: Boolean = false,
     /** Days between site changes, and of sensor life, that the countdowns run to. */
     val siteChangeDays: Int = 3,
     val sensorDays: Int = 10,
@@ -77,6 +86,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         UiState(
             showMmol = prefs.showMmol,
             demoMode = prefs.demoMode,
+            staySignedIn = prefs.staySignedIn,
             agreedToNotice = prefs.hasAgreedToNotice,
             dexcomStepDone = prefs.dexcomStepDone,
             siteChangeDays = prefs.siteChangeDays,
@@ -97,6 +107,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     init {
         // Before anything is shown or fetched, so a demo never flashes real data.
         stack.demoMode = prefs.demoMode
+        // Sign-in log for tracing dropped Tandem sign-ins; debug builds only.
+        stack.debugLogging = debuggable
         stack.siteChangeDays = prefs.siteChangeDays
         stack.sensorDays = prefs.sensorDays
         viewModelScope.launch {
@@ -157,6 +169,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             // Back to a new install's settings: no demo, uploads learned afresh.
             prefs.demoMode = false
             stack.demoMode = false
+            prefs.clearStaySignedIn()
             prefs.clearRetiredSettings()
             prefs.clearConsumables()
             // Home's own arrangement too: deleting erases everything stored on the phone.
@@ -170,7 +183,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             _state.update {
                 it.copy(
                     display = stack.display(it.chartHours), problems = emptyList(), agreedToNotice = false,
-                    demoMode = false, dexcomStepDone = false,
+                    demoMode = false, dexcomStepDone = false, staySignedIn = true,
                     siteChangeDays = prefs.siteChangeDays, sensorDays = prefs.sensorDays,
                     siteShowsDue = false, sensorShowsDue = false,
                     cardsLayout = "", boardLayout = "",
@@ -258,6 +271,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 dexcomNeedsSignIn = stack.dexcomNeedsSignIn,
             )
         }
+        if (stack.tandemNeedsSignIn) maybeAutoSignIn() else autoSignInAttempted = false
         if (debuggable) logPumpEvents()
     }
 
@@ -270,6 +284,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         viewModelScope.launch {
             val text = runCatching { stack.debugEventSummary() }.getOrElse { "Event summary failed: ${it.message}" }
             Log.d(EVENTS_TAG, text)
+            runCatching { stack.debugAuthLog() }.onSuccess { Log.d(AUTH_TAG, it) }
             _state.update { it.copy(debugEvents = text) }
         }
     }
@@ -340,11 +355,24 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun tandemSessionCookieUrls(): List<String> = stack.tandem.sessionCookieUrls()
 
     /** [sessionCookies]: Cookie header per [tandemSessionCookieUrls] entry, kept in the Keystore. */
-    fun completeTandemSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>) {
+    fun completeTandemSignIn(flow: SignInFlow, code: String, sessionCookies: Map<String, String>, typed: Map<String, String> = emptyMap()) {
         viewModelScope.launch {
             try {
                 stack.tandem.completeSignIn(flow, code, sessionCookies)
-                _state.update { it.copy(problems = emptyList()) }
+                // Stay signed in: keep what was typed, so the app can sign back
+                // in by itself after Tandem's hour-long session lapses.
+                val user = typed["username"].orEmpty()
+                val pass = typed["password"].orEmpty()
+                if (prefs.staySignedIn && user.isNotEmpty() && pass.isNotEmpty()) {
+                    runCatching { stack.tandem.saveCredentials(user, pass) }
+                }
+                autoSignInCredentials = null
+                // Clear the lost-session state and allow an immediate poll, so the
+                // "expired" banner clears now instead of only after the next poll.
+                runCatching { stack.tandemSignInRestored() }
+                // Keep autoSignInAttempted set until apply() confirms signed in,
+                // so a second auto sign-in cannot fire on top of this one.
+                _state.update { it.copy(problems = emptyList(), autoSignIn = false, backgroundSignIn = false, tandemNeedsSignIn = false) }
                 // Signed in first, so the sign-in step does not flash on the way to the dashboard.
                 refreshAccounts()
                 show(Screen.Dashboard)
@@ -359,7 +387,118 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     /** Sign-in failed: close it and show why where it started (the Connect step or Home), as on the iPhone. */
     fun tandemSignInFailed(message: String) {
-        _state.update { it.copy(screen = Screen.Dashboard, problems = listOf(message)) }
+        autoSignInCredentials = null
+        _state.update { it.copy(screen = Screen.Dashboard, problems = listOf(message), autoSignIn = false, backgroundSignIn = false) }
+    }
+
+    /**
+     * The silent attempt stalled or was refused: show the normal sign-in screen,
+     * already filling itself in, so the user can finish it by hand.
+     */
+    fun backgroundSignInFailed(reason: String) {
+        if (!_state.value.backgroundSignIn) return
+        viewModelScope.launch { runCatching { stack.tandem.authLogNote("Silent sign-in handed to screen: $reason") } }
+        // autoSignIn and the stored sign-in stay set, so the screen fills itself.
+        _state.update { it.copy(backgroundSignIn = false, screen = Screen.TandemSignIn) }
+    }
+
+    // --- stay signed in --------------------------------------------------------
+
+    /** One automatic attempt per sign-out, so a failed one shows the page instead of looping. */
+    private var autoSignInAttempted = false
+    private var autoSignInCredentials: TandemCredentials? = null
+
+    /** What the automatic sign-in types; the sign-in screen reads it once. Never logged. */
+    fun autoSignInCredentials(): TandemCredentials? = autoSignInCredentials
+
+    /** Settings' "Stay signed in". Off forgets the stored sign-in at once. */
+    fun setStaySignedIn(on: Boolean) {
+        if (on == _state.value.staySignedIn) return
+        prefs.staySignedIn = on
+        _state.update { it.copy(staySignedIn = on) }
+        if (!on) viewModelScope.launch { runCatching { stack.tandem.clearCredentials() } }
+    }
+
+    /** Debug builds only: try the direct password-grant sign-in; show the result in the log. */
+    fun debugTestPasswordGrant() {
+        viewModelScope.launch {
+            val result = runCatching { stack.tandem.debugTryPasswordGrant() }.getOrElse { "failed: ${it.message}" }
+            runCatching { stack.tandem.authLogNote("Direct token test: $result") }
+            refreshAccounts()
+            refresh(force = true)
+        }
+    }
+
+    /**
+     * Debug builds only: end the Tandem session as its hour would, then check,
+     * so "Signing back in" can be seen without waiting. Sends nothing to Tandem.
+     */
+    fun debugEndTandemSession() {
+        // Drop the WebView's live session, keeping the remembered country/consent,
+        // so the automatic sign-in exercises the real login path.
+        clearTandemSessionCookies()
+        viewModelScope.launch {
+            runCatching { stack.tandem.debugEndSession() }
+            refresh(force = true)
+        }
+    }
+
+    /** Debug builds only: a note from the sign-in web view's auto-fill into the sign-in log. */
+    fun noteSignInProgress(message: String) {
+        viewModelScope.launch { runCatching { stack.tandem.authLogNote(message) } }
+    }
+
+    /** Remember the country/consent choices (cookie name to value) for the next sign-in. */
+    fun saveSignInPrefs(prefs: Map<String, String>) {
+        if (prefs.isEmpty()) return
+        val json = org.json.JSONObject(prefs as Map<*, *>).toString()
+        viewModelScope.launch { runCatching { stack.tandem.saveSignInPrefs(json) } }
+    }
+
+    /** The remembered country/consent cookies, or empty if none kept yet. */
+    suspend fun loadSignInPrefsMap(): Map<String, String> {
+        val json = runCatching { stack.tandem.loadSignInPrefs() }.getOrNull() ?: return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(json)
+            buildMap { obj.keys().forEach { k -> put(k, obj.getString(k)) } }
+        }.getOrElse { emptyMap() }
+    }
+
+    /** The sign-in screen went away (done, failed or cancelled). */
+    fun tandemSignInDismissed() {
+        autoSignInCredentials = null
+        _state.update { it.copy(autoSignIn = false) }
+    }
+
+    /**
+     * Tandem's session ended and the user kept their sign-in: sign back in by
+     * itself, once, behind a "Signing back in" cover. Not in Demo Mode, not
+     * while the sign-in is already up, and not again after a failed attempt.
+     */
+    private fun maybeAutoSignIn() {
+        val s = _state.value
+        val skip = when {
+            !prefs.staySignedIn -> "stay signed in is off"
+            s.demoMode -> "demo mode"
+            s.screen == Screen.TandemSignIn -> "sign-in already open"
+            autoSignInAttempted -> "already tried this sign-out"
+            else -> null
+        }
+        if (skip != null) {
+            viewModelScope.launch { runCatching { stack.tandem.authLogNote("Auto sign-in skipped: $skip") } }
+            return
+        }
+        autoSignInAttempted = true
+        viewModelScope.launch {
+            val saved = runCatching { stack.tandem.loadCredentials() }.getOrNull()
+            if (saved == null) {
+                runCatching { stack.tandem.authLogNote("Auto sign-in: no stored sign-in found") }
+                return@launch
+            }
+            autoSignInCredentials = saved
+            runCatching { stack.tandem.authLogNote("Auto sign-in: signing back in silently") }
+            _state.update { it.copy(autoSignIn = true, backgroundSignIn = true) }
+        }
     }
 
     /** The Dexcom sign-in, from the Connect Dexcom step or Home ([fromSettings] false) or from Settings. */
@@ -403,6 +542,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     fun signOutTandem() {
+        eraseSignInWebData()
+        _state.update { it.copy(backgroundSignIn = false) }
         viewModelScope.launch {
             runCatching { stack.tandem.signOut() }
             refreshAccounts()
@@ -482,6 +623,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private companion object {
         const val TAB_KEY = "selectedTab"
         const val EVENTS_TAG = "PumpDashEvents"
+        const val AUTH_TAG = "PumpDashAuth"
         const val MINUTE_MS = 60_000L
     }
 }

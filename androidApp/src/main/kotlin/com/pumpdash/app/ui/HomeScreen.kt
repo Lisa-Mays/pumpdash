@@ -239,7 +239,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
 
     // The parts of the page, shared by every arrangement.
     fun LazyListScope.bannerItems() {
-        if (state.tandemNeedsSignIn) item("signin") {
+        // While signing back in by itself, the "Signing back in" note stands in
+        // for this banner, so they never both show at once.
+        if (state.tandemNeedsSignIn && !state.backgroundSignIn) item("signin") {
             StatusBanner(
                 "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
                 actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
