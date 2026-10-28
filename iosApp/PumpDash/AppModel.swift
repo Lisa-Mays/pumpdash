@@ -40,12 +40,15 @@ final class AppModel: ObservableObject {
     /// "Signing back in" instead of Tandem's page, unless that stalls.
     @Published private(set) var autoSignIn = false
     /// Signing back in with no sheet: a web view runs hidden behind the app with
-    /// only a small "Signing back in" note. Falls back to the sheet if it stalls.
+    /// only a small "Signing back in" note. Tries again on the next open if it fails.
     @Published private(set) var backgroundSignIn = false
+    /// The app cannot sign back in by itself (it tried and failed, or has no
+    /// stored sign-in), so Home shows the sign-in banner.
+    @Published private(set) var autoSignInFailed = false
     /// What the automatic sign-in types. Read by the sheet; never logged.
     private(set) var autoSignInCredentials: TandemCredentials?
-    /// One automatic attempt per sign-out, so a failed one shows the page
-    /// for the user instead of trying again and again.
+    /// One automatic attempt per open, so a failed one waits for the next open
+    /// instead of trying again and again.
     private var autoSignInAttempted = false
     /// Days between site changes, and of sensor life, that Home's countdowns run to.
     @Published private(set) var siteChangeDays = PumpDashConfig.siteChangeDays
@@ -159,6 +162,8 @@ final class AppModel: ObservableObject {
     }
 
     func becameActive() {
+        // Each open gets one fresh try at signing back in by itself.
+        autoSignInAttempted = false
         stack.resume()
         Task {
             await refreshAccountState()
@@ -263,7 +268,9 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshAccountState() async {
-        tandemSignedIn = (try? await stack.tandem.isSignedIn().boolValue) ?? false
+        // A lapsed session with a stored sign-in still counts as signed in, so the
+        // dashboard stays up while the app signs back in.
+        tandemSignedIn = (try? await stack.tandem.hasAccount().boolValue) ?? false
         tandemEmail = try? await stack.tandem.identity()?.email
         dexcomConfigured = (try? await stack.hasDexcom().boolValue) ?? false
         dexcomUsername = try? await stack.dexcomUsername()
@@ -402,6 +409,7 @@ final class AppModel: ObservableObject {
         tandemNeedsSignIn = false
         showTandemSignIn = false
         backgroundSignIn = false
+        autoSignInFailed = false
         autoSignIn = false
         autoSignInCredentials = nil
         // Keep autoSignInAttempted set until a refresh confirms we are signed in
@@ -435,42 +443,51 @@ final class AppModel: ObservableObject {
         tandemSignInCompleted()
     }
 
-    /// The silent attempt stalled or was refused: show the normal sheet, already
-    /// filling itself in, so the user can finish it by hand.
+    /// The silent attempt stalled or was refused: no sheet pops up. Home shows
+    /// the sign-in banner and the next open tries again by itself.
     func backgroundSignInFailed(_ reason: String) {
         guard backgroundSignIn else { return }
         backgroundSignIn = false
-        Task { try? await stack.tandem.authLogNote(text: "Silent sign-in handed to sheet: \(reason)") }
-        // autoSignIn and the stored sign-in stay set, so the sheet shows the cover
-        // and fills itself; if that stalls too it reveals Tandem's page.
-        showTandemSignIn = true
+        autoSignInFailed = true
+        Task { try? await stack.tandem.authLogNote(text: "Silent sign-in failed, trying again next open: \(reason)") }
+        // autoSignIn and the stored sign-in stay set, so the banner's sheet fills itself.
     }
 
     /// Tandem's session ended and the user kept their sign-in: sign back in by
-    /// itself, once, behind a "Signing back in" cover. Not in Demo Mode, not
-    /// while the sheet is already up, and not again after a failed attempt.
+    /// itself, once per open, behind a "Signing back in" note. Not in Demo Mode,
+    /// not while a sign-in is already running, and not again until the next open.
     private func maybeAutoSignIn() {
         let skip: String? = {
             if !staySignedIn { return "stay signed in is off" }
             if demoMode { return "demo mode" }
             if showTandemSignIn { return "sign-in already open" }
-            if autoSignInAttempted { return "already tried this sign-out" }
+            if backgroundSignIn { return "already signing back in" }
+            if autoSignInAttempted { return "already tried this open" }
             return nil
         }()
         if let skip {
-            Task { try? await stack.tandem.authLogNote(text: "Auto sign-in skipped: \(skip)") }
+            if !staySignedIn { autoSignInFailed = true }
+            let signedOut = !staySignedIn
+            Task {
+                try? await stack.tandem.authLogNote(text: "Auto sign-in skipped: \(skip)")
+                // Nothing to sign back in with: go to the sign-in step.
+                if signedOut { await refreshAccountState() }
+            }
             return
         }
         autoSignInAttempted = true
         Task {
             guard let saved = try? await stack.tandem.loadCredentials() else {
                 try? await stack.tandem.authLogNote(text: "Auto sign-in: no stored sign-in found")
+                autoSignInFailed = true
+                await refreshAccountState()
                 return
             }
             autoSignInCredentials = saved
             try? await stack.tandem.authLogNote(text: "Auto sign-in: signing back in silently")
             autoSignIn = true
             backgroundSignIn = true
+            autoSignInFailed = false
         }
     }
 

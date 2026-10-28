@@ -202,7 +202,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
     val homeEdit: HomeEdit? = if (editing) HomeEdit(content, boardLayout, boardDrag) { vm.setBoardLayout(it.stored) } else null
 
     // Item positions, for scrolling to a card.
-    val banners = (if (state.tandemNeedsSignIn) 1 else 0) + (if (state.dexcomNeedsSignIn) 1 else 0) + state.problems.size
+    val signInBanner = state.tandemNeedsSignIn && state.autoSignInFailed && !state.backgroundSignIn
+    val banners = (if (signInBanner) 1 else 0) + (if (state.dexcomNeedsSignIn) 1 else 0) + state.problems.size
     val boardIndex = banners + (if (nothingConnected) 1 else 0)
     var arrangement by remember { mutableStateOf(ScreenLayout.Arrangement.Single) }
     // In two columns the cards have their own list, headed only by "Details".
@@ -239,9 +240,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel, listState: LazyListState = reme
 
     // The parts of the page, shared by every arrangement.
     fun LazyListScope.bannerItems() {
-        // While signing back in by itself, the "Signing back in" note stands in
-        // for this banner, so they never both show at once.
-        if (state.tandemNeedsSignIn && !state.backgroundSignIn) item("signin") {
+        // Only once the app cannot sign back in by itself; while it is trying,
+        // the "Signing back in" note shows instead.
+        if (signInBanner) item("signin") {
             StatusBanner(
                 "person.crop.circle.badge.exclamationmark", "Your Tandem sign-in has expired.",
                 actionTitle = "Sign in", action = { vm.show(Screen.TandemSignIn) },
