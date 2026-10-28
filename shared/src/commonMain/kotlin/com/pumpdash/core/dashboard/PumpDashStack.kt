@@ -348,9 +348,13 @@ class PumpDashStack internal constructor(
             }
             var pumpRead = false
             if (!tandem.isSignedIn()) {
+                // No token but a stored sign-in: Tandem's session lapsed and the app
+                // signs back in. Sign out forgets the stored sign-in, so this is never
+                // a user sign-out. Kept on every refresh, so a second refresh right
+                // after the failed renewal cannot clear it before the app sees it.
+                tandemSignInLost = tandem.hasStoredCredentials()
                 // Signed out: drop any pump data so it cannot outlive the account.
-                lastPump = null
-                tandemSignInLost = false
+                if (!tandemSignInLost) lastPump = null
             } else if ((forceTandem && tandem.policy.mayForcePoll(now)) || tandem.policy.mayPoll(now)) {
                 try {
                     val state = if (tandem.provider.cachedState() == null) tandem.provider.connect()!! else tandem.provider.poll()
@@ -359,8 +363,9 @@ class PumpDashStack internal constructor(
                     pumpCheckedAt = clock()
                     tandemSignInLost = false
                 } catch (e: AuthRequiredException) {
+                    // No problem line: the app signs back in by itself, and Home's
+                    // sign-in banner covers the case where it cannot.
                     tandemSignInLost = true
-                    issues += "Tandem: sign in needed"
                     tandem.authLogNote("Home shows sign in needed: ${e.message}")
                 } catch (e: TandemApiException) {
                     // A 401/403 that survived the client's one forced renewal
@@ -368,7 +373,6 @@ class PumpDashStack internal constructor(
                     // for sign-in instead of polling on silently.
                     if (e.status == 401 || e.status == 403) {
                         tandemSignInLost = true
-                        issues += "Tandem: sign in needed"
                         tandem.authLogNote("Home shows sign in needed: HTTP ${e.status} after renewing, tokens kept")
                     } else {
                         issues += "Tandem: ${userMessage(e)}"
@@ -377,7 +381,7 @@ class PumpDashStack internal constructor(
                     issues += "Tandem: ${userMessage(e)}"
                 }
             }
-            if (tandem.isSignedIn() && !pumpRead) {
+            if ((tandem.isSignedIn() || tandemSignInLost) && !pumpRead) {
                 // Not polled, or the poll failed: re-read the last state against the
                 // clock, so a report that passes 10 minutes old turns into labelled
                 // estimates without waiting for Tandem to answer.
