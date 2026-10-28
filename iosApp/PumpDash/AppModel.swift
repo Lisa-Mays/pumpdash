@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import WebKit
 import PumpDashCore
 
 /// One per process. Owns the shared Kotlin stack and publishes the
@@ -33,6 +34,19 @@ final class AppModel: ObservableObject {
     @Published var chartHours = 3
     /// Demo Mode: every screen shows the shared module's sample data and says DEMO.
     @Published private(set) var demoMode = PumpDashConfig.demoMode
+    /// Keep the Tandem sign-in for signing back in by itself; off forgets it.
+    @Published private(set) var staySignedIn = PumpDashConfig.staySignedIn
+    /// The sign-in sheet is running by itself with the stored sign-in: it shows
+    /// "Signing back in" instead of Tandem's page, unless that stalls.
+    @Published private(set) var autoSignIn = false
+    /// Signing back in with no sheet: a web view runs hidden behind the app with
+    /// only a small "Signing back in" note. Falls back to the sheet if it stalls.
+    @Published private(set) var backgroundSignIn = false
+    /// What the automatic sign-in types. Read by the sheet; never logged.
+    private(set) var autoSignInCredentials: TandemCredentials?
+    /// One automatic attempt per sign-out, so a failed one shows the page
+    /// for the user instead of trying again and again.
+    private var autoSignInAttempted = false
     /// Days between site changes, and of sensor life, that Home's countdowns run to.
     @Published private(set) var siteChangeDays = PumpDashConfig.siteChangeDays
     @Published private(set) var sensorDays = PumpDashConfig.sensorDays
@@ -41,6 +55,8 @@ final class AppModel: ObservableObject {
     /// has closed, so two sheets never swap in one step.
     private var signInAfterSettings = false
     private var dexcomSignInAfterSettings = false
+    /// Debug builds: Settings asked to end the Tandem session to test signing back in.
+    private var endSessionAfterSettings = false
 
     /// What the app opens to: the first-run steps until the notice is agreed and
     /// Tandem is connected (or Demo Mode is on), then once the Connect Dexcom
@@ -81,6 +97,10 @@ final class AppModel: ObservableObject {
     /// Before anything is shown or fetched, so a demo never flashes real data.
     private func configureStack() {
         stack.demoMode = demoMode
+        #if DEBUG
+        // Sign-in log for tracing dropped Tandem sign-ins; debug builds only.
+        stack.debugLogging = true
+        #endif
         stack.siteChangeDays = Int32(siteChangeDays)
         stack.sensorDays = Int32(sensorDays)
     }
@@ -116,8 +136,18 @@ final class AppModel: ObservableObject {
             // survived, so this is an update and nothing is cleared.
             let isUpdate = PumpDashConfig.hasAgreedToNotice || (cached?.updatedEpochSeconds ?? 0) > 0
             if !isUpdate {
+                // iOS (and especially the simulator) keeps the Keychain across a
+                // delete-and-reinstall, so a fresh install must wipe the stored
+                // sign-in, password and web-view session itself.
                 try? await stack.clearAllData()
+                try? await stack.tandem.signOut()
+                try? await stack.tandem.clearCredentials()
+                try? await stack.tandem.clearSignInPrefs()
+                TandemWebData.clearAll()
+                try? await stack.tandem.authLogNote(text: "Fresh install: wiped stored sign-in, password and web-view session")
                 cached = try? await stack.loadCached()
+            } else {
+                try? await stack.tandem.authLogNote(text: "Reinstall over existing data (notice agreed or snapshot present): kept sign-in")
             }
             PumpDashConfig.markInstalled()
         }
@@ -227,6 +257,7 @@ final class AppModel: ObservableObject {
         problems = stack.problems
         tandemNeedsSignIn = stack.tandemNeedsSignIn
         dexcomNeedsSignIn = stack.dexcomNeedsSignIn
+        if tandemNeedsSignIn { maybeAutoSignIn() } else { autoSignInAttempted = false }
         // A new check restarts the minute count; time the next redraw from it.
         startMinuteTimer()
     }
@@ -304,7 +335,34 @@ final class AppModel: ObservableObject {
         } else if dexcomSignInAfterSettings {
             dexcomSignInAfterSettings = false
             showDexcomSignIn = true
+        } else if endSessionAfterSettings {
+            endSessionAfterSettings = false
+            // Also drop the web view's live session, keeping the remembered
+            // country/consent, so the automatic sign-in exercises the real path.
+            TandemWebData.clearSession()
+            Task {
+                try? await stack.tandem.debugEndSession()
+                await refresh(force: true)
+            }
         }
+    }
+
+    /// Debug builds only: try the direct password-grant sign-in and show the
+    /// result in the log. If it works we can drop the web-view replay.
+    func debugTestPasswordGrant() {
+        Task {
+            let result = (try? await stack.tandem.debugTryPasswordGrant()) ?? "failed"
+            try? await stack.tandem.authLogNote(text: "Direct token test: \(result)")
+            await refreshAccountState()
+            await refresh(force: true)
+        }
+    }
+
+    /// Debug builds only: close Settings, end the Tandem session as its hour
+    /// would, and check, so "Signing back in" can be seen without waiting.
+    func debugEndTandemSession() {
+        endSessionAfterSettings = true
+        showSettings = false
     }
 
     /// Verify the Dexcom sign-in, keep it on this phone and check Dexcom at once.
@@ -339,8 +397,19 @@ final class AppModel: ObservableObject {
 
     func tandemSignInCompleted() {
         problems = []
+        // We just signed in: clear the expired banner now rather than waiting
+        // for the next pump poll's apply() to re-read it.
+        tandemNeedsSignIn = false
         showTandemSignIn = false
+        backgroundSignIn = false
+        autoSignIn = false
+        autoSignInCredentials = nil
+        // Keep autoSignInAttempted set until a refresh confirms we are signed in
+        // (apply() clears it), so a second auto sign-in cannot fire on top of this one.
         Task {
+            // Clear the lost-session state and allow an immediate poll, so the
+            // banner stays cleared instead of being re-set by the next apply().
+            try? await stack.tandemSignInRestored()
             await refreshAccountState()
             await refresh(force: true)
         }
@@ -348,10 +417,66 @@ final class AppModel: ObservableObject {
 
     func tandemSignInFailed(_ message: String) {
         showTandemSignIn = false
+        backgroundSignIn = false
+        autoSignIn = false
+        autoSignInCredentials = nil
         problems = [message]
     }
 
+    /// The sign-in sheet went away (done, failed or cancelled).
+    func tandemSignInDismissed() {
+        autoSignIn = false
+        autoSignInCredentials = nil
+    }
+
+    /// The silent background sign-in got its tokens: no sheet was ever shown.
+    func backgroundSignInCompleted() {
+        backgroundSignIn = false
+        tandemSignInCompleted()
+    }
+
+    /// The silent attempt stalled or was refused: show the normal sheet, already
+    /// filling itself in, so the user can finish it by hand.
+    func backgroundSignInFailed(_ reason: String) {
+        guard backgroundSignIn else { return }
+        backgroundSignIn = false
+        Task { try? await stack.tandem.authLogNote(text: "Silent sign-in handed to sheet: \(reason)") }
+        // autoSignIn and the stored sign-in stay set, so the sheet shows the cover
+        // and fills itself; if that stalls too it reveals Tandem's page.
+        showTandemSignIn = true
+    }
+
+    /// Tandem's session ended and the user kept their sign-in: sign back in by
+    /// itself, once, behind a "Signing back in" cover. Not in Demo Mode, not
+    /// while the sheet is already up, and not again after a failed attempt.
+    private func maybeAutoSignIn() {
+        let skip: String? = {
+            if !staySignedIn { return "stay signed in is off" }
+            if demoMode { return "demo mode" }
+            if showTandemSignIn { return "sign-in already open" }
+            if autoSignInAttempted { return "already tried this sign-out" }
+            return nil
+        }()
+        if let skip {
+            Task { try? await stack.tandem.authLogNote(text: "Auto sign-in skipped: \(skip)") }
+            return
+        }
+        autoSignInAttempted = true
+        Task {
+            guard let saved = try? await stack.tandem.loadCredentials() else {
+                try? await stack.tandem.authLogNote(text: "Auto sign-in: no stored sign-in found")
+                return
+            }
+            autoSignInCredentials = saved
+            try? await stack.tandem.authLogNote(text: "Auto sign-in: signing back in silently")
+            autoSignIn = true
+            backgroundSignIn = true
+        }
+    }
+
     func signOutTandem() {
+        backgroundSignIn = false
+        TandemWebData.clearAll()
         Task {
             try? await stack.tandem.signOut()
             await refreshAccountState()
@@ -359,11 +484,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Settings' "Stay signed in". Off forgets the stored sign-in at once.
+    func setStaySignedIn(_ on: Bool) {
+        guard on != staySignedIn else { return }
+        PumpDashConfig.setStaySignedIn(on)
+        staySignedIn = on
+        if !on { Task { try? await stack.tandem.clearCredentials() } }
+    }
+
     /// Erase the Tandem sign-in and all on-device data, then return the app to
     /// its first-run state, notice included. For the Settings "Delete all data" control.
     func deleteAllData() {
         Task {
             try? await stack.clearAllData()
+            TandemWebData.clearAll()
             PumpDashConfig.clearNoticeAgreement()
             agreedToNotice = false
             PumpDashConfig.setDexcomStepDone(false)
@@ -372,6 +506,8 @@ final class AppModel: ObservableObject {
             PumpDashConfig.setDemoMode(false)
             demoMode = false
             stack.demoMode = false
+            PumpDashConfig.clearStaySignedIn()
+            staySignedIn = true
             // Settings from earlier builds, no longer used.
             UserDefaults.standard.removeObject(forKey: "uploads.fiveMinuteConfirmed")
             UserDefaults.standard.removeObject(forKey: "sugarmatePrompt.dismissedAt")

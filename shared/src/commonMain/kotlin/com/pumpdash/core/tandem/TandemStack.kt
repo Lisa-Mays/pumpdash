@@ -10,6 +10,7 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.time.Clock
@@ -30,6 +31,9 @@ class TandemStack internal constructor(
     zone: TimeZone,
     private val clock: () -> Instant,
     sessionStore: TandemSessionStore = TandemSessionStore(InMemorySecretStore()),
+    authLog: TandemAuthLog = TandemAuthLog(null, clock),
+    val credentials: TandemCredentialStore = TandemCredentialStore(InMemorySecretStore()),
+    private val prefStore: com.pumpdash.core.auth.SecretStore = InMemorySecretStore(),
 ) {
     /**
      * @param regionId "US" or "EU".
@@ -46,10 +50,15 @@ class TandemStack internal constructor(
         sessionStore = TandemSessionStore(
             platformSecretStore("tandem-session-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup),
         ),
+        authLog = TandemAuthLog(platformSecretStore("tandem-authlog-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup)),
+        credentials = TandemCredentialStore(
+            platformSecretStore("tandem-credentials-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup, whenUnlockedOnly = true),
+        ),
+        prefStore = platformSecretStore("tandem-prefs-${TandemRegion.byId(regionId).id.lowercase()}", keychainGroup),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock, sessionStore = sessionStore)
+    val auth: TandemAuth = TandemAuth(region, store, http, userAgent, clock, sessionStore = sessionStore, log = authLog)
     val client: TandemSourceClient = TandemSourceClient(auth, http, userAgent)
     val policy: PollingPolicy = PollingPolicy(TandemSourceProvider.PUMP_POLICY)
     val provider: TandemSourceProvider = TandemSourceProvider(
@@ -99,8 +108,45 @@ class TandemStack internal constructor(
      */
     suspend fun signOut() {
         auth.signOut()
+        credentials.clear()
         provider.reset()
     }
+
+    // --- stay signed in ------------------------------------------------------
+
+    /**
+     * Store the user's Tandem sign-in so the app can sign back in on its own
+     * when the 1-hour session lapses. "Stay signed in" only. The password is
+     * never written to the log.
+     */
+    suspend fun saveCredentials(username: String, password: String) {
+        credentials.save(TandemCredentials(username, password))
+        auth.log.add("Stored sign-in for auto sign-in")
+    }
+
+    suspend fun hasStoredCredentials(): Boolean = credentials.has()
+
+    /**
+     * Remember what the user chose on Tandem's sign-in screens the first time
+     * (country, data centre, cookie consent), as a JSON map of cookie name to
+     * value. The web view starts clean each time, so without this it shows the
+     * "Select your country" screen on every sign-in; restoring these skips it
+     * so the automatic sign-in lands on the email step. Not secret; no password.
+     */
+    suspend fun saveSignInPrefs(json: String) = prefStore.save(json)
+
+    suspend fun loadSignInPrefs(): String? = prefStore.load()
+
+    suspend fun loadCredentials(): TandemCredentials? = credentials.load()
+
+    /** Turn "Stay signed in" off, or wipe on sign-out: forget the stored sign-in. */
+    suspend fun clearCredentials() {
+        credentials.clear()
+        auth.log.add("Cleared stored sign-in")
+    }
+
+    /** Forget the remembered sign-in-screen choices (for Delete all data). */
+    suspend fun clearSignInPrefs() = prefStore.clear()
 
     suspend fun identity(): TandemIdentity? = auth.identity()
 
@@ -124,7 +170,45 @@ class TandemStack internal constructor(
     fun mayRefreshNow(): Boolean = policy.mayPoll(clock())
 
     /** App came to the foreground. */
-    fun resume() = provider.resume()
+    fun resume() {
+        provider.resume()
+        if (auth.log.enabled) scope.launch { runCatching { auth.log.add("App opened. " + auth.debugStatus().replace("\n", ". ")) } }
+    }
+
+    /** Debug builds only: turns the sign-in log on. Off in store builds, where it records nothing. */
+    var authLogEnabled: Boolean
+        get() = auth.log.enabled
+        set(value) {
+            auth.log.enabled = value
+        }
+
+    /** Bumped on every sign-in change so the debug log shows which build is running. */
+    val signInBuild: String get() = SIGNIN_BUILD
+
+    /** Debug builds only: the sign-in log with the token and session as they stand. Makes no request. */
+    suspend fun authLogReport(): String = "Auto sign-in build: $SIGNIN_BUILD\n" + auth.log.report(auth.debugStatus())
+
+    /** Debug builds only: a note from the app layer into the sign-in log. */
+    suspend fun authLogNote(text: String) = auth.log.add(text)
+
+    /**
+     * Debug builds only: try signing in with the stored username and password
+     * directly (OAuth password grant), no web page. If it works we can drop the
+     * whole web-view replay. Returns the result for the debug log.
+     */
+    suspend fun debugTryPasswordGrant(): String {
+        val creds = credentials.load() ?: return "No stored sign-in yet; sign in once first."
+        val result = auth.tryPasswordGrant(creds.username, creds.password)
+        if (result.startsWith("SUCCESS")) policy.reset()
+        return result
+    }
+
+    /** Debug builds only: end the Tandem session by hand to test signing back in (see [TandemAuth.debugEndSession]). */
+    suspend fun debugEndSession() {
+        auth.debugEndSession()
+        // So the very next check actually runs instead of waiting out the force floor.
+        policy.allowNextPollNow()
+    }
 
     private fun summarize(state: kotlinx.serialization.json.JsonObject): PumpSummary {
         val device = state["device"] as? kotlinx.serialization.json.JsonObject
@@ -157,3 +241,5 @@ data class PumpSummary(
     val nextPollIso: String?,
     val cadenceSeconds: Long,
 )
+
+private const val SIGNIN_BUILD = "A17 (banner clears on sign-in)"

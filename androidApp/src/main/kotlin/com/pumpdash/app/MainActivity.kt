@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,6 +31,8 @@ import com.pumpdash.app.ui.HowUpdatesWorkScreen
 import com.pumpdash.app.ui.DateFormatHolder
 import com.pumpdash.app.ui.Palette
 import com.pumpdash.app.ui.TabsRoot
+import com.pumpdash.app.ui.TandemSilentSignIn
+import com.pumpdash.app.ui.SigningBackInNote
 import com.pumpdash.app.ui.ConnectDexcomScreen
 import com.pumpdash.app.ui.DexcomSignInScreen
 import com.pumpdash.app.ui.OnboardingScreen
@@ -116,6 +119,12 @@ private fun Root(vm: AppViewModel) {
     val overScreen = state.screen != Screen.Dashboard
 
     Box(Modifier.fillMaxSize().background(Palette.page)) {
+        // Silent sign-in: the WebView runs here, full size but behind the app and
+        // all but invisible, so Tandem's page lays out and its script runs while
+        // the user only sees the note below.
+        if (state.backgroundSignIn) {
+            Box(Modifier.fillMaxSize().alpha(0.02f)) { TandemSilentSignIn(vm) }
+        }
         // The page under a full screen stays composed, as under the iPhone's sheets, so
         // Home keeps its scroll position and open cards while Settings or an editor is up.
         // Hidden from TalkBack while covered.
@@ -149,6 +158,7 @@ private fun Root(vm: AppViewModel) {
                 }
             }
         }
+        if (state.backgroundSignIn) SigningBackInNote()
     }
 
     // After the screens, so these take Back before anything underneath.

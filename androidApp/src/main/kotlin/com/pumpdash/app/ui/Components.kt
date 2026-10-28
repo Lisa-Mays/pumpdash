@@ -496,7 +496,7 @@ fun EmptyState(symbol: String, title: String, message: String, actionTitle: Stri
 fun TandemSetupCard(onSignIn: () -> Unit) = EmptyState(
     symbol = "link.badge.plus",
     title = "Connect your Tandem pump",
-    message = "Sign in on Tandem's own page. PumpDash never sees your password.",
+    message = "Sign in on Tandem's own page. Your password goes only to Tandem, and is kept in this phone's secure storage so PumpDash can sign back in for you.",
     actionTitle = "Sign in with Tandem",
     action = onSignIn,
 )
