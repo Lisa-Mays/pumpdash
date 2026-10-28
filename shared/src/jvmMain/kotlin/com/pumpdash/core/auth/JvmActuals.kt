@@ -47,7 +47,7 @@ class FileSecretStore(private val file: File) : SecretStore {
     }
 }
 
-actual fun platformSecretStore(service: String, group: String?): SecretStore {
+actual fun platformSecretStore(service: String, group: String?, whenUnlockedOnly: Boolean): SecretStore {
     val home = System.getProperty("user.home") ?: "."
     return FileSecretStore(File(File(home, ".pumpdash"), "$service.secret"))
 }

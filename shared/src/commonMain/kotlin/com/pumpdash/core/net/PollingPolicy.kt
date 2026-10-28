@@ -462,6 +462,12 @@ class PollingPolicy(
         }
     }
 
+    /** Forget when the last poll ran so the next check is allowed at once. For the debug end-session button. */
+    fun allowNextPollNow() {
+        lastPollAt = null
+        nextAllowedAt = null
+    }
+
     /** User signed in again or explicitly reset. Forgets the rate-limit slowdown too. */
     fun reset() {
         state = PollingState.Active

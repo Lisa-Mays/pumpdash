@@ -6,6 +6,7 @@ struct SettingsView: View {
 
     @State private var showMmol = PumpDashConfig.showMmol
     @State private var tandemRegion = PumpDashConfig.tandemRegion
+    @State private var staySignedIn = PumpDashConfig.staySignedIn
     @State private var showDeleteConfirm = false
 
     private static let units: [SegmentOption<Bool>] = [
@@ -80,6 +81,9 @@ struct SettingsView: View {
                         Button("Sign in with Tandem") { model.signInFromSettings() }
                             .disabled(model.demoMode)
                     }
+                    Toggle("Stay signed in", isOn: $staySignedIn)
+                        .onChange(of: staySignedIn) { _, v in model.setStaySignedIn(v) }
+                        .disabled(model.demoMode)
                     Picker("Region", selection: $tandemRegion) {
                         Text("United States").tag("US")
                         Text("Europe").tag("EU")
@@ -95,7 +99,7 @@ struct SettingsView: View {
                 } header: {
                     ListHeader(text: "Tandem")
                 } footer: {
-                    ListFooter(text: "PumpDash reads your pump's data from your Tandem Source account.")
+                    ListFooter(text: "PumpDash reads your pump's data from your Tandem Source account. Stay signed in keeps your Tandem sign-in in this iPhone's Keychain, on this device only, so PumpDash can sign back in by itself when Tandem's session ends. Turning it off forgets it.")
                 }
                 .clinicalRow()
 
@@ -255,13 +259,17 @@ private struct DebugEventsSection: View {
 
     var body: some View {
         Section {
+            Button("Test direct token (password grant)") { model.debugTestPasswordGrant() }
+                .disabled(model.demoMode)
+            Button("End Tandem session now (test signing back in)") { model.debugEndTandemSession() }
+                .disabled(model.demoMode || !model.tandemSignedIn)
             Text(text)
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(Palette.textSecondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         } header: {
-            ListHeader(text: "Pump uploads and events (debug build only)")
+            ListHeader(text: "Sign-in, pump uploads and events (debug build only)")
         } footer: {
             ListFooter(text: "Updated after every check. Upload times are the phone's clock; event times are the pump's. Not in store builds.")
         }

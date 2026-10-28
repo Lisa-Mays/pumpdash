@@ -100,8 +100,10 @@ class TandemSourceClient(
         var response = send(url, token, timeoutMs)
         // 401 is a bad or expired token; 403 is the WAF or a stale session. One renewal covers both.
         if (response.status.value == 401 || response.status.value == 403) {
-            token = auth.forceRefresh()
+            auth.logRejected(kind, response, retried = false)
+            token = auth.forceRefresh("data call '$kind' got HTTP ${response.status.value}")
             response = send(url, token, timeoutMs)
+            if (response.status.value == 401 || response.status.value == 403) auth.logRejected(kind, response, retried = true)
         }
         val body = response.bodyAsText()
         traffic.record(kind, body.length.toLong())

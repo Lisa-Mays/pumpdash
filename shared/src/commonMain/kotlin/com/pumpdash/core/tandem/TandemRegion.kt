@@ -1,5 +1,7 @@
 package com.pumpdash.core.tandem
 
+import io.ktor.http.Url
+
 /**
  * Endpoints for one Tandem Source deployment. These are the same values the
  * Source web app uses; PumpDash has no client of its own, so it signs in
@@ -22,7 +24,12 @@ data class TandemRegion(
     val sourceBase: String,
     /** The `Origin` the web app sends; some endpoints check it. */
     val origin: String,
+    /** Scopes the Source web app asks for beyond openid, profile and email. */
+    val extraScopes: List<String> = emptyList(),
 ) {
+    /** The `Origin` of the page that makes the token request: where the callback lives. */
+    val tokenOrigin: String get() = Url(redirectUri).let { "${it.protocol.name}://${it.host}" }
+
     // Tandem's sign-in page will not continue a sign-in it did not start
     // ("this Login page link is not active") until it knows the user's
     // country, which it reads from the td_origin_country cookie set by its
@@ -50,10 +57,14 @@ data class TandemRegion(
             loginPage = "https://sso.tandemdiabetes.com/",
             authorizeEndpoint = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/authorize",
             tokenEndpoint = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/token",
-            clientId = "0oa27ho9tpZE9Arjy4h7",
-            redirectUri = "https://sso.tandemdiabetes.com/auth/callback",
+            // Tandem Source 3.38 (October 2026) moved to this client, callback and
+            // scope; the older sso.tandemdiabetes.com/auth/callback client kept
+            // dropping sign-ins after a short time.
+            clientId = "0oa4wnbvtladeyVZX4h7",
+            redirectUri = "https://source.tandemdiabetes.com/authorize/callback",
             sourceBase = "https://source.tandemdiabetes.com/",
             origin = "https://tconnect.tandemdiabetes.com",
+            extraScopes = listOf("tandem.devices.assign"),
         )
 
         val EU = TandemRegion(

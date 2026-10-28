@@ -621,7 +621,9 @@ struct HomeView: View {
 
     @ViewBuilder
     private var banners: some View {
-        if model.tandemNeedsSignIn {
+        // While the app is signing back in by itself, the small "Signing back in"
+        // note stands in for this banner, so they never both show at once.
+        if model.tandemNeedsSignIn && !model.backgroundSignIn {
             StatusBanner(
                 systemImage: "person.crop.circle.badge.exclamationmark",
                 text: "Your Tandem sign-in has expired.",
@@ -667,7 +669,7 @@ struct TandemSetupCard: View {
     var body: some View {
         SetupCard(
             title: "Connect your Tandem pump",
-            detail: "Sign in on Tandem's own page. PumpDash never sees your password.",
+            detail: "Sign in on Tandem's own page. Your password goes only to Tandem, and is kept in this iPhone's secure storage so PumpDash can sign back in for you.",
             buttonTitle: "Sign in with Tandem"
         ) { model.showTandemSignIn = true }
     }

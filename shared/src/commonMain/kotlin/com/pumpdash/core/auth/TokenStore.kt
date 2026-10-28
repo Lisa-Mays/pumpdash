@@ -95,7 +95,7 @@ class SecretBackedTokenStore(private val secrets: SecretStore) : TokenStore {
  * The platform's secure store for [service]. [group] is an optional iOS
  * Keychain access group; null keeps the item private to the app.
  */
-expect fun platformSecretStore(service: String, group: String? = null): SecretStore
+expect fun platformSecretStore(service: String, group: String? = null, whenUnlockedOnly: Boolean = false): SecretStore
 
 fun platformTokenStore(service: String, group: String? = null): TokenStore =
     SecretBackedTokenStore(platformSecretStore(service, group))

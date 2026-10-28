@@ -157,7 +157,17 @@ class PumpDashStack internal constructor(
      * [com.pumpdash.core.tandem.TandemSourceProvider.debugEventSummary]). No request is made.
      */
     suspend fun debugEventSummary(): String =
-        if (demoMode) "Demo Mode: sample data, no pump events." else tandem.provider.debugEventSummary()
+        if (demoMode) "Demo Mode: sample data, no pump events." else tandem.authLogReport() + "\n\n" + tandem.provider.debugEventSummary()
+
+    /** Debug builds only: the Tandem sign-in log on its own (see [TandemStack.authLogReport]). */
+    suspend fun debugAuthLog(): String = tandem.authLogReport()
+
+    /** Debug builds only: record what happens to the Tandem sign-in. Never set in a store build. */
+    var debugLogging: Boolean
+        get() = tandem.authLogEnabled
+        set(value) {
+            tandem.authLogEnabled = value
+        }
 
     /** What the app has learned about how often the pump uploads (see [UploadMode]). */
     fun uploadMode(): UploadMode =
@@ -276,6 +286,18 @@ class PumpDashStack internal constructor(
         }
     }
 
+    /**
+     * A Tandem sign-in just succeeded (the user, or the silent auto sign-in):
+     * clear the lost-session state and let the next refresh poll at once, so the
+     * "sign-in expired" banner clears immediately instead of only after the next
+     * scheduled poll. One poll follows, which is expected on sign-in.
+     */
+    suspend fun tandemSignInRestored() = lock.withLock {
+        tandemSignInLost = false
+        tandem.policy.reset()
+        tandem.policy.allowNextPollNow()
+    }
+
     // --- refresh -------------------------------------------------------------
 
     /**
@@ -339,6 +361,7 @@ class PumpDashStack internal constructor(
                 } catch (e: AuthRequiredException) {
                     tandemSignInLost = true
                     issues += "Tandem: sign in needed"
+                    tandem.authLogNote("Home shows sign in needed: ${e.message}")
                 } catch (e: TandemApiException) {
                     // A 401/403 that survived the client's one forced renewal
                     // means the session is gone, not a transient error: prompt
@@ -346,6 +369,7 @@ class PumpDashStack internal constructor(
                     if (e.status == 401 || e.status == 403) {
                         tandemSignInLost = true
                         issues += "Tandem: sign in needed"
+                        tandem.authLogNote("Home shows sign in needed: HTTP ${e.status} after renewing, tokens kept")
                     } else {
                         issues += "Tandem: ${userMessage(e)}"
                     }

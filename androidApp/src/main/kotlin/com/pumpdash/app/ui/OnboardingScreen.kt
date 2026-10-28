@@ -219,7 +219,7 @@ fun OnboardingScreen(state: UiState, vm: AppViewModel) {
                     ) {
                         PageTitle("Connect Tandem Source™")
                         Lead("PumpDash reads the data your Tandem pump uploads to your Tandem Source™ account.")
-                        Feature(Icons.Default.Lock, "Sign in on Tandem's own page", "Your password goes only to Tandem. PumpDash never sees or stores it.")
+                        Feature(Icons.Default.Lock, "Sign in on Tandem's own page", "Your password goes only to Tandem. With Stay signed in (on by default, Settings), it is kept in this phone's secure storage, on this device only, so PumpDash can sign back in for you when Tandem's session ends.")
                         Feature(Icons.Default.Phone, "Kept on this phone", "PumpDash keeps Tandem's sign-in information on this phone so you stay signed in. It and your pump data are sent only to Tandem, never to us.")
                         Feature(Icons.Default.Refresh, "Updates by itself", "While PumpDash is open it checks Tandem every few minutes for new uploads.")
                         state.problems.firstOrNull()?.let { problem ->
