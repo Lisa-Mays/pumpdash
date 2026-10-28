@@ -12,7 +12,7 @@ settings:
     SWIFT_VERSION: "5.0"
     # Used by Mac builds only. EAS cloud builds take the version from
     # expo.version in ../app.json and the build number from EAS.
-    MARKETING_VERSION: "1.5.0"
+    MARKETING_VERSION: "1.5.1"
     CURRENT_PROJECT_VERSION: "1"
     # Hopes Tinkery LLC. A generated project has no team until it is set here.
     DEVELOPMENT_TEAM: FU273UH289
