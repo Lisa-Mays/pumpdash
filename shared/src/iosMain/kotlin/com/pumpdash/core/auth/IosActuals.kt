@@ -33,6 +33,7 @@ import platform.Security.errSecSuccess
 import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+import platform.Security.kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
@@ -66,6 +67,7 @@ class KeychainSecretStore(
     private val service: String,
     private val group: String?,
     private val account: String = "secret",
+    private val whenUnlockedOnly: Boolean = false,
 ) : SecretStore {
 
     override suspend fun load(): String? = memScoped {
@@ -92,7 +94,10 @@ class KeychainSecretStore(
         CFDictionaryAddValue(query, kSecValueData, dataRef)
         // ThisDeviceOnly: tokens and Tandem's session
         // cookie never leave this device in an encrypted backup or a transfer.
-        CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        CFDictionaryAddValue(
+            query, kSecAttrAccessible,
+            if (whenUnlockedOnly) kSecAttrAccessibleWhenUnlockedThisDeviceOnly else kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        )
         val status = SecItemAdd(query, null)
         CFRelease(dataRef)
         CFRelease(query)
@@ -123,5 +128,5 @@ class KeychainSecretStore(
     }
 }
 
-actual fun platformSecretStore(service: String, group: String?): SecretStore =
-    KeychainSecretStore(service, group)
+actual fun platformSecretStore(service: String, group: String?, whenUnlockedOnly: Boolean): SecretStore =
+    KeychainSecretStore(service, group, whenUnlockedOnly = whenUnlockedOnly)

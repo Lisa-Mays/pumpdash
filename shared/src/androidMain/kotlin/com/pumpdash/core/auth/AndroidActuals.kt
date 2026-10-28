@@ -87,4 +87,4 @@ class KeystoreSecretStore(private val service: String) : SecretStore {
     }
 }
 
-actual fun platformSecretStore(service: String, group: String?): SecretStore = KeystoreSecretStore(service)
+actual fun platformSecretStore(service: String, group: String?, whenUnlockedOnly: Boolean): SecretStore = KeystoreSecretStore(service)

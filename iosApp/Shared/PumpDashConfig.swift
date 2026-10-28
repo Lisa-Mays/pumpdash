@@ -141,6 +141,23 @@ enum PumpDashConfig {
 
     /// The Connect Dexcom step after the Tandem sign-in is finished: signed in
     /// to Dexcom, or "Not now". Delete all data forgets it.
+    // MARK: stay signed in
+
+    /// Keep the Tandem sign-in on this iPhone (Keychain, this device only) so
+    /// the app signs back in by itself when Tandem's hour-long session lapses.
+    /// On unless the user turns it off; off also forgets the stored sign-in.
+    static var staySignedIn: Bool {
+        UserDefaults.standard.object(forKey: "tandem.staySignedIn") as? Bool ?? true
+    }
+
+    static func setStaySignedIn(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "tandem.staySignedIn")
+    }
+
+    static func clearStaySignedIn() {
+        UserDefaults.standard.removeObject(forKey: "tandem.staySignedIn")
+    }
+
     static var dexcomStepDone: Bool {
         UserDefaults.standard.bool(forKey: "dexcom.stepDone")
     }

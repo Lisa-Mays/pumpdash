@@ -72,6 +72,13 @@ class Prefs(context: Context) {
         set(v) = sp.edit { putBoolean("dexcom.stepDone", v) }
 
     /** Demo Mode: sample data instead of the user's, kept across launches until turned off. */
+    /** Keep the Tandem sign-in so the app signs back in by itself; on unless turned off. */
+    var staySignedIn: Boolean
+        get() = sp.getBoolean("tandem.staySignedIn", true)
+        set(v) = sp.edit().putBoolean("tandem.staySignedIn", v).apply()
+
+    fun clearStaySignedIn() = sp.edit().remove("tandem.staySignedIn").apply()
+
     var demoMode: Boolean
         get() = sp.getBoolean("demo.mode", false)
         set(v) = sp.edit().putBoolean("demo.mode", v).apply()
